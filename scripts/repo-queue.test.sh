@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/repo-queue.sh. Builds a temp root with a
+# workspace.conf, two service main dirs, and an isolated queue state.
+# No network, no runner.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QUEUE="$HERE/repo-queue.sh"
+
+TMP="$(mktemp -d /tmp/repo-queue-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "$TMP/scripts" "$TMP/svc-a" "$TMP/svc-b"
+cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
+printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
+git init -q "$TMP/svc-a" 2>/dev/null
+git init -q "$TMP/svc-b" 2>/dev/null
+
+# Fake ROOT: repo-queue.sh derives ROOT from its own path, so run the
+# fixture copy. State isolated via REPO_QUEUE_STATE.
+cp "$QUEUE" "$TMP/scripts/repo-queue.sh"
+Q="$TMP/scripts/repo-queue.sh"
+export REPO_QUEUE_STATE="$TMP/state"
+
+PASS=0; FAIL_COUNT=0
+expect_pass() { # <name> <args...>
+  local name="$1"; shift
+  if bash "$Q" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "ok: $name (pass as expected)"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $name should PASS but failed:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+expect_fail() { # <name> [pattern] <args...>
+  local name="$1" pat="$2"; shift 2
+  if bash "$Q" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "NOT OK: $name should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+  else
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" "$TMP/$name.err"; then
+      echo "NOT OK: $name failed without message [$pat]:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+    else
+      echo "ok: $name (failed as expected)"; PASS=$((PASS+1))
+    fi
+  fi
+}
+
+# 1. enqueue stores row + brief + args (multi-line brief safe).
+printf 'line1\nline2\nline3\n' >"$TMP/brief.txt"
+expect_pass "enqueue-brief-file" enqueue --repo svc-a --ticket t1 --lane build --task-class build --dir "$TMP/svc-a" --brief-file "$TMP/brief.txt"
+[ "$(cat "$TMP/state/queue/svc-a__t1.brief")" = "$(printf 'line1\nline2\nline3')" ] || { echo "NOT OK: brief file content wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "--lane build --ticket t1 --task-class build --dir $TMP/svc-a" "$TMP/state/queue/svc-a__t1.args" || { echo "NOT OK: args file wrong"; cat "$TMP/state/queue/svc-a__t1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 2. duplicate enqueue refused.
+expect_fail "enqueue-dup" "already queued" enqueue --repo svc-a --ticket t1 --lane build --task-class build --dir "$TMP/svc-a" --brief "again"
+# 3. bad ticket refused.
+expect_fail "enqueue-bad-ticket" "kebab-case" enqueue --repo svc-a --ticket "Bad Ticket" --lane build --task-class build --dir "$TMP/svc-a" --brief "x"
+# 4. bad task-class refused.
+expect_fail "enqueue-bad-class" "--task-class must be" enqueue --repo svc-a --ticket t-bad --lane build --task-class nope --dir "$TMP/svc-a" --brief "x"
+# 5. dir/repo mismatch refused (--dir must be the repo main dir).
+expect_fail "enqueue-dir-mismatch" "not the main dir" enqueue --repo svc-a --ticket t2 --lane build --task-class build --dir "$TMP/svc-b" --brief "x"
+# 6. unknown repo refused.
+expect_fail "enqueue-unknown-repo" "unknown repo" enqueue --repo ghost --ticket t3 --lane build --task-class build --dir "$TMP/svc-a" --brief "x"
+# 7. start queued -> running.
+expect_pass "start-ok" start --repo svc-a --ticket t1 --pid "$$"
+# 8. second start for same repo refused while running.
+expect_pass "enqueue-t4" enqueue --repo svc-a --ticket t4 --lane build --task-class build --dir "$TMP/svc-a" --brief "second"
+expect_fail "start-repo-busy" "already running" start --repo svc-a --ticket t4 --pid "$$"
+# 9. finish running -> done, brief cleaned.
+expect_pass "finish-ok" finish --repo svc-a --ticket t1
+[ ! -f "$TMP/state/queue/svc-a__t1.brief" ] || { echo "NOT OK: brief not cleaned on finish"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__t1.args" ] || { echo "NOT OK: args not cleaned on finish"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 10. start now free works.
+expect_pass "start-after-finish" start --repo svc-a --ticket t4 --pid "$$"
+# 11. block running -> blocked.
+expect_pass "block-ok" block --repo svc-a --ticket t4 --reason "needs owner"
+# 12. unblock -> queued.
+expect_pass "unblock-ok" unblock --repo svc-a --ticket t4
+# 13. requeue blocked -> queued.
+expect_pass "block-again" block --repo svc-a --ticket t4
+expect_pass "requeue-ok" requeue --repo svc-a --ticket t4
+# 14. requeue queued refused.
+expect_fail "requeue-queued" "need running|blocked" requeue --repo svc-a --ticket t4
+# 15. stale-sweep requeues dead-pid running rows.
+expect_pass "start-t4" start --repo svc-a --ticket t4 --pid 1
+if kill -0 1 2>/dev/null; then echo "skip: pid 1 alive, stale check weak"; else :; fi
+expect_pass "stale-sweep" stale-sweep
+grep -qP "^svc-a\tt4\t.*\tqueued\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: stale row not requeued"; cat "$TMP/state/repo-queue.tsv"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 16. live pid rows survive stale-sweep.
+expect_pass "start-live" start --repo svc-a --ticket t4 --pid "$$"
+expect_pass "stale-sweep-live" stale-sweep
+grep -qP "^svc-a\tt4\t.*\trunning\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: live row swept"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "finish-t4" finish --repo svc-a --ticket t4
+# 17. re-enqueue after done replaces history.
+expect_pass "enqueue-after-done" enqueue --repo svc-a --ticket t4 --lane build --task-class build --dir "$TMP/svc-a" --brief "redo"
+# 18. reviews sort before builds in list.
+expect_pass "enqueue-build" enqueue --repo svc-b --ticket b1 --lane build --task-class build --dir "$TMP/svc-b" --brief "b"
+sleep 1
+expect_pass "enqueue-review" enqueue --repo svc-b --ticket r1 --lane review --task-class review --dir "$TMP/svc-b" --brief "r"
+FIRST="$(bash "$Q" list --repo svc-b | tail -n +2 | head -n 1 | cut -f2)"
+[ "$FIRST" = "r1" ] || { echo "NOT OK: review not first in list (got $FIRST)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 19. status counts.
+bash "$Q" status --repo svc-b | grep -q "queued=2" || { echo "NOT OK: status counts wrong"; bash "$Q" status --repo svc-b; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 20. done rows kept: finish writes done status.
+expect_pass "start-b1" start --repo svc-b --ticket b1 --pid "$$"
+expect_pass "finish-b1" finish --repo svc-b --ticket b1
+bash "$Q" list --repo svc-b | grep -qP "\bdone\b" || { echo "NOT OK: done row missing"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 21. platform repo maps to root.
+mkdir -p "$TMP/scripts" # already there; root itself is the platform dir
+expect_pass "enqueue-platform" enqueue --repo platform --ticket brain-1 --lane build --task-class platform --dir "$TMP" --brief "brain work"
+bash "$Q" list --repo platform | grep -q "brain-1" || { echo "NOT OK: platform row missing"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 22. start requires an explicit --pid (no PPID default; stale-sweep would
+# reap a subshell pid immediately). Omitted, '-', non-numeric, and 0 fail.
+expect_pass "enqueue-nopid" enqueue --repo svc-a --ticket nopid-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "x"
+expect_fail "start-nopid-rejected" "--pid is required" start --repo svc-a --ticket nopid-1
+expect_fail "start-nopid-zero" "--pid must be numeric" start --repo svc-a --ticket nopid-1 --pid 0
+expect_pass "start-nopid-explicit" start --repo svc-a --ticket nopid-1 --pid "$$"
+pid_field="$(awk -F'\t' 'NR > 1 && $1 == "svc-a" && $2 == "nopid-1" { print $8 }' "$TMP/state/repo-queue.tsv")"
+case "$pid_field" in ''|-|*[!0-9]*) echo "NOT OK: default pid not numeric (got [$pid_field])"; FAIL_COUNT=$((FAIL_COUNT+1)) ;; esac
+expect_pass "finish-nopid" finish --repo svc-a --ticket nopid-1
+# 23. explicit --pid - or non-numeric rejected.
+expect_pass "enqueue-dashpid" enqueue --repo svc-a --ticket dashpid-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "x"
+expect_fail "pid-dash-rejected" "--pid must be numeric" start --repo svc-a --ticket dashpid-1 --pid -
+expect_fail "pid-alpha-rejected" "--pid must be numeric" start --repo svc-a --ticket dashpid-1 --pid abc
+expect_pass "start-dashpid-ok" start --repo svc-a --ticket dashpid-1 --pid "$$"
+expect_pass "finish-dashpid" finish --repo svc-a --ticket dashpid-1
+# 24. cross-repo same ticket: payloads namespaced by repo, no overwrite.
+expect_pass "enqueue-xrepo-a" enqueue --repo svc-a --ticket shared-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "brief A"
+expect_pass "enqueue-xrepo-b" enqueue --repo svc-b --ticket shared-1 --lane build --task-class build --dir "$TMP/svc-b" --brief "brief B"
+[ "$(cat "$TMP/state/queue/svc-a__shared-1.brief")" = "brief A" ] || { echo "NOT OK: svc-a payload clobbered"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(cat "$TMP/state/queue/svc-b__shared-1.brief")" = "brief B" ] || { echo "NOT OK: svc-b payload clobbered"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "--dir $TMP/svc-a" "$TMP/state/queue/svc-a__shared-1.args" || { echo "NOT OK: svc-a args wrong"; cat "$TMP/state/queue/svc-a__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "--dir $TMP/svc-b" "$TMP/state/queue/svc-b__shared-1.args" || { echo "NOT OK: svc-b args wrong"; cat "$TMP/state/queue/svc-b__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: xrepo-payloads-namespaced"; PASS=$((PASS+1))
+expect_pass "start-xrepo-a" start --repo svc-a --ticket shared-1 --pid "$$"
+expect_pass "start-xrepo-b" start --repo svc-b --ticket shared-1 --pid "$$"
+expect_pass "finish-xrepo-a" finish --repo svc-a --ticket shared-1
+expect_pass "finish-xrepo-b" finish --repo svc-b --ticket shared-1
+[ ! -e "$TMP/state/queue/svc-a__shared-1.brief" ] && [ ! -e "$TMP/state/queue/svc-b__shared-1.brief" ] || { echo "NOT OK: xrepo payloads not cleaned"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Create/reply/close/list tickets and send them through Windmill."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from ticket_lib import (
+    CATEGORIES, locked, make_envelope, now, read_rows, send, stamp,
+    ticket_id, unescape, write_rows,
+)
+
+
+def cmd_new(args) -> None:
+    category = args.category.upper()
+    if category not in CATEGORIES:
+        raise SystemExit(f"category must be one of {sorted(CATEGORIES)}")
+    repo = args.repo.strip().lower()
+    if not repo or " " in repo:
+        raise SystemExit("repo must be one non-space token")
+    with locked():
+        rows = read_rows()
+        tid = ticket_id(repo, rows)
+        if category != "INFO":
+            rows.append({
+                "Ticket": tid, "Cat": category, "Status": "unsent",
+                "Opened": stamp(), "Branch": args.branch or "-",
+                "Summary": args.summary, "Action": args.action,
+                "Links": args.links or "-", "Msg ID": "-",
+                "Reminded": "-", "Answered": "-", "Closed": "-",
+            })
+            write_rows(rows)
+    envelope = make_envelope(category, tid, repo, args.branch, args.summary, args.action, args.links, args.deadline)
+    try:
+        data = send(envelope)
+    except Exception as exc:
+        if category != "INFO":
+            print(f"ticket {tid} left unsent: {exc}", file=sys.stderr)
+        else:
+            print(f"send failed: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    if category != "INFO":
+        with locked():
+            rows = read_rows()
+            for row in rows:
+                if row["Ticket"] == tid:
+                    row["Status"] = "open"
+                    row["Msg ID"] = str(data.get("message_id", "-"))
+                    break
+            write_rows(rows)
+    print(tid)
+    print(json.dumps(data, sort_keys=True))
+
+
+def find(rows, tid):
+    for row in rows:
+        if row["Ticket"] == tid:
+            return row
+    raise SystemExit(f"ticket not found: {tid}")
+
+
+def cmd_reply(args) -> None:
+    with locked():
+        rows = read_rows()
+        row = find(rows, args.ticket)
+        row["Status"] = "answered"
+        row["Answered"] = stamp()
+        write_rows(rows)
+    print(f"answered {args.ticket}")
+
+
+def cmd_close(args) -> None:
+    with locked():
+        rows = read_rows()
+        row = find(rows, args.ticket)
+        row["Status"] = "closed"
+        row["Closed"] = stamp()
+        write_rows(rows)
+    print(f"closed {args.ticket}")
+
+
+def cmd_pr(args) -> None:
+    with locked():
+        rows = read_rows()
+    existing = next(
+        (r for r in rows if args.url in r["Links"] and r["Status"] != "closed"),
+        None,
+    )
+    if existing:
+        print(existing["Ticket"])
+        return
+    ns = argparse.Namespace(
+        category="ACTION",
+        repo=args.repo,
+        branch=args.branch,
+        summary=f"PR #{args.number}: {args.title}. {args.context}",
+        action="Review the diff and merge to dev; CI is the oracle.",
+        links=args.url,
+        deadline="",
+    )
+    cmd_new(ns)
+
+
+def cmd_list(args) -> None:
+    with locked():
+        rows = read_rows()
+    for row in rows:
+        if args.status and row["Status"] != args.status:
+            continue
+        print("\t".join(row[f] for f in ("Ticket", "Cat", "Status", "Opened", "Branch", "Summary")))
+
+
+def cmd_retry(args) -> None:
+    with locked():
+        rows = read_rows()
+        pending = [r for r in rows if r["Status"] == "unsent"]
+    for row in pending:
+        envelope = make_envelope(
+            row["Cat"], row["Ticket"], row["Ticket"].split("#", 1)[0],
+            unescape(row["Branch"]), unescape(row["Summary"]),
+            unescape(row["Action"]), unescape(row["Links"]), "",
+        )
+        try:
+            data = send(envelope)
+        except Exception as exc:
+            print(f"{row['Ticket']} still unsent: {exc}", file=sys.stderr)
+            continue
+        with locked():
+            rows = read_rows()
+            for item in rows:
+                if item["Ticket"] == row["Ticket"]:
+                    item["Status"] = "open"
+                    item["Msg ID"] = str(data.get("message_id", "-"))
+                    break
+            write_rows(rows)
+        print(f"{row['Ticket']} sent")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="ticket.sh")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("new", help="create and send a ticket")
+    p.add_argument("--category", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--branch", default="-")
+    p.add_argument("--summary", required=True)
+    p.add_argument("--action", required=True)
+    p.add_argument("--links", default="-")
+    p.add_argument("--deadline", default="")
+    p.set_defaults(func=cmd_new)
+
+    p = sub.add_parser("reply")
+    p.add_argument("ticket")
+    p.add_argument("answer", nargs="?", default="")
+    p.set_defaults(func=cmd_reply)
+
+    p = sub.add_parser("close")
+    p.add_argument("ticket")
+    p.set_defaults(func=cmd_close)
+
+    p = sub.add_parser("pr", help="notify an open PR in ACTION")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--number", required=True)
+    p.add_argument("--title", required=True)
+    p.add_argument("--url", required=True)
+    p.add_argument("--branch", default="-")
+    p.add_argument("--context", required=True)
+    p.set_defaults(func=cmd_pr)
+
+    p = sub.add_parser("list")
+    p.add_argument("--status")
+    p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("retry")
+    p.set_defaults(func=cmd_retry)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

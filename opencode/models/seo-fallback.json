@@ -1,0 +1,5 @@
+{
+  "agent": "build",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "variant": "high"
+}

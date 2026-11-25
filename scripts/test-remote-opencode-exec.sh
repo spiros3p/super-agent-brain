@@ -1,0 +1,1341 @@
+#!/usr/bin/env bash
+# Offline fixture tests for remote-opencode-exec.sh. No network.
+# Run: bash scripts/test-remote-opencode-exec.sh
+set -euo pipefail
+
+# Test isolation: never hit the real runner. Force a nonexistent env file
+# and drop any password from the environment before sourcing or spawning.
+unset OPENCODE_RUNNER_PASSWORD || true
+export OPENCODE_RUNNER_ENV=/nonexistent
+unset OPENCODE_RUNNER_PASSWORD || true
+
+HERE="$(dirname "$0")"
+# shellcheck disable=SC1091
+source "$HERE/remote-opencode-exec.sh"
+
+pass=0; fail=0
+check() { # check <name> <got> <want>
+  if [ "$2" = "$3" ]; then pass=$((pass+1)); printf 'ok   %s\n' "$1";
+  else fail=$((fail+1)); printf 'FAIL %s\n  got:  %s\n  want: %s\n' "$1" "$2" "$3"; fi
+}
+
+FIX="$HERE/remote-opencode-exec.fixtures"
+
+# 1. order=desc newest-first: FIRST assistant message wins (old `last` code
+# returned the OLDER reply here).
+check "desc-order-newest-wins" \
+  "$(last_assistant_text <"$FIX/desc-order.json")" \
+  "NEWEST reply: /workspace/acme-new"
+
+check "content-string" \
+  "$(last_assistant_text <"$FIX/content-string.json")" \
+  "plain string at /workspace/acme-str"
+
+check "content-array" \
+  "$(last_assistant_text <"$FIX/content-array.json")" \
+  "part one
+part two /workspace/acme-arr"
+
+check "parts-array" \
+  "$(last_assistant_text <"$FIX/parts-array.json")" \
+  "parts shape at /workspace/acme-parts"
+
+check "info-parts" \
+  "$(last_assistant_text <"$FIX/info-parts.json")" \
+  "info shape at /workspace/acme-info"
+
+# 6. Trailing punctuation stripped from extracted paths.
+check "path-strip-period" \
+  "$(printf 'cloned to /workspace/app-web.' | workspace_path_of_text)" \
+  "/workspace/app-web"
+check "path-strip-comma" \
+  "$(printf 'dir /workspace/app-web, next' | workspace_path_of_text)" \
+  "/workspace/app-web"
+check "path-strip-semicolon-colon" \
+  "$(printf 'x /workspace/a;b: y' | workspace_path_of_text)" \
+  "/workspace/a;b"
+
+# 9. --lane gate fails closed offline (before any network/password use).
+# Spawned CLI inherits isolation (nonexistent env, no password).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane review -- 'do it' 2>&1)"; code=$?
+check "lane-review-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane planning-fallback -- 'do it' 2>&1)"; code=$?
+check "lane-planning-fallback-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build -- 'do it' 2>&1)"; code=$?
+set -e
+check "lane-build-model-required" "$code" "64"  # no model: required even when lane gate passes
+
+# 10. Password escaping in curl stdin config (never argv).
+RUNNER_PASS='a"b\c' got="$(RUNNER_PASS='a"b\c' auth_config)"
+check "auth-config-escape" "$got" 'user = "opencode:a\"b\\c"'
+
+# 11. Revised contract: session id from data.id (fallbacks kept).
+check "session-id-data-id" \
+  "$(session_id_of <"$FIX/session-create-data-id.json")" \
+  "sess-data-123"
+check "session-id-legacy-id" \
+  "$(printf '{"id":"sess-legacy-456"}' | session_id_of)" \
+  "sess-legacy-456"
+
+# 12. Revised contract: session body is only {location:{directory}} (no title).
+check "session-body-no-title" \
+  "$(session_body_of "/workspace/acme" | jq -c .)" \
+  '{"location":{"directory":"/workspace/acme"}}'
+
+# 13. V2 contract: prompt body is flat {text} (no wrapper).
+check "prompt-body-flat" \
+  "$(prompt_body_of "do the thing" | jq -c .)" \
+  '{"text":"do the thing"}'
+
+# 14. V2 contract: diff via /api/vcs/diff with location[directory] + mode=working;
+# output is the concatenated data[].patch diffs.
+# Stub auth_config/curl in a subshell to capture args (no network).
+diff_args="$(
+  auth_config() { printf 'stub-auth\n'; }
+  curl() { printf '%s' "$*" >&2; cat "$FIX/vcs-diff-working.json"; }
+  fetch_diff "/workspace/a b" 2>&1 >/dev/null
+)"
+case "$diff_args" in
+  *"/api/vcs/diff"*) check "diff-uses-v2-endpoint" "yes" "yes" ;;
+  *) check "diff-uses-v2-endpoint" "$diff_args" "*/api/vcs/diff*" ;;
+esac
+case "$diff_args" in
+  *"--data-urlencode"*"location[directory]=/workspace/a b"*) check "diff-urlencodes-location-directory" "yes" "yes" ;;
+  *) check "diff-urlencodes-location-directory" "$diff_args" "--data-urlencode location[directory]=/workspace/a b" ;;
+esac
+case "$diff_args" in
+  *"mode=working"*) check "diff-uses-mode-working" "yes" "yes" ;;
+  *) check "diff-uses-mode-working" "$diff_args" "*mode=working*" ;;
+esac
+if grep -vE '^\s*#' "$HERE/remote-opencode-exec.sh" | grep -q "vcs/diff/raw"; then
+  check "diff-no-v1-raw" "found-v1-raw" "no-v1-raw"
+else
+  check "diff-no-v1-raw" "yes" "yes"
+fi
+if grep -vE '^\s*#' "$HERE/remote-opencode-exec.sh" | grep -q "mode=git"; then
+  check "diff-no-mode-git" "found-mode-git" "no-mode-git"
+else
+  check "diff-no-mode-git" "yes" "yes"
+fi
+# Patch filter: fetch_diff pipes the response through a jq data[].patch filter.
+# (Proved end-to-end by diff-concats-patches below; args captured above.)
+# Concat: data[].patch entries joined in order, empties skipped.
+# (want derived from the fixture with the same filter fetch_diff uses.)
+check "diff-concats-patches" \
+  "$(curl() { cat "$FIX/vcs-diff-working.json"; }; auth_config() { :; }; fetch_diff /tmp/x)" \
+  "$(jq -r '.data[]? | .patch // empty' "$FIX/vcs-diff-working.json")"
+check "diff-concat-empty-data" \
+  "$(curl() { printf '{"location":{"directory":"/tmp/x"},"data":[]}'; }; auth_config() { :; }; fetch_diff /tmp/x)" \
+  ""
+
+# 15. V2 contract: wait is POST /api/experimental/session/{id}/wait.
+case "$(grep -E 'api_post "/api/experimental/session/\$sid/wait"' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "wait-uses-experimental-wait" "missing" 'api_post "/api/experimental/session/$sid/wait"' ;;
+  *) check "wait-uses-experimental-wait" "yes" "yes" ;;
+esac
+if grep -vE '^\s*#' "$HERE/remote-opencode-exec.sh" | grep -q 'api_post "/api/session/\$sid/wait"'; then
+  check "wait-no-v1-path" "found-v1-wait" "no-v1-wait"
+else
+  check "wait-no-v1-path" "yes" "yes"
+fi
+# V1 /question endpoint is gone; v2 polls /form.
+if grep -vE '^\s*#' "$HERE/remote-opencode-exec.sh" | grep -q '/question'; then
+  check "no-question-endpoint" "found-question" "no-question"
+else
+  check "no-question-endpoint" "yes" "yes"
+fi
+
+# 16. Wait fast-path hint + mandatory poll: wait POST never trusted as final.
+# Fast path success still polls for the COMPLETE reply.
+set +e
+(
+  api_post() { return 0; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/desc-order.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 wait_session "sess-fast" >/dev/null 2>&1
+); code=$?
+set -e
+check "wait-fast-path-success" "$code" "0"
+
+# Wait 200 alone never counts: tool-calls-only forever -> timeout even
+# though the wait POST succeeded (ses_e05c91f9effe78b1y0MhLrAZ1K live case).
+set +e
+(
+  api_post() { return 0; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/wait-toolcalls-only.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-wait200-toolcalls-timeout" >/dev/null 2>&1
+); code=$?
+set -e
+check "wait-200-toolcalls-only-timeout" "$code" "1"
+
+# Live regression (ses_e05c91f9effe78b1y0MhLrAZ1K): wait 200 with only an
+# intermediate tool-calls message, final stop text lands after one poll.
+set +e
+(
+  cnt="$(mktemp)"
+  printf '0' >"$cnt"
+  api_post() { return 0; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *)
+        n="$(cat "$cnt")"
+        n=$((n+1))
+        printf '%s' "$n" >"$cnt"
+        if [ "$n" -eq 1 ]; then cat "$FIX/wait-toolcalls-only.json";
+        else cat "$FIX/tool-calls-then-stop.json"; fi
+        ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 wait_session "sess-wait200-then-stop" >/dev/null 2>&1
+  code=$?
+  rm -f "$cnt"
+  exit "$code"
+); code=$?
+set -e
+check "wait-200-toolcalls-then-stop" "$code" "0"
+
+# Fast path fails (503/404/curl failure) -> poll returns first non-empty reply.
+set +e
+(
+  api_post() { return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/desc-order.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 wait_session "sess-poll-ok" >/dev/null 2>&1
+); code=$?
+set -e
+check "wait-fallback-poll-success" "$code" "0"
+
+# Poll helper returns 0 on immediate non-empty assistant text.
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/content-string.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-poll-direct" >/dev/null 2>&1
+); code=$?
+set -e
+check "poll-returns-on-reply" "$code" "0"
+
+# Timeout path: no assistant reply -> nonzero and mentions the session id.
+set +e
+out="$(
+  api_post() { return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-timeout-123" 2>&1
+)"; code=$?
+set -e
+check "wait-fallback-timeout-code" "$code" "1"
+case "$out" in
+  *"sess-timeout-123"*) check "wait-fallback-timeout-mentions-sid" "yes" "yes" ;;
+  *) check "wait-fallback-timeout-mentions-sid" "$out" "*sess-timeout-123*" ;;
+esac
+
+# wait_session captures poll timeout via '|| code=$?' (set -e safe) and the
+# timeout die still prints the session id.
+case "$(grep -E 'poll_for_reply.*\|\| code=' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "wait-captures-poll-code" "missing" "poll_for_reply ... || code=\$?" ;;
+  *) check "wait-captures-poll-code" "yes" "yes" ;;
+esac
+set +e
+out="$(
+  api_post() { return 0; }
+  poll_for_reply() { return 1; }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 wait_session "sess-poll-timeout-456" 2>&1
+)"; code=$?
+set -e
+check "wait-poll-timeout-code" "$code" "1"
+case "$out" in
+  *"sess-poll-timeout-456"*) check "wait-poll-timeout-mentions-sid" "yes" "yes" ;;
+  *) check "wait-poll-timeout-mentions-sid" "$out" "*sess-poll-timeout-456*" ;;
+esac
+
+# Fail closed: permission/form endpoint error aborts nonzero with sid.
+set +e
+out="$(
+  api_get() { return 1; }
+  check_blocked_requests "sess-failclosed-789" 2>&1
+)"; code=$?
+set -e
+check "blocked-endpoint-error-nonzero" "$code" "1"
+case "$out" in
+  *"sess-failclosed-789"*) check "blocked-endpoint-error-mentions-sid" "yes" "yes" ;;
+  *) check "blocked-endpoint-error-mentions-sid" "$out" "*sess-failclosed-789*" ;;
+esac
+set +e
+(
+  api_get() { return 1; }
+  WAIT_TIMEOUT=1 POLL_INTERVAL=0 poll_for_reply "sess-failclosed-poll" >/dev/null 2>&1
+); code=$?
+set -e
+check "poll-endpoint-error-aborts" "$code" "2"
+
+# flock is a required command.
+case "$(grep -E 'need_cmd flock' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "need-flock" "missing" "need_cmd flock" ;;
+  *) check "need-flock" "yes" "yes" ;;
+esac
+
+# lane_model_of is unused and must stay deleted.
+if grep -q "lane_model_of" "$HERE/remote-opencode-exec.sh"; then
+  check "lane-model-of-removed" "present" "absent"
+else
+  check "lane-model-of-removed" "yes" "yes"
+fi
+
+# 17. Model override helper: body shape {model:{providerID,id}}.
+check "model-body-shape" \
+  "$(model_body_of "opencode/tidepool-alpha-free" | jq -c .)" \
+  '{"model":{"providerID":"opencode","id":"tidepool-alpha-free"}}'
+
+# Slash parsing: providerID before first /, id after first /.
+check "model-body-slash-split" \
+  "$(model_body_of "prov-x/id/with/slash" | jq -c .)" \
+  '{"model":{"providerID":"prov-x","id":"id/with/slash"}}'
+
+# Invalid value (no slash) rejected with exit 64.
+set +e
+model_body_of "noslash" >/dev/null 2>&1; code=$?
+set -e
+check "model-body-invalid-rejected" "$code" "64"
+
+# set_session_model POSTs to /api/session/{id}/model with the split body.
+# (set_session_model discards api_post stdout, so the stub reports via stderr.)
+captured="$(
+  api_post() { local b; b="$(printf '%s' "$2" | jq -c .)"; printf '%s|%s' "$b" "$1" >&2; }
+  set_session_model "sess-9" "prov-x/model-y" 2>&1 >/dev/null
+)"
+check "model-post-path-and-body" "$captured" \
+  '{"model":{"providerID":"prov-x","id":"model-y"}}|/api/session/sess-9/model'
+
+# set_session_model with invalid value exits 64 (never POSTs).
+set +e
+(
+  api_post() { echo "SHOULD-NOT-POST"; return 0; }
+  set_session_model "sess-9" "noslash" >/dev/null 2>&1
+); code=$?
+set -e
+check "model-post-invalid-rejected" "$code" "64"
+
+# CLI rejects --model without a slash (exit 64, offline before network).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model noslash -- 'do it' 2>&1)"; code=$?
+check "cli-model-invalid-rejected" "$code" "64"
+# Env fallback OPENCODE_RUNNER_MODEL invalid likewise rejected.
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_MODEL=noslash bash "$HERE/remote-opencode-exec.sh" run owner/repo -- 'do it' 2>&1)"; code=$?
+set -e
+check "cli-model-env-invalid-rejected" "$code" "64"
+
+# 18. Session-create body still has no model field.
+case "$(session_body_of "/workspace/acme" | jq -c .)" in
+  *"model"*) check "session-body-still-no-model" "has-model" "no-model" ;;
+  *) check "session-body-still-no-model" "yes" "yes" ;;
+esac
+
+# 19b. Session id keeps only .data.id and .id (speculative fallbacks dropped).
+check "session-id-spec-sessionID-dropped" \
+  "$(printf '{"sessionID":"sess-spec-1"}' | session_id_of)" \
+  ""
+check "session-id-spec-sessionId-dropped" \
+  "$(printf '{"sessionId":"sess-spec-2"}' | session_id_of)" \
+  ""
+check "session-id-spec-session-dot-id-dropped" \
+  "$(printf '{"session":{"id":"sess-spec-3"}}' | session_id_of)" \
+  ""
+
+# 20. Poll only accepts COMPLETE assistant messages (partials ignored).
+check "poll-partial-only-ignored" \
+  "$(last_assistant_text <"$FIX/poll-partial-only.json")" \
+  ""
+check "poll-partial-then-done" \
+  "$(last_assistant_text <"$FIX/poll-partial-then-done.json")" \
+  "COMPLETED reply at /workspace/acme-done"
+
+# Sequence: partial without completion first, completed text next.
+# poll_for_reply must keep polling past the partial.
+# NOTE: api_get runs inside $(...) so shell vars do not persist; use a
+# counter file for the call sequence.
+set +e
+(
+  cnt="$(mktemp)"
+  printf '0' >"$cnt"
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *)
+        n="$(cat "$cnt")"
+        n=$((n+1))
+        printf '%s' "$n" >"$cnt"
+        if [ "$n" -eq 1 ]; then cat "$FIX/poll-partial-only.json";
+        else cat "$FIX/poll-partial-then-done.json"; fi
+        ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-partial-seq" >/dev/null 2>&1
+  code=$?
+  rm -f "$cnt"
+  exit "$code"
+); code=$?
+set -e
+check "poll-skips-partial-keeps-polling" "$code" "0"
+
+# Partial-only never completes -> poll times out.
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-partial-only.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 poll_for_reply "sess-partial-timeout" >/dev/null 2>&1
+); code=$?
+set -e
+check "poll-partial-only-timeout" "$code" "1"
+
+# 21. Single deadline for wait fast path + poll (no separate 600s each).
+# poll_for_reply honours an explicit timeout arg (0 = one attempt, no wait).
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  POLL_INTERVAL=0 poll_for_reply "sess-explicit-timeout" 0 >/dev/null 2>&1
+); code=$?
+set -e
+check "poll-explicit-timeout-arg" "$code" "1"
+
+# wait_session passes remaining time to poll (single deadline), not the full
+# WAIT_TIMEOUT again. Stub poll_for_reply captures its timeout arg.
+set +e
+captured_timeout="$(
+  api_post() { sleep 1; return 1; }
+  poll_for_reply() { printf '%s' "${2:-UNSET}"; return 1; }
+  die() { return 1; }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 wait_session "sess-deadline" 2>/dev/null
+)"; code=$?
+set -e
+case "$captured_timeout" in
+  ""|"5"|"UNSET") check "wait-single-deadline-remaining" "$captured_timeout" "<5-remaining" ;;
+  *) # remaining = 5 - elapsed(~1) = ~4; must be < full 5
+    if [ "$captured_timeout" -lt 5 ] 2>/dev/null; then
+      check "wait-single-deadline-remaining" "remaining-$captured_timeout" "remaining-$captured_timeout"
+    else
+      check "wait-single-deadline-remaining" "$captured_timeout" "<5-remaining"
+    fi
+    ;;
+esac
+
+# Worst-case bound: wait_session total <= WAIT_TIMEOUT + slack, not 2x.
+set +e
+(
+  api_post() { sleep 1; return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=2 POLL_INTERVAL=0 wait_session "sess-bound" >/dev/null 2>&1
+); code=$?
+wall_start="$(date +%s)"
+set +e
+(
+  api_post() { sleep 1; return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=2 POLL_INTERVAL=0 wait_session "sess-bound2" >/dev/null 2>&1
+); code=$?
+set -e
+wall_end="$(date +%s)"
+wall_elapsed=$((wall_end - wall_start))
+# Single deadline: total ~2s. Double budget would be ~3s+ (1s wait + 2s poll).
+# Allow slack to 4s for loaded CI, but fail if clearly double (bound is 2).
+if [ "$wall_elapsed" -le 4 ]; then
+  check "wait-worst-case-bound" "elapsed-$wall_elapsed" "elapsed-$wall_elapsed"
+else
+  check "wait-worst-case-bound" "$wall_elapsed" "<=4"
+fi
+
+# 19. Usage documents --model and the new env knobs.
+case "$(usage 2>&1)" in
+  *"--model"*) check "usage-documents-model-flag" "yes" "yes" ;;
+  *) check "usage-documents-model-flag" "missing" "--model" ;;
+esac
+case "$(usage 2>&1)" in
+  *"OPENCODE_RUNNER_MODEL"*) check "usage-documents-model-env" "yes" "yes" ;;
+  *) check "usage-documents-model-env" "missing" "OPENCODE_RUNNER_MODEL" ;;
+esac
+case "$(usage 2>&1)" in
+  *"OPENCODE_RUNNER_POLL_INTERVAL"*) check "usage-documents-poll-env" "yes" "yes" ;;
+  *) check "usage-documents-poll-env" "missing" "OPENCODE_RUNNER_POLL_INTERVAL" ;;
+esac
+
+# 22. Live message shape: role in .type, content array of {type,text}.
+check "live-type-content-text" \
+  "$(last_assistant_text <"$FIX/live-type-content.json")" \
+  "cloned to /workspace/app-web-123"
+check "live-type-content-path" \
+  "$(last_assistant_text <"$FIX/live-type-content.json" | workspace_path_of_text)" \
+  "/workspace/app-web-123"
+
+# 22b. Live tool-calls then stop: newest tool-calls (no text) skipped,
+# final stop text wins (ses_e05cad1fdffeXcUXPNg8lbIP6e).
+check "tool-calls-then-stop-text" \
+  "$(last_assistant_text <"$FIX/tool-calls-then-stop.json")" \
+  "done at /workspace/app-web-472232847"
+check "tool-calls-then-stop-path" \
+  "$(last_assistant_text <"$FIX/tool-calls-then-stop.json" | workspace_path_of_text)" \
+  "/workspace/app-web-472232847"
+
+# 22c. V2 live shape: role in .type, text in content[] parts, finish values.
+check "v2-type-content-text" \
+  "$(last_assistant_text <"$FIX/v2-assistant-complete.json")" \
+  "v2 reply at /workspace/acme-v2"
+check "v2-type-content-path" \
+  "$(last_assistant_text <"$FIX/v2-assistant-complete.json" | workspace_path_of_text)" \
+  "/workspace/acme-v2"
+check "v2-error-finish-ignored" \
+  "$(last_assistant_text <"$FIX/v2-assistant-error.json")" \
+  ""
+
+# 23. Model required for BOTH fetch and run (no runner default); missing exits 64.
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" fetch owner/repo 2>&1)"; code=$?
+check "fetch-model-required" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo -- 'do it' 2>&1)"; code=$?
+check "run-model-required" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model noslash 2>&1)"; code=$?
+check "fetch-model-invalid-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+check "fetch-model-passes-gate" "$code" "2"  # 2 = password missing, gate passed
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+set -e
+check "run-model-passes-gate" "$code" "2"  # 2 = password missing, gate passed
+
+# 24. Variant: model body omits variant when empty (key ABSENT), includes it
+# only when set.
+check "model-body-no-variant-key-absent" \
+  "$(model_body_of "opencode-go/minimax-m3.1-flash" | jq -e '.model | has("variant") | not' >/dev/null && printf yes || printf no)" \
+  "yes"
+check "model-body-no-variant-shape" \
+  "$(model_body_of "opencode-go/minimax-m3.1-flash" | jq -c .)" \
+  '{"model":{"providerID":"opencode-go","id":"minimax-m3.1-flash"}}'
+check "model-body-with-variant-shape" \
+  "$(model_body_of "opencode-go/minimax-m3.1-flash" high | jq -c .)" \
+  '{"model":{"providerID":"opencode-go","id":"minimax-m3.1-flash","variant":"high"}}'
+check "model-body-dash-variant-omitted" \
+  "$(model_body_of "opencode-go/minimax-m3.1-flash" - | jq -e '.model | has("variant") | not' >/dev/null && printf yes || printf no)" \
+  "yes"
+
+# Variant precedence: flag > OPENCODE_RUNNER_VARIANT > lane default.
+check "variant-flag-wins" \
+  "$(OPENCODE_RUNNER_VARIANT=envv resolve_variant flagv lanev)" \
+  "flagv"
+check "variant-env-beats-lane" \
+  "$(OPENCODE_RUNNER_VARIANT=envv resolve_variant "" lanev)" \
+  "envv"
+check "variant-lane-fallback" \
+  "$(unset OPENCODE_RUNNER_VARIANT; resolve_variant "" lanev)" \
+  "lanev"
+check "variant-dash-normalized-empty" \
+  "$(resolve_variant - "")" \
+  ""
+check "lane-variant-build-fallback" \
+  "$(lane_variant_of build-fallback)" \
+  "high"
+check "lane-variant-build-empty" \
+  "$(lane_variant_of build)" \
+  ""
+
+# CLI accepts --variant (gate passes to password stage, exit 2).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --model opencode-go/minimax-m3.1-flash --variant high -- 'do it' 2>&1)"; code=$?
+set -e
+check "cli-variant-flag-accepted" "$code" "2"
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_VARIANT=high bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cli-variant-env-accepted" "$code" "2"
+
+# 25. Agent: body shape, POST path, lane derivation, fixed task headers.
+check "agent-body-build" \
+  "$(agent_body_of build | jq -c .)" \
+  '{"agent":"build"}'
+check "agent-body-plan" \
+  "$(agent_body_of plan | jq -c .)" \
+  '{"agent":"plan"}'
+set +e
+agent_body_of bogus >/dev/null 2>&1; code=$?
+set -e
+check "agent-body-invalid-rejected" "$code" "64"
+captured="$(
+  api_post() { local b; b="$(printf '%s' "$2" | jq -c .)"; printf '%s|%s' "$b" "$1" >&2; }
+  set_session_agent "sess-7" "plan" 2>&1 >/dev/null
+)"
+check "agent-post-path-and-body" "$captured" \
+  '{"agent":"plan"}|/api/session/sess-7/agent'
+check "lane-agent-build" \
+  "$(lane_agent_of build)" \
+  "build"
+check "task-header-build-exact" \
+  "$(remote_task_prompt_of build build opencode-go/muse-spark-1.3-contributor high acme/app build "do the thing")" \
+  "$(cat "$FIX/task-header-build.txt")"
+check "task-header-plan-exact" \
+  "$(remote_task_prompt_of build plan opencode-go/muse-spark-1.3-contributor "" acme/app build "do the thing")" \
+  "$(cat "$FIX/task-header-plan.txt")"
+case "$(remote_task_prompt_of build build m v acme/app build "t")" in
+  *"may edit files"*) check "task-header-build-may-edit" "yes" "yes" ;;
+  *) check "task-header-build-may-edit" "missing" "may edit files" ;;
+esac
+case "$(remote_task_prompt_of build plan m v acme/app build "t")" in
+  *"Read-only"*) check "task-header-plan-readonly" "yes" "yes" ;;
+  *) check "task-header-plan-readonly" "missing" "Read-only" ;;
+esac
+case "$(grep -E 'set_session_agent' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "run-posts-agent" "missing" "set_session_agent" ;;
+  *) check "run-posts-agent" "yes" "yes" ;;
+esac
+
+# 26. Permissions/forms: ids parsed, poll aborts nonzero with session +
+# request ids, reply bodies shaped.
+check "permission-ids-pending" \
+  "$(request_ids_of <"$FIX/permission-pending.json" | paste -sd' ' -)" \
+  "perm-1 perm-2"
+check "permission-ids-empty" \
+  "$(request_ids_of <"$FIX/permission-empty.json")" \
+  ""
+check "form-ids-pending" \
+  "$(request_ids_of <"$FIX/form-pending.json")" \
+  "frm-1"
+check "permission-reply-body" \
+  "$(permission_reply_body_of once | jq -c .)" \
+  '{"decision":"once"}'
+set +e
+permission_reply_body_of maybe >/dev/null 2>&1; code=$?
+set -e
+check "permission-reply-invalid-rejected" "$code" "64"
+check "form-reply-body" \
+  "$(form_reply_body_of '{"choice":"yes"}' | jq -c .)" \
+  '{"answer":{"choice":"yes"}}'
+set +e
+(
+  api_get() { cat "$FIX/permission-empty.json"; }
+  check_blocked_requests "sess-clear" >/dev/null 2>&1
+); code=$?
+set -e
+check "blocked-clear-returns-zero" "$code" "0"
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-pending.json" ;;
+      *) cat "$FIX/form-empty.json" ;;
+    esac
+  }
+  check_blocked_requests "sess-block-1" 2>&1
+)"; code=$?
+set -e
+check "blocked-pending-returns-nonzero" "$code" "1"
+case "$out" in
+  *"sess-block-1"*perm-1*) check "blocked-mentions-session-and-id" "yes" "yes" ;;
+  *) check "blocked-mentions-session-and-id" "$out" "*sess-block-1*perm-1*" ;;
+esac
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-pending.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      *) cat "$FIX/desc-order.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-poll-blocked" >/dev/null 2>&1
+); code=$?
+set -e
+check "poll-aborts-on-permission" "$code" "2"
+set +e
+out="$(
+  api_post() { return 1; }
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/form-pending.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=1 POLL_INTERVAL=0 wait_session "sess-wait-blocked" 2>&1
+)"; code=$?
+set -e
+check "wait-aborts-on-blocked" "$code" "2"
+case "$out" in
+  *"sess-wait-blocked"*) check "wait-blocked-mentions-sid" "yes" "yes" ;;
+  *) check "wait-blocked-mentions-sid" "$out" "*sess-wait-blocked*" ;;
+esac
+
+# 27. Per-repo flock -n lock: same sanitization for lock file and last-run.
+check "repo-slug-slash" \
+  "$(repo_slug_of "owner/repo")" \
+  "owner_repo"
+check "repo-slug-sanitized" \
+  "$(repo_slug_of "a/b:c d")" \
+  "a_b_c_d"
+tmp_lockdir="$(mktemp -d)"
+check "repo-lock-file-path" \
+  "$(OPENCODE_RUNNER_LOCK_DIR="$tmp_lockdir" repo_lock_file "owner/repo")" \
+  "$tmp_lockdir/remote-opencode-exec-owner_repo.lock"
+rmdir "$tmp_lockdir"
+# Second holder fails fast offline (valid model passes gates, lock busy -> 1).
+tmp_lockdir2="$(mktemp -d)"
+lockf="$tmp_lockdir2/remote-opencode-exec-owner_repo.lock"
+touch "$lockf"
+flock -n "$lockf" sleep 10 &
+holder=$!
+sleep 0.3
+set +e
+start_s="$(date +%s)"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_lockdir2" bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+end_s="$(date +%s)"
+set -e
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+rm -rf "$tmp_lockdir2"
+check "lock-second-holder-fails-fast" "$code" "1"
+case "$out" in
+  *"busy"*|*"lock"*) check "lock-second-holder-message" "yes" "yes" ;;
+  *) check "lock-second-holder-message" "$out" "*busy/lock*" ;;
+esac
+if [ "$((end_s - start_s))" -le 5 ]; then
+  check "lock-second-holder-fast" "fast-$((end_s - start_s))s" "fast-$((end_s - start_s))s"
+else
+  check "lock-second-holder-fast" "$((end_s - start_s))" "<=5s"
+fi
+
+# 28. Logging: one TSV line per fetch/run, existing columns, per-ticket last-run.
+tmp_state="$(mktemp -d)"
+(
+  date() {
+    case "$1" in
+      +%s) printf '1700000000' ;;
+      *) printf '2026-01-01T00:00:00Z' ;;
+    esac
+  }
+  export OPENCODE_EXEC_STATE="$tmp_state"
+  log_dispatch build build opencode-go/minimax-m3.1-flash high acme/app build ""
+  log_dispatch fetch build opencode-go/minimax-m3.1-flash "" acme/app fetch ""
+  write_last_run "acme/app" "sess-42" build build opencode-go/minimax-m3.1-flash high /workspace/acme-app-1 build
+)
+check "log-header-columns" \
+  "$(head -n 1 "$tmp_state/dispatch-log.tsv")" \
+  "$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason')"
+check "log-line-count" \
+  "$(wc -l <"$tmp_state/dispatch-log.tsv" | tr -d ' ')" \
+  "3"
+check "log-run-line-exact" \
+  "$(sed -n '2p' "$tmp_state/dispatch-log.tsv")" \
+  "$(printf '1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/minimax-m3.1-flash\thigh\tacme/app\tbuild\t')"
+check "log-fetch-line-exact" \
+  "$(sed -n '3p' "$tmp_state/dispatch-log.tsv")" \
+  "$(printf '1700000000\t2026-01-01T00:00:00Z\tfetch\tbuild\topencode-go/minimax-m3.1-flash\t-\tacme/app\tfetch\t')"
+check "last-run-exact" \
+  "$(cat "$tmp_state/acme_app/last-run.txt")" \
+  "lane=build agent=build model=opencode-go/minimax-m3.1-flash variant=high dir=/workspace/acme-app-1 ticket=acme/app session=sess-42 task_class=build"
+rm -rf "$tmp_state"
+
+# 29. Model allowlist mirrors opencode-exec.sh.
+set +e
+check_model_allowed "opencode-go/minimax-m3.1-flash" >/dev/null 2>&1; code=$?
+check "allowlist-opencode-go" "$code" "0"
+check_model_allowed "nvidia/stepfun-ai/step-5-preview" >/dev/null 2>&1; code=$?
+check "allowlist-nvidia" "$code" "0"
+check_model_allowed "opencode/deepseek-v4.1-flash-free" >/dev/null 2>&1; code=$?
+check "allowlist-free-zen" "$code" "0"
+check_model_allowed "opencode/some-paid-model" >/dev/null 2>&1; code=$?
+check "allowlist-paid-rejected" "$code" "64"
+check_model_allowed "unknown/model-x" >/dev/null 2>&1; code=$?
+check "allowlist-unknown-rejected" "$code" "64"
+check_model_allowed "opencode-go/glm-5.3-flash" >/dev/null 2>&1; code=$?
+set -e
+check "allowlist-glm-retired" "$code" "64"
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model opencode/paid-x -- 'do it' 2>&1)"; code=$?
+set -e
+check "cli-paid-model-rejected" "$code" "64"
+
+# 30. review-handoff: final text + working diff + local commands, never applies.
+case "$(grep -E 'fetch_diff |review-handoff' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "handoff-uses-diff" "missing" "fetch_diff/review-handoff" ;;
+  *) check "handoff-uses-diff" "yes" "yes" ;;
+esac
+set +e
+tmp_out="$(mktemp)"
+(
+  load_password() { return 0; }
+  api_get() { cat "$FIX/review-handoff.json"; }
+  fetch_diff() { cat "$FIX/review-handoff.diff"; }
+  cmd_review_handoff "sess-99" "/workspace/acme-app-999" >"$tmp_out" 2>&1
+); code=$?
+set -e
+check "handoff-exit-zero" "$code" "0"
+case "$(cat "$tmp_out")" in
+  *"handoff done at /workspace/acme-app-999"*) check "handoff-final-text" "yes" "yes" ;;
+  *) check "handoff-final-text" "$(cat "$tmp_out")" "*final text*" ;;
+esac
+case "$(cat "$tmp_out")" in
+  *"new line"*) check "handoff-diff" "yes" "yes" ;;
+  *) check "handoff-diff" "$(cat "$tmp_out")" "*diff*" ;;
+esac
+case "$(cat "$tmp_out")" in
+  *"git apply"*) check "handoff-git-apply-hint" "yes" "yes" ;;
+  *) check "handoff-git-apply-hint" "$(cat "$tmp_out")" "*git apply*" ;;
+esac
+case "$(cat "$tmp_out")" in
+  *"--lane review"*) check "handoff-local-review-cmd" "yes" "yes" ;;
+  *) check "handoff-local-review-cmd" "$(cat "$tmp_out")" "*--lane review*" ;;
+esac
+rm -f "$tmp_out"
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" review-handoff 2>&1)"; code=$?
+check "handoff-missing-args-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" review-handoff sess-1 /tmp/nope 2>&1)"; code=$?
+set -e
+check "handoff-bad-dir-rejected" "$code" "64"
+
+# Block 2 fix 1: blocked fetch returns 2 so cmd logs blocked (not timeout).
+set +e
+(
+  create_session() { printf 'sess-fetch-blocked'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  api_post() { return 0; }
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-pending.json" ;;
+      *) cat "$FIX/form-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 do_fetch_repo "owner/repo" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "blocked-fetch-returns-2" "$code" "2"
+case "$(grep -E 'wait_session "\$sid" \|\| return' "$HERE/remote-opencode-exec.sh" || true)" in
+  "") check "fetch-propagates-wait-code" "missing" 'wait_session "$sid" || return' ;;
+  *) check "fetch-propagates-wait-code" "yes" "yes" ;;
+esac
+set +e
+tmp_blocked_state="$(mktemp -d)"
+(
+  export OPENCODE_EXEC_STATE="$tmp_blocked_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  do_fetch_repo() { return 2; }
+  cmd_fetch "owner/repo" --model opencode-go/minimax-m3.1-flash >/dev/null 2>&1
+); code=$?
+set -e
+check "blocked-fetch-exit-2" "$code" "2"
+check "blocked-fetch-logs-blocked" "$(cut -f9 "$tmp_blocked_state/dispatch-log.tsv" | tail -n 1)" "blocked"
+rm -rf "$tmp_blocked_state"
+
+# Block 2 fix 2: run wait timeout exits 1 (return, not die) with sid logged.
+if grep -q 'die "wait timeout' "$HERE/remote-opencode-exec.sh"; then
+  check "wait-timeout-no-die" "found-die" "return-1"
+else
+  check "wait-timeout-no-die" "yes" "yes"
+fi
+set +e
+out="$(
+  api_post() { return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-run-timeout-1" 2>&1
+)"; code=$?
+set -e
+check "run-wait-timeout-exit-1" "$code" "1"
+case "$out" in
+  *timeout*"sess-run-timeout-1"*) check "run-wait-timeout-logs-sid" "yes" "yes" ;;
+  *) check "run-wait-timeout-logs-sid" "$out" "*timeout*sess-run-timeout-1*" ;;
+esac
+set +e
+tmp_timeout_state="$(mktemp -d)"
+(
+  export OPENCODE_EXEC_STATE="$tmp_timeout_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  do_fetch_repo() { printf 'sess-fetch-1 /workspace/owner_repo-1'; return 0; }
+  create_session() { printf 'sess-run-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { echo "remote-opencode-exec: wait timeout polling for assistant reply (session sess-run-1)" >&2; return 1; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' >/dev/null 2>&1
+); code=$?
+set -e
+check "run-wait-timeout-cmd-exit-1" "$code" "1"
+check "run-wait-timeout-cmd-logs-timeout" "$(cut -f9 "$tmp_timeout_state/dispatch-log.tsv" | tail -n 1)" "timeout"
+rm -rf "$tmp_timeout_state"
+
+# Block 2 fix 3: bad 200 permission/form fails closed (non-JSON / bad shape).
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) printf 'not-json-200-ok' ;;
+      *) cat "$FIX/form-empty.json" ;;
+    esac
+  }
+  check_blocked_requests "sess-bad200-perm" 2>&1
+)"; code=$?
+set -e
+check "bad-200-permission-fail-closed" "$code" "1"
+case "$out" in
+  *"sess-bad200-perm"*) check "bad-200-permission-mentions-sid" "yes" "yes" ;;
+  *) check "bad-200-permission-mentions-sid" "$out" "*sess-bad200-perm*" ;;
+esac
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) printf '{"bogus":[]}' ;;
+      *) cat "$FIX/form-empty.json" ;;
+    esac
+  }
+  check_blocked_requests "sess-badshape-perm" 2>&1
+)"; code=$?
+set -e
+check "bad-shape-permission-fail-closed" "$code" "1"
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-empty.json" ;;
+      *) printf '{"data":"not-array"}' ;;
+    esac
+  }
+  check_blocked_requests "sess-badshape-ques" 2>&1
+)"; code=$?
+set -e
+check "bad-shape-form-fail-closed" "$code" "1"
+
+# 31. Remote build main-dir flow: branch naming, ref default, fixed prompt,
+# path parse + verify. All offline (no runner contact).
+check "maindir-branch-naming" \
+  "$(maindir_branch_of abc123)" \
+  "opencode/abc123"
+set +e
+maindir_branch_of "" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-branch-ticket-required" "$code" "64"
+set +e
+maindir_branch_of "bad ticket" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-branch-bad-ticket-rejected" "$code" "64"
+check "maindir-ref-empty-auto" \
+  "$(maindir_ref_of "")" \
+  ""
+check "maindir-ref-passthrough" \
+  "$(maindir_ref_of "release/1.2")" \
+  "release/1.2"
+check "maindir-prompt-exact-ref" \
+  "$(maindir_prompt_of abc123 "release/1.2")" \
+  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not opencode/abc123), do not switch and reply exactly BLOCKED wrong branch. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+# auto-derive (empty ref): never silently assume dev on a main repo.
+case "$(maindir_prompt_of abc123 "")" in
+  *"Derive BASE"*"refs/remotes/origin/HEAD"*"recorded base"*) check "maindir-prompt-auto-derives-base" "yes" "yes" ;;
+  *) check "maindir-prompt-auto-derives-base" "$(maindir_prompt_of abc123 "")" "*Derive BASE*refs/remotes/origin/HEAD*recorded base*" ;;
+esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"from dev"|*"checkout -b opencode/abc123 dev"*) check "maindir-prompt-auto-not-dev" "assumes-dev" "no-dev-default" ;;
+  *) check "maindir-prompt-auto-not-dev" "yes" "yes" ;;
+esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"Do not commit, push, merge, or tag"*) check "maindir-prompt-auto-no-commit-push" "yes" "yes" ;;
+  *) check "maindir-prompt-auto-no-commit-push" "$(maindir_prompt_of abc123 "")" "*Do not commit, push, merge, or tag*" ;;
+esac
+check "maindir-prompt-exact-auto" \
+  "$(maindir_prompt_of abc123 "")" \
+  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not opencode/abc123), do not switch and reply exactly BLOCKED wrong branch. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED wrong base"*) check "maindir-prompt-auto-recorded-refusal" "yes" "yes" ;;
+  *) check "maindir-prompt-auto-recorded-refusal" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong base*" ;;
+esac
+if grep -q "push opencode/" "$HERE/remote-opencode-exec.sh"; then
+  check "remote-no-local-push-instruction" "leaked-push" "no-push"
+else
+  check "remote-no-local-push-instruction" "yes" "yes"
+fi
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED"*"main checkout"*"branch"*) check "maindir-prompt-blocked-and-branch" "yes" "yes" ;;
+  *) check "maindir-prompt-blocked-and-branch" "$(maindir_prompt_of abc123 "")" "*BLOCKED*main checkout*branch*" ;;
+esac
+check "maindir-path-parse" \
+  "$(printf 'created at /workspace/app-web-9 ok' | maindir_path_of_text)" \
+  "/workspace/app-web-9"
+check "maindir-path-takes-last" \
+  "$(printf 'first /workspace/a then /workspace/b-2.' | maindir_path_of_text)" \
+  "/workspace/b-2"
+check "maindir-path-trailing-slash" \
+  "$(printf 'at /workspace/a/ ok' | maindir_path_of_text)" \
+  "/workspace/a"
+check "maindir-path-ignores-non-workspace" \
+  "$(printf 'cloned to /tmp/not-here.' | maindir_path_of_text)" \
+  ""
+check "maindir-verify-ok" \
+  "$(maindir_verify_path "/workspace/app-web-9" "/workspace/app-web-9" && printf ok)" \
+  "ok"
+check "maindir-verify-trailing-slash" \
+  "$(maindir_verify_path "/workspace/acme-1/" "/workspace/acme-1" && printf ok)" \
+  "ok"
+set +e
+maindir_verify_path "/workspace/app-web-9" "/workspace/other-1" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-verify-wrong-clone-rejected" "$code" "1"
+set +e
+maindir_verify_path "/workspace/app-web-9" "" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-verify-missing-rejected" "$code" "64"
+
+# CLI gates fail closed offline (before any network/password use).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+check "run-ticket-required" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --worktree --ticket abc123 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+check "run-worktree-removed" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" worktree owner/repo --ticket abc123 --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+check "worktree-command-removed" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket abc123 2>&1)"; code=$?
+set -e
+check "run-model-required" "$code" "64"
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket abc123 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+set -e
+check "run-ticket-model-pass-gate" "$code" "2"  # 2 = password missing, gate passed
+
+# review-handoff accepts a main checkout dir and prints the working diff for it.
+set +e
+tmp_out="$(mktemp)"
+(
+  load_password() { return 0; }
+  api_get() { cat "$FIX/review-handoff.json"; }
+  fetch_diff() { printf 'dir=%s\n' "$1"; cat "$FIX/review-handoff.diff"; }
+  cmd_review_handoff "sess-99" "/workspace/acme-app-999" >"$tmp_out" 2>&1
+); code=$?
+set -e
+check "handoff-maindir-exit-zero" "$code" "0"
+case "$(cat "$tmp_out")" in
+  *"dir=/workspace/acme-app-999"*) check "handoff-maindir-diff-dir" "yes" "yes" ;;
+  *) check "handoff-maindir-diff-dir" "$(cat "$tmp_out")" "*main checkout dir*" ;;
+esac
+rm -f "$tmp_out"
+
+# 32. PR #32 review findings, main-dir edition: ticket/ref allowlist, exact
+# path reply with verification, mandatory prep on every run.
+# Ticket allowlist [A-Za-z0-9._-], start alphanumeric.
+check "maindir-ticket-dots-dashes" \
+  "$(maindir_branch_of "a.b-c_d9")" \
+  "opencode/a.b-c_d9"
+for bad_t in 'bad;ticket' 'bad&ticket' 'bad`ticket' 'bad$ticket' '-abc' '.abc' 'a/b' 'a..b' 'a b' 'a//b'; do
+  set +e
+  maindir_branch_of "$bad_t" >/dev/null 2>&1; code=$?
+  set -e
+  check "maindir-ticket-rejected-$bad_t" "$code" "64"
+done
+set +e
+printf 'bad\nticket' | { maindir_branch_of "$(cat)" >/dev/null 2>&1; }; code=$?
+set -e
+check "maindir-ticket-rejected-newline" "$code" "64"
+# Ref allowlist [A-Za-z0-9._/-], start alphanumeric; rejects ; & newline.
+check "maindir-ref-slash-ok" \
+  "$(maindir_ref_of "feature/x-1.2")" \
+  "feature/x-1.2"
+for bad_r in 'bad;ref' 'bad&ref' 'a b' '-x' 'a..b' 'a//b'; do
+  set +e
+  maindir_ref_check "$bad_r" >/dev/null 2>&1; code=$?
+  set -e
+  check "maindir-ref-rejected-$bad_r" "$code" "64"
+done
+set +e
+printf 'a\nb' | { maindir_ref_check "$(cat)" >/dev/null 2>&1; }; code=$?
+set -e
+check "maindir-ref-rejected-newline" "$code" "64"
+set +e
+maindir_prompt_of 'bad;ticket' "" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-prompt-bad-ticket-rejected" "$code" "64"
+set +e
+maindir_prompt_of abc123 'bad;ref' >/dev/null 2>&1; code=$?
+set -e
+check "maindir-prompt-bad-ref-rejected" "$code" "64"
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket 'bad;ticket' --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+check "run-cli-bad-ticket-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo dev --ticket abc123 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+set -e
+check "run-cli-ref-passes-gate" "$code" "2"  # 2 = password missing, gate passed
+# Branch reply: parse newest token, verify equals opencode/<ticket>.
+check "maindir-branch-parse" \
+  "$(printf 'path /workspace/a\nbranch opencode/abc123' | maindir_branch_of_text)" \
+  "opencode/abc123"
+check "maindir-branch-takes-last" \
+  "$(printf 'branch opencode/old1 then branch opencode/abc123.' | maindir_branch_of_text)" \
+  "opencode/abc123"
+check "maindir-verify-branch-ok" \
+  "$(maindir_verify_branch abc123 opencode/abc123 && printf ok)" \
+  "ok"
+set +e
+maindir_verify_branch abc123 opencode/other >/dev/null 2>&1; code=$?
+set -e
+check "maindir-verify-branch-mismatch-rejected" "$code" "1"
+set +e
+maindir_verify_branch abc123 "" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-verify-branch-missing-rejected" "$code" "64"
+# Prep aborts on BLOCKED dirty reply (no edits, exit 2 so callers log blocked).
+set +e
+(
+  create_session() { printf 'sess-blocked-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'BLOCKED dirty'; }
+  last_assistant_text() { cat; }
+  do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "prep-blocked-dirty-aborts" "$code" "2"
+# Prep aborts on BLOCKED wrong-branch reply with exit 2 (cmd_run logs blocked).
+set +e
+(
+  create_session() { printf 'sess-blocked-2'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'BLOCKED wrong branch'; }
+  last_assistant_text() { cat; }
+  do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "prep-blocked-wrong-branch-exit-2" "$code" "2"
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED wrong branch"*) check "maindir-prompt-wrong-branch" "yes" "yes" ;;
+  *) check "maindir-prompt-wrong-branch" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong branch*" ;;
+esac
+set +e
+tmp_prep_blocked_state="$(mktemp -d)"
+(
+  export OPENCODE_EXEC_STATE="$tmp_prep_blocked_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  do_fetch_repo() { printf 'sess-fetch-9 /workspace/owner_repo-9'; return 0; }
+  do_prepare_maindir() { echo "remote-opencode-exec: maindir: remote reports BLOCKED, no edits made (session sess-prep-9)" >&2; return 2; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' >/dev/null 2>&1
+); code=$?
+set -e
+check "prep-blocked-cmd-run-exit-2" "$code" "2"
+check "prep-blocked-cmd-run-logs-blocked" "$(cut -f9 "$tmp_prep_blocked_state/dispatch-log.tsv" | tail -n 1)" "blocked"
+rm -rf "$tmp_prep_blocked_state"
+# Prep verifies path AND branch: wrong path aborts, right pair prints sid+dir.
+set +e
+(
+  create_session() { printf 'sess-br-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'x'; }
+  last_assistant_text() { printf 'at /workspace/acme-1 branch opencode/wrong'; }
+  do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "prep-wrong-branch-aborts" "$code" "1"
+check "prep-right-branch-prints-sid-path" \
+  "$(create_session() { printf 'sess-br-2'; }; set_session_model() { return 0; }; set_session_agent() { return 0; }; send_prompt() { return 0; }; wait_session() { return 0; }; api_get() { printf 'x'; }; last_assistant_text() { printf 'at /workspace/acme-1 branch opencode/t1'; }; do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "")" \
+  "sess-br-2 /workspace/acme-1"
+# run with stubbed API: header carries the ticket, the prompt carries the
+# no-commit rule, and prep runs before the build session.
+set +e
+run_wt_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_wt_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch %s %s' "$1" "$2" >>"$RUN_WT_STATE/order"; printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep %s %s' "$2" "$3" >>"$RUN_WT_STATE/order"; printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'build %s' "$1" >>"$RUN_WT_STATE/order"; printf 'build-sid-9'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { printf '%s' "$2" >"$RUN_WT_STATE/prompt.txt"; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >/dev/null 2>&1
+); code=$?
+set -e
+check "run-maindir-stubbed-exit-zero" "$code" "0"
+check "run-maindir-prep-before-build" \
+  "$(cat "$run_wt_state/order")" \
+  "fetch owner/repo prep t1 build /workspace/owner_repo-9"
+case "$(cat "$run_wt_state/prompt.txt")" in
+  *"ticket=t1"*) check "run-maindir-header-carries-ticket" "yes" "yes" ;;
+  *) check "run-maindir-header-carries-ticket" "$(cat "$run_wt_state/prompt.txt")" "*ticket=t1*" ;;
+esac
+case "$(cat "$run_wt_state/prompt.txt")" in
+  *"Do not commit; leave changes uncommitted"*) check "run-maindir-no-commit-suffix" "yes" "yes" ;;
+  *) check "run-maindir-no-commit-suffix" "$(cat "$run_wt_state/prompt.txt")" "*no-commit*" ;;
+esac
+rm -rf "$run_wt_state"
+
+# 33. Main-dir prep accepts the exact clone path only.
+case "$(maindir_prompt_of abc123 "")" in
+  *"absolute main checkout path"*) check "maindir-prompt-asks-absolute" "yes" "yes" ;;
+  *) check "maindir-prompt-asks-absolute" "$(maindir_prompt_of abc123 "")" "*absolute main checkout path*" ;;
+esac
+check "maindir-path-subpath-accepted-verbatim" \
+  "$(printf 'see /workspace/a/sub/dir done' | maindir_path_of_text)" \
+  "/workspace/a/sub/dir"
+set +e
+maindir_verify_path "/workspace/acme-1" "/workspace/acme-1/sub" >/dev/null 2>&1; code=$?
+set -e
+check "maindir-verify-subpath-rejected" "$code" "1"
+# do_prepare_maindir end-to-end with stubbed network.
+set +e
+(
+  create_session() { printf 'sess-rel-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'x'; }
+  last_assistant_text() { printf 'done at /workspace/acme-1 branch opencode/t1'; }
+  do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" 2>/dev/null
+); code=$?
+set -e
+check "prep-exact-path-ok" "$code" "0"
+set +e
+(
+  create_session() { printf 'sess-rel-2'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'x'; }
+  last_assistant_text() { printf 'done at /workspace/acme-1/ branch opencode/t1'; }
+  out="$(do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" 2>/dev/null)"
+  code=$?
+  [ "$code" -eq 0 ] && [ "$out" = "sess-rel-2 /workspace/acme-1" ]
+); code=$?
+set -e
+check "prep-trailing-slash-normalized" "$code" "0"
+set +e
+(
+  create_session() { printf 'sess-rel-3'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'x'; }
+  last_assistant_text() { printf 'at /workspace/other-9 branch opencode/t1'; }
+  do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "prep-wrong-clone-rejected" "$code" "1"
+
+# 34. Secret scan before any session: fail closed 64, never print secrets.
+set +e
+check_prompt_for_secrets "do the thing, no secrets" >/dev/null 2>&1; code=$?
+set -e
+check "secret-scan-clean-passes" "$code" "0"
+set +e
+check_prompt_for_secrets "use key sk-abcdefghij1234567890XYZ here" >/dev/null 2>&1; code=$?
+set -e
+check "secret-scan-blocks-sk" "$code" "64"
+set +e
+check_prompt_for_secrets "use key sk-proj-abcdefghij1234567890XYZ here" >/dev/null 2>&1; code=$?
+set -e
+check "secret-scan-blocks-sk-proj" "$code" "64"
+set +e
+check_prompt_for_secrets "use key sk-ant-abcdefghij1234567890XYZ here" >/dev/null 2>&1; code=$?
+set -e
+check "secret-scan-blocks-sk-ant" "$code" "64"
+# do_fetch_repo must block a secret ref before create_session.
+set +e
+(
+  create_session() { echo "SHOULD-NOT-CREATE-SESSION"; return 0; }
+  do_fetch_repo "owner/repo" "sk-abcdefghij1234567890XYZ" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
+); code=$?
+set -e
+check "fetch-secret-ref-blocked-64" "$code" "64"
+# CLI run with a secret prompt fails 64 before password/session, no leak.
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model opencode-go/minimax-m3.1-flash -- "use sk-abcdefghij1234567890XYZ" 2>&1)"; code=$?
+set -e
+check "run-secret-prompt-blocked-64" "$code" "64"
+case "$out" in
+  *"sk-abcdefghij1234567890XYZ"*) check "run-secret-not-printed" "printed" "redacted" ;;
+  *) check "run-secret-not-printed" "yes" "yes" ;;
+esac
+# CLI run with sk-proj secret likewise blocked, no leak.
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model opencode-go/minimax-m3.1-flash -- "use sk-proj-abcdefghij1234567890XYZ" 2>&1)"; code=$?
+set -e
+check "run-secret-proj-blocked-64" "$code" "64"
+case "$out" in
+  *"sk-proj-abcdefghij1234567890XYZ"*) check "run-secret-proj-not-printed" "printed" "redacted" ;;
+  *) check "run-secret-proj-not-printed" "yes" "yes" ;;
+esac
+# CLI fetch with a secret ref fails 64 (not password-stage 2), no leak.
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" fetch owner/repo sk-abcdefghij1234567890XYZ --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "fetch-secret-ref-cli-blocked-64" "$code" "64"
+case "$out" in
+  *"sk-abcdefghij1234567890XYZ"*) check "fetch-secret-not-printed" "printed" "redacted" ;;
+  *) check "fetch-secret-not-printed" "yes" "yes" ;;
+esac
+# Clean run still passes secret gate to password stage (exit 2).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing, no secrets" 2>&1)"; code=$?
+set -e
+check "run-clean-passes-secret-gate" "$code" "2"
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/dispatch-guard.sh. Builds a temp root with lane
+# files, workspace.conf, two service main dirs, and a dispatch log. The root
+# itself is a git repo (brain tickets use --dir root). No network, no runner.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GUARD="$HERE/dispatch-guard.sh"
+
+TMP="$(mktemp -d /tmp/dispatch-guard-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "$TMP/opencode/models" "$TMP/.opencode-exec" "$TMP/scripts"
+cat >"$TMP/opencode/models/build.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
+EOF
+cat >"$TMP/opencode/models/review.json" <<'EOF'
+{"agent": "plan", "model": "opencode-go/claude-haiku-5-5", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/architect.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/gemini-4-argon", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/smoke.json" <<'EOF'
+{"agent": "plan", "model": "opencode/deepseek-v4.1-flash-free", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/planning.json" <<'EOF'
+{"agent": "plan", "model": "opencode-go/gemini-4-argon", "variant": "high"}
+EOF
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
+printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
+
+# Main-dir fixtures: workspace.conf + helper copy + two service main dirs.
+cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
+printf 'repo|git@example.com:org/repo.git\nsvc|git@example.com:org/svc.git\n' >"$TMP/scripts/workspace.conf"
+mkdir -p "$TMP/repo" "$TMP/svc" "$TMP/other"
+git init -q "$TMP/repo" 2>/dev/null || true
+git init -q "$TMP/svc" 2>/dev/null || true
+git init -q "$TMP/other" 2>/dev/null || true
+for d in repo svc other; do
+  git -C "$TMP/$d" config user.email "test@example.com"
+  git -C "$TMP/$d" config user.name "test"
+  git -C "$TMP/$d" config commit.gpgsign false
+  printf 'x\n' >"$TMP/$d/file.txt"
+  git -C "$TMP/$d" add -A
+  git -C "$TMP/$d" commit -qm "init $d"
+done
+REPO="$TMP/repo"
+SVC="$TMP/svc"
+OTHER="$TMP/other"
+
+# Platform root is a git repo; nested mains + err files + state are ignored
+# (mirrors the production .gitignore) so the root stays clean.
+printf '/repo/\n/svc/\n/other/\n*.err\n.opencode-exec/\n' >"$TMP/.gitignore"
+git init -q "$TMP" 2>/dev/null || true
+git -C "$TMP" config user.email "test@example.com"
+git -C "$TMP" config user.name "test"
+git -C "$TMP" config commit.gpgsign false
+git -C "$TMP" add -A
+git -C "$TMP" commit -qm "fixture" 2>/dev/null || true
+
+export DISPATCH_GUARD_ROOT="$TMP"
+
+PASS=0; FAIL_COUNT=0
+expect_pass() { # <name> <args...>
+  local name="$1"; shift
+  if bash "$GUARD" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "ok: $name (pass as expected)"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $name should PASS but failed:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+expect_fail() { # <name> [pattern] <args...>
+  local name="$1" pat="$2"; shift 2
+  if bash "$GUARD" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "NOT OK: $name should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+  else
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" "$TMP/$name.err"; then
+      echo "NOT OK: $name should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+    else
+      echo "ok: $name (failed as expected)"; PASS=$((PASS+1))
+    fi
+  fi
+}
+
+# 1. local build pass on a service main dir
+expect_pass "local-build" --lane build --ticket abc-123 --task-class build --dir "$REPO"
+# 2. unknown lane fails
+expect_fail "unknown-lane" "unknown lane" --lane nope --ticket abc-123 --task-class build --dir "$REPO"
+# 3. lane-derived model: --model override rejected
+expect_fail "model-override" "--model override" --lane build --ticket abc-123 --task-class build --dir "$REPO" --model opencode-go/muse-spark-1.3-contributor
+# 4. lane-derived agent: --agent override rejected
+expect_fail "agent-override" "--agent override" --lane build --ticket abc-123 --task-class build --dir "$REPO" --agent build
+# 5. review lane without review class fails
+expect_fail "review-lane-class" "without --task-class review" --lane review --ticket abc-123 --task-class build --dir "$REPO"
+# 6. review class on build lane fails
+expect_fail "review-class-lane" "non-review lane" --lane build --ticket abc-123 --task-class review --dir "$REPO"
+# 7. review lane + review class passes
+expect_pass "review-ok" --lane review --ticket abc-123 --task-class review --dir "$REPO"
+# 8. architect without reason fails
+expect_fail "architect-no-reason" "without --architect-reason" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO"
+# 9. architect with reason passes
+expect_pass "architect-ok" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+# 10. reason on non-flagship fails
+expect_fail "reason-nonflagship" "non-flagship" --lane build --ticket abc-123 --task-class build --dir "$REPO" --architect-reason "x"
+# 11. planning (gemini) without reason fails
+expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
+# 12. remote review forbidden
+expect_fail "remote-review" "reviews stay local" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
+# 13. remote with --worktree fails (flag removed by ADR-018)
+expect_fail "remote-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
+# 14. remote without repo fails
+expect_fail "remote-no-repo" "--repo" --lane build --ticket abc-123 --task-class build --remote --model opencode-go/muse-spark-1.3-contributor
+# 15. remote with dir fails
+expect_fail "remote-with-dir" "no local dir" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor --dir "$REPO"
+# 16. remote build with exact lane model passes (narrow exception, no worktree flag)
+expect_pass "remote-ok" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
+# 17. batch without smoke row fails
+expect_fail "batch-no-smoke" "no smoke row" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
+# 18. batch with smoke row passes
+expect_pass "batch-ok" --lane build --ticket smoked-ticket --task-class build --dir "$REPO" --batch
+# 19. batch on smoke lane fails
+expect_fail "batch-on-smoke" "--batch on smoke" --lane smoke --ticket smoked-ticket --task-class build --dir "$REPO" --batch
+# 20. local dir outside the root fails
+expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
+# 21. platform root passes (brain tickets run at the root)
+expect_pass "dir-platform-root" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+# 22. inside-root dir not in workspace.conf fails
+expect_fail "dir-not-a-main" "main checkout" --lane build --ticket abc-123 --task-class build --dir "$OTHER"
+# 23. remote with exact lane model passes (narrow exception)
+expect_pass "remote-model-equal" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
+# 24. remote with mismatched model fails
+expect_fail "remote-model-mismatch" "mismatch" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/deepseek-v4.1-flash
+# 25. remote without model fails
+expect_fail "remote-model-missing" "needs --model" --lane build --ticket abc-123 --task-class build --remote --repo acme/app
+# 26. release ticket with dots passes (release-guard mandates release-<slug>-vX.Y.Z)
+expect_pass "ticket-release-dots" --lane build --ticket release-app-admin-v0.16.0 --task-class config --dir "$REPO"
+# 27. leading dot ticket fails
+expect_fail "ticket-leading-dot" "dots allowed for versions" --lane build --ticket .release-foo --task-class build --dir "$REPO"
+# 28. uppercase ticket fails
+expect_fail "ticket-uppercase" "dots allowed for versions" --lane build --ticket Release-foo --task-class build --dir "$REPO"
+# 29. slash ticket fails
+expect_fail "ticket-slash" "dots allowed for versions" --lane build --ticket a/b --task-class build --dir "$REPO"
+# 30. double-dot ticket fails (git-safe: no empty segments)
+expect_fail "ticket-double-dot" "dots allowed for versions" --lane build --ticket a..b --task-class build --dir "$REPO"
+# 31. trailing dot fails
+expect_fail "ticket-trailing-dot" "dots allowed for versions" --lane build --ticket abc. --task-class build --dir "$REPO"
+# 32. empty ticket fails (missing --ticket)
+expect_fail "ticket-empty" "--ticket is required" --lane build --task-class build --dir "$REPO"
+# 33. space in ticket fails
+expect_fail "ticket-space" "dots allowed for versions" --lane build --ticket "a b" --task-class build --dir "$REPO"
+# 34. leading hyphen fails
+expect_fail "ticket-leading-hyphen" "dots allowed for versions" --lane build --ticket "-foo" --task-class build --dir "$REPO"
+# 35. newline in ticket fails
+expect_fail "ticket-newline" "dots allowed for versions" --lane build --ticket "$(printf 'a\nb')" --task-class build --dir "$REPO"
+# 36. local --worktree flag fails (removed by ADR-018)
+expect_fail "local-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --dir "$REPO" --worktree
+# 37. dirty main dir fails
+printf 'dirty\n' >>"$REPO/file.txt"
+expect_fail "dirty-main-dir" "dirty tree" --lane build --ticket abc-123 --task-class build --dir "$REPO"
+git -C "$REPO" checkout -q -- file.txt
+expect_pass "clean-main-dir-again" --lane build --ticket abc-123 --task-class build --dir "$REPO"
+# 38. second service main dir passes
+expect_pass "second-main-dir" --lane build --ticket abc-123 --task-class build --dir "$SVC"
+# 39. dirty platform root fails (tracked brain file touched)
+printf 'dirty\n' >>"$TMP/scripts/workspace.conf"
+expect_fail "dirty-platform-root" "dirty tree" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+git -C "$TMP" checkout -q -- scripts/workspace.conf
+expect_pass "clean-platform-root-again" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+# 40. dirty ATTENTION.md at the platform root does NOT block (live
+# orchestrator operational state); same for RISK-LOG.md.
+printf 'note\n' >"$TMP/ATTENTION.md"
+git -C "$TMP" add ATTENTION.md
+git -C "$TMP" commit -qm "attention fixture" 2>/dev/null || true
+printf 'dirty\n' >>"$TMP/ATTENTION.md"
+expect_pass "dirty-attention-root-ok" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+git -C "$TMP" checkout -q -- ATTENTION.md
+printf 'log\n' >"$TMP/RISK-LOG.md"
+git -C "$TMP" add RISK-LOG.md
+git -C "$TMP" commit -qm "risklog fixture" 2>/dev/null || true
+printf 'dirty\n' >>"$TMP/RISK-LOG.md"
+expect_pass "dirty-risklog-root-ok" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+git -C "$TMP" checkout -q -- RISK-LOG.md
+# 41. ATTENTION.md dirt does not mask real dirt at the platform root.
+printf 'dirty\n' >>"$TMP/ATTENTION.md"
+printf 'dirty\n' >>"$TMP/scripts/workspace.conf"
+expect_fail "dirty-attention-plus-real" "dirty tree" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+git -C "$TMP" checkout -q -- ATTENTION.md scripts/workspace.conf
+expect_pass "clean-platform-root-final" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
+# 42. dirty ATTENTION.md in a child repo still fails (strict).
+printf 'note\n' >"$REPO/ATTENTION.md"
+git -C "$REPO" add ATTENTION.md
+git -C "$REPO" commit -qm "attention fixture" 2>/dev/null || true
+printf 'dirty\n' >>"$REPO/ATTENTION.md"
+expect_fail "dirty-attention-child" "dirty tree" --lane build --ticket abc-123 --task-class build --dir "$REPO"
+git -C "$REPO" checkout -q -- ATTENTION.md
+
+# 43. large-diff sanity: plain unrelated-history sanity check at the hard-coded
+# 3000-line threshold (not a wrong-base guard). Back REPO by a local bare
+# origin so refs/remotes/origin/main resolves offline. Oversized branch is
+# refused; --allow-large-diff permits it; small diff passes.
+git init -q --bare "$TMP/origin-repo.git" 2>/dev/null || true
+git -C "$REPO" branch -M main 2>/dev/null || true
+git -C "$REPO" remote add origin "$TMP/origin-repo.git" 2>/dev/null || true
+git -C "$REPO" push -q -u origin main 2>/dev/null || true
+git -C "$REPO" remote set-head origin -a >/dev/null 2>&1 || true
+git -C "$REPO" checkout -qb opencode/big-diff 2>/dev/null || git -C "$REPO" checkout -q opencode/big-diff
+python3 -c "print('\n'.join('line %d' % i for i in range(3500)))" >"$REPO/big.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "big diff" 2>/dev/null || true
+git -C "$REPO" checkout -q main
+expect_fail "large-diff-refused" "changed lines" --lane build --ticket big-diff --task-class build --dir "$REPO"
+if grep -qF -- "file changed" "$TMP/large-diff-refused.err"; then
+  echo "ok: large-diff-shortstat"; PASS=$((PASS+1))
+else
+  echo "NOT OK: large-diff failure misses shortstat:"; cat "$TMP/large-diff-refused.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF -- "(max 3000)" "$TMP/large-diff-refused.err"; then
+  echo "ok: large-diff-hardcoded-3000"; PASS=$((PASS+1))
+else
+  echo "NOT OK: large-diff max not hard-coded 3000:"; cat "$TMP/large-diff-refused.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+expect_pass "large-diff-allowed" --lane build --ticket big-diff --task-class build --dir "$REPO" --allow-large-diff
+# env override deleted: a huge DISPATCH_GUARD_MAX_DIFF_LINES must not disable
+# the guard (old bug: integer overflow in [ -gt ] let a 7000-line diff pass).
+DISPATCH_GUARD_MAX_DIFF_LINES=99999999999999999999 bash "$GUARD" --lane build --ticket big-diff --task-class build --dir "$REPO" >/dev/null 2>"$TMP/large-diff-env-ignored.err" \
+  && { echo "NOT OK: env override disabled the guard"; cat "$TMP/large-diff-env-ignored.err"; FAIL_COUNT=$((FAIL_COUNT+1)); } \
+  || { echo "ok: large-diff-env-ignored"; PASS=$((PASS+1)); }
+if grep -qF -- "DISPATCH_GUARD_MAX_DIFF_LINES" "$HERE/dispatch-guard.sh"; then
+  echo "NOT OK: dispatch-guard.sh still references env override"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: no-env-override-in-guard"; PASS=$((PASS+1))
+fi
+# small diff under the threshold still passes without the flag.
+git -C "$REPO" checkout -qb opencode/small-diff 2>/dev/null || git -C "$REPO" checkout -q opencode/small-diff
+git -C "$REPO" checkout -q main -- big.txt 2>/dev/null || rm -f "$REPO/big.txt"
+printf 'one\ntwo\n' >"$REPO/small.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "small diff" 2>/dev/null || true
+git -C "$REPO" checkout -q main
+bash "$GUARD" --lane build --ticket small-diff --task-class build --dir "$REPO" >/dev/null 2>"$TMP/small-diff.err" \
+  && { echo "ok: small-diff-pass"; PASS=$((PASS+1)); } \
+  || { echo "NOT OK: small-diff should PASS:"; cat "$TMP/small-diff.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$REPO" checkout -q main 2>/dev/null || true
+git -C "$REPO" branch -D opencode/big-diff >/dev/null 2>&1 || true
+git -C "$REPO" branch -D opencode/small-diff >/dev/null 2>&1 || true
+
+# 44. orphan branch (no merge base) is refused fail-closed: without the
+# merge-base check the three-dot diff errors (no merge base), the guard
+# hides it via 2>/dev/null, counts 0 lines and PASSES.
+git -C "$REPO" checkout -q --orphan opencode/orphan-big 2>/dev/null || git -C "$REPO" checkout --orphan opencode/orphan-big
+git -C "$REPO" rm -q -rf . 2>/dev/null || true
+python3 -c "print('\n'.join('line %d' % i for i in range(5000)))" >"$REPO/orphan.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "orphan big" 2>/dev/null || true
+git -C "$REPO" checkout -q main
+expect_fail "orphan-no-merge-base" "no merge base" --lane build --ticket orphan-big --task-class build --dir "$REPO"
+git -C "$REPO" checkout -q main 2>/dev/null || true
+git -C "$REPO" branch -D opencode/orphan-big >/dev/null 2>&1 || true
+
+# 45. stray LOCAL branch named origin/main must not shadow the
+# remote-tracking ref: the guard diffs refs/remotes/origin/main, so a stray
+# refs/heads/origin/main pointing at the ticket tip still refuses. A bare
+# origin/main three-dot diff resolves to the stray branch (ambiguous
+# warning), counts 0 and passes.
+git -C "$REPO" checkout -qb opencode/stray-big 2>/dev/null || git -C "$REPO" checkout -q opencode/stray-big
+python3 -c "print('\n'.join('line %d' % i for i in range(3500)))" >"$REPO/stray.txt"
+git -C "$REPO" add -A
+git -C "$REPO" commit -qm "stray big" 2>/dev/null || true
+git -C "$REPO" checkout -q main
+git -C "$REPO" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$REPO" branch "origin/main" "opencode/stray-big" >/dev/null 2>&1 || true
+expect_fail "stray-local-branch-refused" "changed lines" --lane build --ticket stray-big --task-class build --dir "$REPO"
+git -C "$REPO" checkout -q main 2>/dev/null || true
+git -C "$REPO" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$REPO" branch -D opencode/stray-big >/dev/null 2>&1 || true
+
+# 46. count printing must not use print t+0 (counts above 2^31 print as
+# 2e+10, which the non-digit fallback then treats as 0 - fail-open).
+if grep -qF -- "print t+0" "$HERE/dispatch-guard.sh"; then
+  echo "NOT OK: guard still uses print t+0 (scientific fail-open)"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: no-print-t-plus-zero"; PASS=$((PASS+1))
+fi
+if grep -qF -- 'printf "%.0f"' "$HERE/dispatch-guard.sh"; then
+  echo "ok: printf-plain-count"; PASS=$((PASS+1))
+else
+  echo "NOT OK: guard misses printf plain count"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

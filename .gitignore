@@ -1,0 +1,20 @@
+.DS_Store
+
+# Operational state (never committed)
+.npm-cache/
+.npm-prefix/
+.pw-browsers/
+.opencode-exec/
+.dsh-home/
+/TICKETS.md
+/TICKETS.md.lock
+__pycache__/
+*.pyc
+.env
+*.env
+
+# --- child service repositories (managed during SETUP.md) ---
+# Move or clone your platform repositories into the workspace root.
+# Add each top-level child repo directory below so the workspace brain repo never commits child code:
+# /example-web
+# /example-api

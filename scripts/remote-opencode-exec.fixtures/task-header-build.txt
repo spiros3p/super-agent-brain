@@ -1,0 +1,4 @@
+[remote-runner lane=build agent=build model=opencode-go/muse-spark-1.3-contributor variant=high ticket=acme/app task-class=build]
+You may edit files and run shell commands on the branch. Do not commit, push, merge, or tag; leave changes uncommitted for the review handoff. Stop at reviewable result.
+
+do the thing

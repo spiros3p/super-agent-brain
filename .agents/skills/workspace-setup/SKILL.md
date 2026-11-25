@@ -1,0 +1,50 @@
+---
+name: workspace-setup
+description: >
+  Interactive user-agent setup for a new Super Agent Workspace. Walks the user
+  through moving or cloning associated platform repositories into the workspace,
+  selecting orchestrator and executor harnesses and per-lane models (with our
+  battle-tested dsh + opencode v7 table as default), populating brain markdown
+  templates, configuring autonomy and check catalog, and running FIRST_BOOT.md.
+  Use for "set up workspace", "run setup", "initialize workspace", /workspace-setup.
+---
+
+# Skill: workspace-setup
+
+**Name**: workspace-setup
+**Use when**: setting up this workspace for a platform for the first time, adding/removing platform repositories, or reconfiguring harnesses and models.
+
+## Core principles
+
+1. **Facts from disk first**: inspect moved git repositories directly (`git remote -v`, branches, `package.json` / `pyproject.toml` / `Cargo.toml` / `Dockerfile` / `.github/workflows/`) before asking the human. Never ask the human for a fact you can read from a repo.
+2. **One phase at a time** (or use `.agents/skills/grilling/SKILL.md` when design decisions branch): present clear defaults so the user can reply `yes` to accept.
+3. **Our setup is the default**: always propose **dsh** as the default orchestrator harness, **opencode** as the default executor harness, and the v7 model routing table (`ROUTING.md`) as the default model configuration.
+
+## Steps
+
+Follow `SETUP.md` end-to-end:
+
+1. **Phase 1 — Platform repositories (Move or Clone)**:
+   - Instruct the user to move their associated platform repositories into the workspace root directory (or provide git remote URLs for `scripts/bootstrap.sh`).
+   - Scan the workspace root for child git repositories (`find . -maxdepth 2 -name .git`, excluding the root `.git`).
+   - For each discovered repo, read its remote URL, default branch (`dev` or `main`), production branch (`production` or `main`), tech stack, and CI workflows.
+   - Populate `scripts/workspace.conf` (including `# WORKSPACE_SLUG=<slug>`), update the managed child-repo section in `.gitignore`, and fill `SERVICES.md`, `PLATFORM.md`, `DEPLOY.md`, and `ARCHITECTURE.md`.
+2. **Phase 2 — Harnesses & Models (Interactive Selection with Defaults)**:
+   - Present the default harness pair (**dsh** orchestrator + **opencode** executor) and default per-lane models from `ROUTING.md`:
+     - Orchestrator loop: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (high)
+     - Build / Decisions / Audits / SEO: `opencode-go/muse-spark-1.3-contributor`
+     - Review (cross-family, read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high)
+     - Architect / Hard planning (flagship, reason-gated): `opencode-go/gemini-4-argon` (high)
+     - Fallbacks: `opencode/deepseek-v4.1-flash-free` (high) and `nvidia/stepfun-ai/step-5-preview` / `nvidia/minimaxai/minimax-m3.1-flash` (high)
+   - Ask the user whether to keep the default setup or customize any harness, provider, or lane model.
+   - Apply any customizations to `dsh/models/*.yml`, `opencode/models/*.json`, `ROUTING.md`, and `# ALLOWED_PROVIDERS=...` in `scripts/workspace.conf`.
+   - Run `scripts/check-model-routing.sh`.
+3. **Phase 3 — Platform Mission & Business Invariants**:
+   - Ask 2–3 concise questions to fill `BUSINESS.md`, `GLOSSARY.md`, and `AGENTS.md` platform identity.
+4. **Phase 4 — Autonomy, Check Catalog & Optional Integrations**:
+   - Confirm the starting autonomy level in `AUTONOMY.md` (`L2-dev` for repos with a `dev` deploy pipeline, `L1` otherwise) and review the never-list.
+   - Walk through `CHECKS.md` (`U1–U13`, `P1–P8`; all disabled by default) and enable any checks the user selects.
+   - Ask which optional integrations to enable (Telegram/webhook notifications in `COMMS.md`, remote runner in `.agents/tools/REMOTE_RUNNER.md`, SearXNG in `.agents/tools/SEARXNG.md`, GSC in `.agents/tools/GSC.md`).
+5. **Phase 5 — Child Repo Skills & First Boot**:
+   - Offer to onboard per-service skills into child repositories using `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md`.
+   - Commit the initialized brain, run `FIRST_BOOT.md` preflight checks (including the `smoke` lane check on the clean tree), and propose one small supervised task to verify the loop end-to-end.

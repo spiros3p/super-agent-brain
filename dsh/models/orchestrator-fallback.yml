@@ -1,0 +1,5 @@
+- id: agent-default-model
+  config:
+    provider: nvidia
+    model: minimaxai/minimax-m3.1-flash
+    reasoningEffort: high

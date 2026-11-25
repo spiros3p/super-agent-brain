@@ -1,0 +1,52 @@
+# scripts/ - Deterministic helpers
+
+> Scripts produce deterministic FACTS and enforce hard guardrails so the LLM seats never burn tokens or bypass policy. `digest.sh` is the one read-only exception: it launches a headless read-only orchestrator digest session.
+
+| Script | Purpose |
+|---|---|
+| `bootstrap.sh` | Clone or fetch all service repos listed in `scripts/workspace.conf` (plain git clones, never submodules) |
+| `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` to workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
+| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with the lane's model |
+| `dispatch-guard.sh` | Pre-dispatch gate: validates lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
+| `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed; `task|owner-only` denied with exit 64) |
+| `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
+| `main-dir.sh` | Validate that a dispatch path is a registered service main checkout (`scripts/workspace.conf`) or the workspace root (`platform`) |
+| `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
+| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
+| `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
+| `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
+| `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity |
+| `check-brief-secrets.sh` | Scan task briefs for accidental API keys, tokens, or secret literals before dispatch |
+| `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons |
+| `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
+| `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
+| `pr-create.sh` | Create a GitHub PR with the mandatory `## Agents & models` provenance footer |
+| `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
+| `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
+| `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.md` |
+| `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder for open tickets and mark 72h tickets `stale` |
+| `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges) |
+| `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
+| `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
+| `remote-opencode-exec.sh` | Optional remote runner client (`.agents/tools/REMOTE_RUNNER.md`) |
+| `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
+
+## Running the offline test suite
+
+Every core guard and queue script ships with an offline unit test suite:
+
+```sh
+bash scripts/check-model-routing.sh
+bash scripts/dispatch-guard.test.sh
+bash scripts/opencode-exec.test.sh
+bash scripts/repo-queue.test.sh
+bash scripts/queue-pump.test.sh
+bash scripts/release-guard.test.sh
+bash scripts/check-brief-secrets.test.sh
+bash scripts/executor-preflight.test.sh
+bash scripts/test-executor-mode.sh
+bash scripts/test-remote-opencode-exec.sh
+bash scripts/auto-merge-deps.test.sh
+bash scripts/autoclose-info-tickets.test.sh
+bash scripts/tests/test-orchestrator-guard.sh
+```

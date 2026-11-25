@@ -1,0 +1,5 @@
+{
+  "agent": "plan",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "variant": "high"
+}

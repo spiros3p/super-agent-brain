@@ -1,0 +1,1055 @@
+#!/usr/bin/env bash
+# Remote opencode runner delegation. Runner holds its own GITHUB_TOKEN.
+# This script never sends ours and never prints the runner password.
+# Contract (runner API v2):
+#   POST /api/session {location:{directory}} (no title, no model)
+#   After EVERY create: POST /api/session/{id}/model {model:{providerID,id,variant?}}
+#     (variant omitted when empty), POST /api/session/{id}/agent {agent:build|plan},
+#     then POST /api/session/{id}/prompt {text} (lane header + task; flat, no wrapper).
+#   POST /api/experimental/session/{id}/wait (fast-path hint, body {}); always poll
+#     GET /api/session/{id}/message?order=desc&limit=10 afterwards
+#   GET  /api/session/{id}/message?order=desc&limit=10
+#   Poll loop also checks GET /api/session/{id}/permission and /form
+#     (data arrays); any pending id aborts nonzero printing session + request ids.
+#     Replies (manual): POST .../permission/{id}/reply {decision:once|always|reject};
+#     POST .../form/{id}/reply {answer:{...}} or DELETE .../form/{id}?message=...
+#   GET  /api/vcs/diff?location[directory]=<dir>&mode=working (URL-encoded);
+#     concat data[].patch for the unified diff for git apply. V1 /vcs/diff,
+#     /vcs/diff/raw, mode=git, and /question are gone.
+# Required model (--model providerID/id or OPENCODE_RUNNER_MODEL):
+#   POST /api/session/{id}/model {model:{providerID,id,variant?}} after each session
+#   create (fetch session and run session). Missing model exits 64.
+#   Variant: --variant flag wins, then OPENCODE_RUNNER_VARIANT, then the lane
+#   file .variant (run only; fetch has no lane). Empty variant is omitted.
+#   Session create never carries a model field. No runner default.
+# Agent: derived from the lane file (run) or build (fetch); POST
+#   /api/session/{id}/agent after the model POST, before the prompt.
+# Lanes: remote runs build/build-fallback only; review/planning/architect/
+#   decisions (and fallbacks) exit 64. Model allowlist mirrors opencode-exec.sh.
+# Main-dir flow (ADR-018, zero worktrees): the remote build runs in the repo
+#   main checkout on branch opencode/<ticket>. Every run first fetches, then
+#   runs a mandatory main-dir prep (fetch, clean check, derive BASE on the
+#   runner, recorded-base refusal, safe-attach to opencode/<ticket> from <ref or derived base>;
+#   BLOCKED on dirty | wrong-base | wrong-branch | branch-has-commits), then builds with
+#   changes left uncommitted for the review handoff. Prep + build prompts
+#   never invent scope. Never commit, never push: work stays uncommitted for
+#   the local review handoff.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
+RUNNER_USER="opencode"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(awk -F= '/^[[:space:]]*#[[:space:]]*WORKSPACE_SLUG=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(basename "$ROOT")}"
+ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
+RUNNER_PASS=""
+WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
+POLL_INTERVAL="${OPENCODE_RUNNER_POLL_INTERVAL:-3}"
+STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+LOCK_DIR="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
+LAST_FETCH_SID=""
+LAST_MAINDIR_SID=""
+
+die() { echo "remote-opencode-exec: $*" >&2; exit "${2:-1}"; }
+
+CHECK_SECRETS="$SCRIPT_DIR/check-brief-secrets.sh"
+# Scan prompt text before any session create. Fail closed 64. Never echoes text.
+check_prompt_for_secrets() {
+  local text="${1:-}"
+  if [ ! -f "$CHECK_SECRETS" ]; then
+    echo "remote-opencode-exec: missing secret checker: $CHECK_SECRETS" >&2
+    return 64
+  fi
+  if ! printf '%s' "$text" | bash "$CHECK_SECRETS" >/dev/null 2>&1; then
+    echo "remote-opencode-exec: prompt blocked by secret scan (strip secrets before dispatch)" >&2
+    return 64
+  fi
+  return 0
+}
+
+usage() {
+  cat <<'EOF'
+usage:
+  remote-opencode-exec.sh health
+  remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name]
+  remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] (--prompt <text> | -- <text>)
+  remote-opencode-exec.sh review-handoff <session-id> <directory>
+
+examples:
+  remote-opencode-exec.sh fetch acme/app --model opencode-go/minimax-m3.1-flash
+  remote-opencode-exec.sh run acme/app --ticket abc123 --model opencode-go/minimax-m3.1-flash -- "do the thing"
+  (reviews stay local) opencode-exec.sh --lane review --ticket abc123 --dir <main-dir> --task-class review -- "review the change"
+
+env:
+  OPENCODE_RUNNER_PASSWORD  runner basic-auth password (preferred)
+  OPENCODE_RUNNER_URL       override base URL (default http://127.0.0.1:4096)
+  OPENCODE_RUNNER_ENV       env file path (default ~/.config/<workspace-slug>/opencode-runner.env)
+  OPENCODE_RUNNER_WAIT_TIMEOUT  single deadline secs for wait+poll (default 600)
+  OPENCODE_RUNNER_MODEL     required model providerID/id (flag --model wins)
+  OPENCODE_RUNNER_VARIANT   default variant (flag --variant wins; run falls back
+                            to the lane file .variant; empty/missing omitted)
+  OPENCODE_RUNNER_POLL_INTERVAL  wait-fallback poll seconds (default 3)
+  OPENCODE_RUNNER_LOCK_DIR  per-repo lock dir (default $TMPDIR or /tmp)
+  OPENCODE_EXEC_STATE       dispatch log + last-run state dir
+                            (default <platform-root>/.opencode-exec)
+
+notes:
+  - Never prints the password. Never sends GITHUB_TOKEN/GH_TOKEN.
+    Password travels only in curl config on stdin (-K -), never in argv.
+  - Session create sends only {location:{directory}}; no title, no model.
+    --title is accepted for backward compat but ignored (never sent).
+    Model is required for both fetch and run: --model providerID/id (or
+    OPENCODE_RUNNER_MODEL; flag wins). Missing model exits 64. After each
+    session create (fetch session and run session), POST
+    /api/session/{id}/model
+    {model:{providerID:"<before first />",id:"<after first />",variant?:"<v>"}}.
+    Variant precedence: --variant flag, then OPENCODE_RUNNER_VARIANT, then
+    the lane file .variant (run only). Empty variant is omitted from the
+    body (key ABSENT, not null/empty). Value without a slash is
+    rejected (exit 64). Allowlist mirrors opencode-exec.sh (opencode-go/*,
+    nvidia/*, opencode/deepseek-v4.1-flash-free only; paid opencode/* and
+    glm-5.3 rejected, exit 64). No runner default: every
+    session gets an explicit model. GET /api/model lists
+    available models for manual lookup.
+  - Agent is derived from the lane file (run) or build (fetch). After the
+    model POST and before the prompt, POST /api/session/{id}/agent
+    {agent:"build"|"plan"} (prep sessions use build).
+  - Prompt body is {text} (flat, no wrapper) where text is the lane header
+    plus the task. Build header: may edit files and run shell commands on
+    the branch; no commit, leave changes uncommitted for the review handoff;
+    never push/merge/tag. Plan header: read-only, no shell, no edits, no
+    commit. Header carries lane, agent, model, variant, ticket (repo),
+    task-class. No extra flags.
+  - Wait is POST /api/experimental/session/{id}/wait body {} (fast-path hint only).
+    After the wait POST (success or failure), always poll
+    GET /api/session/{id}/message?order=desc&limit=10 every
+    OPENCODE_RUNNER_POLL_INTERVAL secs until a COMPLETE assistant reply
+    (finish stop/completed or status completed with non-empty text;
+    finish tool-calls and streaming partials ignored), or the single
+    OPENCODE_RUNNER_WAIT_TIMEOUT deadline for
+    wait+poll elapses (then die with the session id). Never loops forever.
+    Each poll also checks GET /api/session/{id}/permission and
+    /api/session/{id}/form: any pending data id aborts nonzero and
+    prints the session id plus request ids (reply manually via the reply
+    endpoints; remote never auto-approves).
+  - Diff is GET /api/vcs/diff?location[directory]=<dir>&mode=working
+    (directory URL-encoded); the printed diff is the concatenated
+    data[].patch unified diffs for local git apply. V1 shapes (old diff
+    endpoints, git mode, session diff) are gone.
+  - fetch: needs --model (or OPENCODE_RUNNER_MODEL). Creates a session
+    at /workspace, sets the model+variant, sets agent build, prompts
+    fetch-repo, waits, returns the /workspace/... directory path on stdout.
+    Logs one TSV line to dispatch-log.tsv plus a per-ticket last-run file.
+    Prep for every run is mandatory (see run): fetch, clean check, safe-attach.
+  - run: build lane only (default build; build-fallback allowed). Review,
+    planning, architect, decisions lanes (and fallbacks) are rejected
+    (exit 64); reviews stay local. --ticket is required: every run first
+    fetches the repo, then runs a mandatory main-dir prep session at the
+    clone dir (fetch origin, clean check, derive BASE on the runner, recorded-base
+    refusal, safe-attach to opencode/<ticket> from <ref or derived base>; BLOCKED
+    on dirty | wrong-base | wrong-branch | branch-has-commits),
+    then creates a session in the main checkout, sets model+variant, sets
+    the lane agent, prompts the lane-header task, waits, prints the final
+    assistant message plus the working diff. Holds the per-repo flock -n
+    lock (fails fast when busy). Logs one TSV line plus last-run. No
+    commit happens: the build prompt adds a no-commit rule, work only in
+    this main checkout, leave changes uncommitted for the review handoff.
+    Output returns as the working diff (review-handoff; remote never commits or merges).
+  - review-handoff: prints the final assistant text plus the working diff
+    for a session id (a /workspace/... main checkout dir), then the
+    local git apply + local review commands. Never applies or merges itself.
+  - Locks: one flock -n lock per repo (sanitized owner_repo) in
+    OPENCODE_RUNNER_LOCK_DIR; second holder fails fast (exit 1).
+  - Logging: one TSV line per fetch/run in
+    <state>/dispatch-log.tsv (columns ts_epoch ts_iso lane agent model
+    variant ticket task_class reason) plus per-ticket last-run.txt.
+  - Do not clone locally. Runner clones/fetches with its own GITHUB_TOKEN.
+EOF
+}
+
+need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
+
+# Fail closed: password must exist and be non-empty. Never print it.
+load_password() {
+  if [ -n "${OPENCODE_RUNNER_PASSWORD:-}" ]; then
+    RUNNER_PASS="$OPENCODE_RUNNER_PASSWORD"
+  elif [ -f "$ENV_FILE" ]; then
+    # shellcheck disable=SC1090
+    set -a
+    . "$ENV_FILE"
+    set +a
+    RUNNER_PASS="${OPENCODE_RUNNER_PASSWORD:-}"
+  fi
+  [ -n "$RUNNER_PASS" ] || {
+    echo "remote-opencode-exec: runner password missing (set OPENCODE_RUNNER_PASSWORD or $ENV_FILE)" >&2
+    exit 2
+  }
+}
+
+# Auth config on stdout, consumed via curl -K - (stdin). Password never in
+# argv, so it never shows in ps. Escape \ and " for the quoted value.
+auth_config() {
+  local esc="${RUNNER_PASS//\\/\\\\}"
+  esc="${esc//\"/\\\"}"
+  printf 'user = "%s:%s"\n' "$RUNNER_USER" "$esc"
+}
+
+api_get() {
+  local path="$1"
+  auth_config | curl -sS --fail --max-time 30 -K - "$BASE$path"
+}
+
+api_post() {
+  local path="$1" body="$2" timeout="${3:-60}"
+  { auth_config; printf 'header = "Content-Type: application/json"\n'; } | \
+    curl -sS --fail --max-time "$timeout" -K - -d "$body" "$BASE$path"
+}
+
+# Extract session id from create-session response (data.id first, then .id).
+session_id_of() {
+  jq -r '.data.id // .id // empty' 2>/dev/null || true
+}
+
+# Newest COMPLETE assistant message text. API returns order=desc, newest first,
+# so the FIRST complete assistant with non-empty text wins. Complete requires
+# finish/stop: finish/finishReason/finish_reason must be stop/completed/complete/
+# done/success/finished, or status/state must be completed/complete/done/success/
+# finished/stop. finish tool-calls is intermediate (never complete), even with
+# time.completed set. time.completed alone never counts. Messages with no
+# completion markers are accepted (backward compat). Tool-only messages (no
+# text) are skipped via the non-empty text filter. Handles content-string,
+# content-array, parts-array, info/parts, text/body shapes, and
+# array/messages/data envelopes.
+last_assistant_text() {
+  jq -r '
+    def part_text:
+      if type == "string" then .
+      elif type == "object" then ((.text // .content // .body // empty) | if type == "string" then . else empty end)
+      else empty end;
+    def msg_text:
+      if (.content? | type) == "string" then .content
+      elif (.content? | type) == "array" then ([.content[] | part_text] | join("\n"))
+      elif (.parts? | type) == "array" then ([.parts[] | part_text] | join("\n"))
+      elif (.text? | type) == "string" then .text
+      elif (.body? | type) == "string" then .body
+      else empty end;
+    def msgs:
+      if type == "array" then .
+      elif type == "object" and (.messages? | type) == "array" then .messages
+      elif type == "object" and (.data? | type) == "array" then .data
+      else [] end;
+    def role_of:
+      if type == "object"
+      then ((.role // .type // .info.role? // .sender // .author // "") | tostring)
+      else "" end;
+    def is_assistant: (role_of | ascii_downcase | contains("assist"));
+    def is_complete:
+      if (has("finish") or has("finishReason") or has("finish_reason")) then
+        (((.finish // .finishReason // .finish_reason // "") | tostring) | ascii_downcase)
+        | (. == "stop" or . == "completed" or . == "complete" or . == "done" or . == "success" or . == "finished")
+      elif (has("status") or has("state")) then
+        (((.status // .state // "") | tostring) | ascii_downcase)
+        | (. == "completed" or . == "complete" or . == "done" or . == "success" or . == "finished" or . == "stop")
+      elif ((.time? | type) == "object") and (.time | has("completed")) then
+        false
+      else true end;
+    (msgs | map(select(is_assistant and is_complete) | msg_text | select(. != "" and . != null)))
+    | first // empty
+  ' 2>/dev/null || true
+}
+
+workspace_path_of_text() {
+  grep -oE '/workspace/[^[:space:]`"'"'"'()]+' | tail -n 1 | sed 's/[.,;:]*$//' || true
+}
+
+# Branch naming for the main-dir flow: the remote build runs on branch
+# opencode/<ticket> in the repo main checkout, then build inside it.
+maindir_branch_of() {
+  local t="${1:-}"
+  [ -n "$t" ] || { echo "remote-opencode-exec: run needs --ticket <short>" >&2; return 64; }
+  case "$t" in
+    *';'*|*'&'*|*'`'*|*'$'*|*' '*|*$'\t'*|*$'\n'*)
+      echo "remote-opencode-exec: bad ticket '$t'" >&2; return 64 ;;
+  esac
+  case "$t" in
+    [A-Za-z0-9]*)
+      case "$t" in
+        *[!A-Za-z0-9._-]*|*..*|*//*) echo "remote-opencode-exec: bad ticket '$t'" >&2; return 64 ;;
+      esac
+      ;;
+    *) echo "remote-opencode-exec: bad ticket '$t'" >&2; return 64 ;;
+  esac
+  printf 'opencode/%s' "$t"
+}
+
+# Validate a ref against the allowlist ([A-Za-z0-9._/-], start
+# alphanumeric). Empty is OK (auto-derive: never silently assume dev).
+# Rejects ; & whitespace / newline plus .. and // explicitly.
+maindir_ref_check() {
+  local r="${1:-}"
+  [ -z "$r" ] && return 0
+  case "$r" in
+    *';'*|*'&'*|*'`'*|*'$'*|*' '*|*$'\t'*|*$'\n'*|*'"'*|*"'"*|*'\\'*)
+      echo "remote-opencode-exec: bad ref '$r'" >&2; return 64 ;;
+  esac
+  case "$r" in
+    [A-Za-z0-9]*)
+      case "$r" in
+        *[!A-Za-z0-9._/-]*|*..*|*//*) echo "remote-opencode-exec: bad ref '$r'" >&2; return 64 ;;
+      esac
+      ;;
+    *) echo "remote-opencode-exec: bad ref '$r'" >&2; return 64 ;;
+  esac
+  return 0
+}
+
+maindir_ref_of() {
+  local r="${1:-}"
+  if [ -z "$r" ]; then return 0; fi
+  maindir_ref_check "$r" || return 64
+  printf '%s' "$r"
+}
+
+# Fixed prep prompt: fetch, clean check, safe-attach the main checkout to
+# branch opencode/<ticket> from <explicit ref or auto-derived base> without
+# moving any branch (never -B). Empty ref auto-derives BASE on the runner:
+# refresh origin/HEAD (git remote set-head origin --auto), BASE is the
+# origin/HEAD target; fall back to the ticket branch's recorded base
+# (git config branch.<branch>.opencodeBase); then dev if
+# refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE
+# exists. Refuse a recorded-base mismatch like the local wrapper. BLOCKED
+# when dirty, on a recorded-base mismatch, on a different ticket branch, or
+# when the branch has commits not on base. Reply carries the path AND the
+# branch so the local side can verify both. Never commit, never push.
+maindir_prompt_of() {
+  local ticket="${1:-}" ref="${2:-}"
+  local branch base
+  branch="$(maindir_branch_of "$ticket")" || return 64
+  base="$(maindir_ref_of "$ref")" || return 64
+  if [ -z "$base" ]; then
+    printf 'In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD); if missing, use the ticket branch recorded base (git config branch.%s.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch %s has a recorded base (git config branch.%s.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not %s), do not switch and reply exactly BLOCKED wrong branch. If branch %s has commits not on BASE (git log BASE..%s shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from BASE (git checkout -b %s BASE) and record BASE (git config branch.%s.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch"
+    return 0
+  fi
+  printf 'In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not %s), do not switch and reply exactly BLOCKED wrong branch. If branch %s has commits not on %s (git log %s..%s shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from %s (git checkout -b %s %s) and record it (git config branch.%s.opencodeBase %s). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$branch" "$base" "$base" "$branch" "$branch" "$branch" "$branch" "$base" "$branch" "$base" "$branch" "$base"
+}
+
+# Newest /workspace/... path in the reply text, trailing punctuation and
+# exactly one trailing slash stripped. The reply must carry the absolute
+# main checkout path; takes the LAST match.
+maindir_path_of_text() {
+  local cand
+  cand="$(workspace_path_of_text | tail -n 1 || true)"
+  while true; do
+    case "$cand" in
+      */) cand="${cand%/}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$cand"
+}
+
+# Newest opencode/<ticket> branch token in the reply text.
+maindir_branch_of_text() {
+  grep -oE 'opencode/[A-Za-z0-9._-]+' 2>/dev/null | tail -n 1 | sed -e 's/[.,;:]*$//' || true
+}
+
+# Verify the reported branch equals opencode/<ticket>.
+maindir_verify_branch() {
+  local ticket="${1:-}" reported="${2:-}"
+  [ -n "$ticket" ] && [ -n "$reported" ] || { echo "remote-opencode-exec: maindir verify needs ticket and branch" >&2; return 64; }
+  local want
+  want="$(maindir_branch_of "$ticket")" || return 64
+  if [ "$reported" = "$want" ]; then return 0; fi
+  echo "remote-opencode-exec: maindir branch $reported != $want" >&2
+  return 1
+}
+
+# Verify the reported main checkout path equals the clone dir exactly.
+maindir_verify_path() {
+  local clone="${1:-}" reported="${2:-}"
+  [ -n "$clone" ] && [ -n "$reported" ] || { echo "remote-opencode-exec: maindir verify needs clone dir and main checkout path" >&2; return 64; }
+  local want="$clone"
+  while true; do
+    case "$want" in
+      */) want="${want%/}" ;;
+      *) break ;;
+    esac
+  done
+  if [ "$reported" = "$want" ]; then return 0; fi
+  echo "remote-opencode-exec: maindir path $reported != $want" >&2
+  return 1
+}
+
+create_session() {
+  local dir="$1"
+  local body sid
+  body="$(session_body_of "$dir")"
+  sid="$(api_post "/api/session" "$body" 60 | session_id_of)"
+  [ -n "$sid" ] || { echo "remote-opencode-exec: session create returned no id" >&2; exit 1; }
+  printf '%s' "$sid"
+}
+
+# Pure body builders (tested offline; keep exact contract shapes here).
+session_body_of() {
+  local dir="$1"
+  jq -n --arg d "$dir" '{location: {directory: $d}}'
+}
+
+prompt_body_of() {
+  local text="$1"
+  jq -n --arg p "$text" '{text: $p}'
+}
+
+# Pure model body builder. Splits on the FIRST slash: providerID is before,
+# id is after (id may itself contain slashes). Rejects values without a slash.
+# Optional second arg is the variant: included only when non-empty and not "-".
+# Empty variant leaves the key ABSENT (never null/empty string).
+model_body_of() {
+  local m="$1" v="${2:-}"
+  case "$m" in
+    */*) ;;
+    *) echo "remote-opencode-exec: --model needs providerID/id (got '$m')" >&2; return 64 ;;
+  esac
+  local prov="${m%%/*}" mid="${m#*/}"
+  if [ -n "$v" ] && [ "$v" != "-" ]; then
+    jq -n --arg p "$prov" --arg i "$mid" --arg v "$v" '{model: {providerID: $p, id: $i, variant: $v}}'
+  else
+    jq -n --arg p "$prov" --arg i "$mid" '{model: {providerID: $p, id: $i}}'
+  fi
+}
+
+# Variant precedence: explicit flag > OPENCODE_RUNNER_VARIANT > lane default.
+# Empty result means omit. Normalizes "-" to empty.
+resolve_variant() {
+  local flag_v="${1:-}" lane_v="${2:-}"
+  local v=""
+  if [ -n "$flag_v" ]; then v="$flag_v";
+  elif [ -n "${OPENCODE_RUNNER_VARIANT:-}" ]; then v="$OPENCODE_RUNNER_VARIANT";
+  else v="$lane_v"; fi
+  [ "$v" = "-" ] && v=""
+  printf '%s' "$v"
+}
+
+# Model allowlist mirrors opencode-exec.sh. Exits 64 on violation.
+check_model_allowed() {
+  local m="$1"
+  case "$m" in
+    */*) ;;
+    *) echo "remote-opencode-exec: --model needs providerID/id (got '$m')" >&2; return 64 ;;
+  esac
+  case "$m" in
+    *\#*) echo "remote-opencode-exec: model must not contain #variant (got '$m')" >&2; return 64 ;;
+  esac
+  case "$m" in
+    *glm-5.3*) echo "remote-opencode-exec: GLM-5.3 is retired; use minimax-m3.1-flash (got '$m')" >&2; return 64 ;;
+  esac
+  case "$m" in
+    opencode-go/*|nvidia/*) return 0 ;;
+    opencode/deepseek-v4.1-flash-free) return 0 ;;
+    opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
+    *) echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
+  esac
+}
+
+# Lane file helpers (run derives agent + default variant from the lane file).
+lane_file_of() {
+  printf '%s/opencode/models/%s.json' "$ROOT" "$1"
+}
+
+lane_agent_of() {
+  jq -r '.agent // empty' "$(lane_file_of "$1")" 2>/dev/null || true
+}
+
+lane_variant_of() {
+  jq -r '.variant // empty' "$(lane_file_of "$1")" 2>/dev/null || true
+}
+
+# Pure agent body builder. Only build|plan.
+agent_body_of() {
+  local a="$1"
+  case "$a" in
+    build|plan) ;;
+    *) echo "remote-opencode-exec: agent must be build or plan (got '$a')" >&2; return 64 ;;
+  esac
+  jq -n --arg a "$a" '{agent: $a}'
+}
+
+# POST the agent after the model POST, before the prompt.
+set_session_agent() {
+  local sid="$1" a="$2"
+  case "$a" in
+    build|plan) ;;
+    *) echo "remote-opencode-exec: agent must be build or plan (got '$a')" >&2; exit 64 ;;
+  esac
+  local body
+  body="$(agent_body_of "$a")" || exit 64
+  api_post "/api/session/$sid/agent" "$body" 30 >/dev/null
+}
+
+# Lane context pack: fixed header prepended to every run task.
+# build may edit/run (no commit: leave changes uncommitted for the review
+# handoff; no push/merge/tag); plan is read-only, no shell.
+remote_task_prompt_of() {
+  local lane="$1" agent="$2" model="$3" variant="$4" ticket="$5" task_class="$6"
+  shift 6
+  local text="$*"
+  local vdisplay="${variant:-}"
+  [ -z "$vdisplay" ] && vdisplay="-"
+  local rules=""
+  case "$agent" in
+    build) rules="You may edit files and run shell commands on the branch. Do not commit, push, merge, or tag; leave changes uncommitted for the review handoff. Stop at reviewable result." ;;
+    plan) rules="Read-only: do not edit files, do not run shell commands, do not commit. Answer only." ;;
+    *) echo "remote-opencode-exec: agent must be build or plan (got '$agent')" >&2; return 64 ;;
+  esac
+  printf '[remote-runner lane=%s agent=%s model=%s variant=%s ticket=%s task-class=%s]\n%s\n\n%s\n' \
+    "$lane" "$agent" "$model" "$vdisplay" "$ticket" "$task_class" "$rules" "$text"
+}
+
+# Pending permission/form request ids. Reads a GET
+# /api/session/{id}/permission or /form body on stdin; prints one id per
+# line from the .data array (form items may carry .id or .formID).
+# Anything else yields empty.
+request_ids_of() {
+  jq -r '.data? // empty | if type == "array" then .[] | select(type == "object") | (.id // .formID // .requestID // empty) | select(. != "") else empty end' 2>/dev/null || true
+}
+
+# Abort helper: returns 1 and prints session + request ids when anything
+# pends on the permission or form endpoints. Returns 0 when clear.
+# Fail closed: if either endpoint errors, returns non-JSON, or returns JSON
+# without a .data array, abort nonzero with the session id instead of
+# treating empty as clear and waiting.
+check_blocked_requests() {
+  local sid="$1"
+  local perm_raw form_raw perm form all ids
+  if ! perm_raw="$(api_get "/api/session/$sid/permission" 2>/dev/null)"; then
+    echo "remote-opencode-exec: session $sid permission check failed (endpoint error)" >&2
+    return 1
+  fi
+  if ! form_raw="$(api_get "/api/session/$sid/form" 2>/dev/null)"; then
+    echo "remote-opencode-exec: session $sid form check failed (endpoint error)" >&2
+    return 1
+  fi
+  if ! printf '%s' "$perm_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
+    echo "remote-opencode-exec: session $sid permission check failed (invalid response)" >&2
+    return 1
+  fi
+  if ! printf '%s' "$form_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
+    echo "remote-opencode-exec: session $sid form check failed (invalid response)" >&2
+    return 1
+  fi
+  perm="$(printf '%s' "$perm_raw" | request_ids_of || true)"
+  form="$(printf '%s' "$form_raw" | request_ids_of || true)"
+  all="$(printf '%s\n%s\n' "$perm" "$form" | grep -v '^$' || true)"
+  if [ -n "$all" ]; then
+    ids="$(printf '%s\n' "$all" | paste -sd' ' -)"
+    echo "remote-opencode-exec: session $sid blocked on permission/form: $ids" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Reply body builders (manual recovery; the poll loop never auto-approves).
+permission_reply_body_of() {
+  local r="$1"
+  case "$r" in
+    once|always|reject) ;;
+    *) echo "remote-opencode-exec: reply must be once|always|reject (got '$r')" >&2; return 64 ;;
+  esac
+  jq -n --arg r "$r" '{decision: $r}'
+}
+
+form_reply_body_of() {
+  local v="$1"
+  jq -n --argjson v "$v" '{answer: $v}'
+}
+
+reply_permission() {
+  local sid="$1" req="$2" decision="$3"
+  local body
+  body="$(permission_reply_body_of "$decision")" || exit 64
+  api_post "/api/session/$sid/permission/$req/reply" "$body" 30 >/dev/null
+}
+
+reply_form() {
+  local sid="$1" req="$2" value="$3"
+  local body
+  body="$(form_reply_body_of "$value")"
+  api_post "/api/session/$sid/form/$req/reply" "$body" 30 >/dev/null
+}
+
+cancel_form() {
+  local sid="$1" req="$2" message="${3:-}"
+  local path="/api/session/$sid/form/$req"
+  if [ -n "$message" ]; then
+    message="$(printf '%s' "$message" | jq -sRr @uri)"
+    path="$path?message=$message"
+  fi
+  auth_config | curl -sS --fail --max-time 30 -K - -X DELETE "$BASE$path" >/dev/null
+}
+
+# Repo slug for lock files and last-run dirs. Same sanitization for both:
+# '/' -> '_', anything outside [A-Za-z0-9_.-] -> '_'.
+repo_slug_of() {
+  local r="$1"
+  printf '%s' "$r" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_'
+}
+
+repo_lock_file() {
+  local lockdir="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
+  printf '%s/remote-opencode-exec-%s.lock' "$lockdir" "$(repo_slug_of "$1")"
+}
+
+# Acquire the per-repo flock -n lock. Fails fast (exit 1) when busy. Keeps
+# the fd open for the life of the process (lock held until exit).
+acquire_repo_lock() {
+  local repo="$1" lockfile="${2:-}"
+  need_cmd flock
+  [ -n "$lockfile" ] || lockfile="$(repo_lock_file "$repo")"
+  # shellcheck disable=SC2086
+  exec {REMOTE_LOCK_FD}> "$lockfile" || { echo "remote-opencode-exec: cannot open lock $lockfile" >&2; exit 1; }
+  if ! flock -n "$REMOTE_LOCK_FD"; then
+    echo "remote-opencode-exec: repo busy (lock $lockfile); failing fast" >&2
+    exit 1
+  fi
+}
+
+# Dispatch log + last-run state (same columns as opencode-exec.sh).
+# State dir resolves dynamically so OPENCODE_EXEC_STATE overrides work even
+# when the file was sourced before the override was exported.
+dispatch_log_file() {
+  local st="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+  printf '%s/dispatch-log.tsv' "$st"
+}
+
+log_dispatch() {
+  local lane="$1" agent="$2" model="$3" variant="$4" ticket="$5" task_class="$6" reason="${7:-}"
+  local vlog="${variant:-}"
+  [ -z "$vlog" ] && vlog="-"
+  local rlog
+  rlog="$(printf '%s' "$reason" | tr '\t' ' ')"
+  local logfile
+  logfile="$(dispatch_log_file)"
+  mkdir -p "$(dirname "$logfile")"
+  if [ ! -f "$logfile" ]; then
+    printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$logfile"
+  fi
+  local ts_epoch ts_iso
+  ts_epoch="$(date +%s)"
+  ts_iso="$(date -u +%FT%TZ)"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$ts_epoch" "$ts_iso" "$lane" "$agent" "$model" "$vlog" "$ticket" "$task_class" "$rlog" \
+    >>"$logfile"
+}
+
+write_last_run() {
+  local ticket="$1" sid="$2" lane="$3" agent="$4" model="$5" variant="$6" dir="$7" task_class="${8:-build}"
+  local vlog="${variant:-}"
+  [ -z "$vlog" ] && vlog="-"
+  local st="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+  local slug tdir
+  slug="$(repo_slug_of "$ticket")"
+  tdir="$st/$slug"
+  mkdir -p "$tdir"
+  printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s\n' \
+    "$lane" "$agent" "$model" "$vlog" "$dir" "$ticket" "$sid" "$task_class" \
+    >"$tdir/last-run.txt"
+}
+
+# POST the model override after a session create. Never touches the
+# session-create body. Exits 64 on a value without a slash.
+set_session_model() {
+  local sid="$1" m="$2" v="${3:-}"
+  case "$m" in
+    */*) ;;
+    *) echo "remote-opencode-exec: --model needs providerID/id (got '$m')" >&2; exit 64 ;;
+  esac
+  local body
+  body="$(model_body_of "$m" "$v")" || exit 64
+  api_post "/api/session/$sid/model" "$body" 30 >/dev/null
+}
+
+send_prompt() {
+  local sid="$1" text="$2"
+  local body
+  body="$(prompt_body_of "$text")"
+  api_post "/api/session/$sid/prompt" "$body" 60 >/dev/null
+}
+
+# Poll GET message until a COMPLETE assistant reply is non-empty or the given
+# timeout elapses. Returns 0 on reply, 1 on timeout, 2 when a permission or
+# question request pends (prints session + request ids, never auto-approves).
+# Timeout defaults to WAIT_TIMEOUT for direct calls.
+poll_for_reply() {
+  local sid="$1" timeout="${2:-$WAIT_TIMEOUT}"
+  local start now elapsed msg
+  start="$(date +%s)"
+  while true; do
+    if ! check_blocked_requests "$sid"; then
+      return 2
+    fi
+    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" 2>/dev/null | last_assistant_text || true)"
+    [ -n "$msg" ] && return 0
+    now="$(date +%s)"
+    elapsed=$((now - start))
+    [ "$elapsed" -ge "$timeout" ] && return 1
+    sleep "$POLL_INTERVAL"
+  done
+}
+
+wait_session() {
+  local sid="$1"
+  # Single deadline for fast path + poll: WAIT_TIMEOUT bounds the total, not
+  # each phase. The wait POST is only a fast-path hint: it can return 200
+  # while only an intermediate tool-calls message exists, before the final
+  # stop text lands. So after the wait POST (success or failure), always
+  # poll with the remaining time until a COMPLETE assistant reply is
+  # non-empty. Never trust wait 200 as final.
+  local start now elapsed remaining code=0
+  start="$(date +%s)"
+  now="$(date +%s)"
+  elapsed=$((now - start))
+  remaining=$((WAIT_TIMEOUT - elapsed))
+  if [ "$remaining" -gt 0 ]; then
+    api_post "/api/experimental/session/$sid/wait" '{}' "$remaining" >/dev/null 2>&1 || true
+  fi
+  now="$(date +%s)"
+  elapsed=$((now - start))
+  remaining=$((WAIT_TIMEOUT - elapsed))
+  [ "$remaining" -lt 0 ] && remaining=0
+  poll_for_reply "$sid" "$remaining" || code=$?
+  if [ "$code" -eq 2 ]; then
+    echo "remote-opencode-exec: aborting blocked session $sid (see request ids above)" >&2
+    return 2
+  fi
+  if [ "$code" -ne 0 ]; then
+    echo "remote-opencode-exec: wait timeout polling for assistant reply (session $sid)" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Session working diff via V2 /api/vcs/diff
+# (location[directory] URL-encoded, mode=working). Prints the concatenated
+# data[].patch unified diffs for local git apply. V1 /vcs/diff,
+# /vcs/diff/raw, and mode=git are gone.
+fetch_diff() {
+  local dir="$1"
+  auth_config | curl -sS --fail --max-time 30 -K - --get \
+    --data-urlencode "location[directory]=$dir" --data "mode=working" "$BASE/api/vcs/diff" \
+    | jq -r '.data[]? | .patch // empty'
+}
+
+# Shared fetch body: create session at /workspace, set required model+variant,
+# set agent build, prompt fetch-repo, wait, extract the /workspace/... path.
+# Used by cmd_fetch and cmd_run (both pass an explicit model; missing exits 64
+# upstream). Variant empty means omit.
+do_fetch_repo() {
+  local repo="$1" ref="${2:-}" model="${3:-}" variant="${4:-}"
+  local prompt="Run fetch-repo $repo"
+  [ -n "$ref" ] && prompt="$prompt $ref"
+  prompt="$prompt and reply with printed directory"
+  check_prompt_for_secrets "$prompt" || return 64
+  local sid msg path
+  sid="$(create_session "/workspace")"
+  LAST_FETCH_SID="$sid"
+  set_session_model "$sid" "$model" "$variant"
+  set_session_agent "$sid" "build"
+  send_prompt "$sid" "$prompt"
+  wait_session "$sid" || return $?
+  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  if [ -z "$msg" ]; then
+    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  fi
+  [ -n "$msg" ] || die "fetch: empty assistant reply (session $sid)" 1
+  path="$(printf '%s' "$msg" | workspace_path_of_text)"
+  [ -n "$path" ] || { printf '%s\n' "$msg" >&2; die "fetch: no /workspace path in reply (session $sid)" 1; }
+  printf '%s %s' "$sid" "$path"
+}
+
+# Shared main-dir prep: session at the clone dir, fixed prep prompt, wait
+# for COMPLETE, parse + verify the main checkout path AND the branch.
+# Handles the already-attached case via the prompt: on the right branch
+# proceed; clean attach without moving it; dirty, wrong-branch, or diverged
+# branch replies BLOCKED (no edits, abort here). No edits, no commit.
+# Returns "<sid> <main-dir>" on stdout.
+do_prepare_maindir() {
+  local clone_dir="$1" ticket="${2:-}" ref="${3:-}" model="${4:-}" variant="${5:-}"
+  maindir_branch_of "$ticket" >/dev/null || return 64
+  maindir_ref_check "$ref" >/dev/null || return 64
+  local prompt sid msg path branch
+  prompt="$(maindir_prompt_of "$ticket" "$ref")" || return 64
+  check_prompt_for_secrets "$prompt" || return 64
+  sid="$(create_session "$clone_dir")"
+  LAST_MAINDIR_SID="$sid"
+  set_session_model "$sid" "$model" "$variant"
+  set_session_agent "$sid" "build"
+  send_prompt "$sid" "$prompt"
+  wait_session "$sid" || return $?
+  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  if [ -z "$msg" ]; then
+    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  fi
+  [ -n "$msg" ] || die "maindir: empty assistant reply (session $sid)" 1
+  case "$msg" in
+    *BLOCKED*)
+      printf '%s\n' "$msg" >&2
+      echo "remote-opencode-exec: maindir: remote reports BLOCKED, no edits made (session $sid)" >&2
+      return 2 ;;
+  esac
+  path="$(printf '%s' "$msg" | maindir_path_of_text)"
+  [ -n "$path" ] || { printf '%s\n' "$msg" >&2; die "maindir: no main checkout path in reply (session $sid)" 1; }
+  branch="$(printf '%s' "$msg" | maindir_branch_of_text)"
+  [ -n "$branch" ] || { printf '%s\n' "$msg" >&2; die "maindir: no branch in reply (session $sid)" 1; }
+  maindir_verify_path "$clone_dir" "$path" || die "maindir: path verification failed (session $sid)" 1
+  maindir_verify_branch "$ticket" "$branch" || die "maindir: branch verification failed (session $sid)" 1
+  printf '%s %s' "$sid" "$path"
+}
+
+# Shared fetch + mandatory main-dir prep. Prints "<sid> <dir>" where sid is
+# the last session created (prep session) and dir is the main checkout dir.
+# Returns 2 when blocked, otherwise the wait code. Logging stays with the caller.
+fetch_prep_dir_of() {
+  local repo="$1" ref="$2" ticket="$3" model="$4" variant="$5"
+  local out fetch_code=0
+  out="$(do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
+  [ "$fetch_code" -eq 0 ] || return "$fetch_code"
+  local wout prep_code=0
+  wout="$(do_prepare_maindir "${out#* }" "$ticket" "$ref" "$model" "$variant")" || prep_code=$?
+  [ "$prep_code" -eq 0 ] || return "$prep_code"
+  printf '%s' "$wout"
+}
+
+cmd_health() {
+  load_password
+  need_cmd curl
+  if api_get "/api/session" >/dev/null 2>&1; then
+    echo "ok $BASE"
+  else
+    echo "remote-opencode-exec: health failed: unreachable or unauthorized: $BASE" >&2
+    exit 1
+  fi
+}
+
+cmd_fetch() {
+  [ "$#" -ge 1 ] || { usage >&2; exit 64; }
+  local repo="$1"; shift
+  local ref="" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag=""
+  # Optional ref: next positional that does not start with '-'.
+  if [ "$#" -ge 1 ]; then
+    case "$1" in
+      -*) ;;
+      *) ref="$1"; shift ;;
+    esac
+  fi
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --model) model="${2:?--model needs a value}"; shift 2 ;;
+      --model=*) model="${1#--model=}"; shift ;;
+      --variant) variant_flag="${2:?--variant needs a value}"; shift 2 ;;
+      --variant=*) variant_flag="${1#--variant=}"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) echo "remote-opencode-exec: unknown flag $1" >&2; exit 64 ;;
+      *) echo "remote-opencode-exec: unexpected arg $1" >&2; exit 64 ;;
+    esac
+  done
+  case "$repo" in
+    */*) ;;
+    *) die "fetch needs <owner/repo>" 64 ;;
+  esac
+  [ -n "$model" ] || { echo "remote-opencode-exec: fetch needs --model providerID/id (or OPENCODE_RUNNER_MODEL)" >&2; exit 64; }
+  case "$model" in
+    */*) ;;
+    *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
+  esac
+  check_model_allowed "$model" || exit 64
+  local variant
+  variant="$(resolve_variant "$variant_flag" "")"
+  check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  acquire_repo_lock "$repo"
+  load_password
+  need_cmd curl; need_cmd jq; need_cmd flock
+  local path sid out fetch_code=0
+  out="$(do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
+  if [ "$fetch_code" -eq 2 ]; then
+    log_dispatch "fetch" "build" "$model" "$variant" "$repo" "fetch" "blocked"
+    exit 2
+  elif [ "$fetch_code" -ne 0 ]; then
+    log_dispatch "fetch" "build" "$model" "$variant" "$repo" "fetch" "timeout"
+    exit "$fetch_code"
+  fi
+  sid="${out%% *}"; path="${out#* }"
+  printf '%s\n' "$path"
+  log_dispatch "fetch" "build" "$model" "$variant" "$repo" "fetch" ""
+  write_last_run "$repo" "$sid" "fetch" "build" "$model" "$variant" "$path" "fetch"
+}
+
+cmd_run() {
+  [ "$#" -ge 1 ] || { usage >&2; exit 64; }
+  local repo="$1"; shift
+  local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag=""
+  # Optional ref: next positional that does not start with '-'.
+  if [ "$#" -ge 1 ]; then
+    case "$1" in
+      -*) ;;
+      *) ref="$1"; shift ;;
+    esac
+  fi
+  # Heuristic: a ref that contains '=' or looks like a sentence is the prompt.
+  case "$ref" in
+    *"="*|*" "*) prompt="$ref"; ref="" ;;
+  esac
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --lane) lane="${2:?--lane needs a value}"; shift 2 ;;
+      --lane=*) lane="${1#--lane=}"; shift ;;
+      --title) [ "$#" -ge 2 ] || { echo "remote-opencode-exec: --title needs a value" >&2; exit 64; }; shift 2 ;; # ignored, never sent
+      --title=*) shift ;; # ignored, never sent
+      --prompt) prompt="${2:?--prompt needs a value}"; shift 2 ;;
+      --prompt=*) prompt="${1#--prompt=}"; shift ;;
+      --model) model="${2:?--model needs a value}"; shift 2 ;;
+      --model=*) model="${1#--model=}"; shift ;;
+      --variant) variant_flag="${2:?--variant needs a value}"; shift 2 ;;
+      --variant=*) variant_flag="${1#--variant=}"; shift ;;
+      --worktree) echo "remote-opencode-exec: --worktree removed by ADR-018 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
+      --ticket) ticket_flag="${2:?--ticket needs a value}"; shift 2 ;;
+      --ticket=*) ticket_flag="${1#--ticket=}"; shift ;;
+      --) shift; prompt="$*"; break ;;
+      -h|--help) usage; exit 0 ;;
+      -*) echo "remote-opencode-exec: unknown flag $1" >&2; exit 64 ;;
+      *) prompt="$*"; break ;;
+    esac
+  done
+  case "$lane" in
+    build|build-fallback) ;;
+    *) echo "remote-opencode-exec: remote runs build lane only (lane=$lane); reviews stay local (scripts/opencode-exec.sh --lane review)" >&2; exit 64 ;;
+  esac
+  case "$repo" in
+    */*) ;;
+    *) die "run needs <owner/repo>" 64 ;;
+  esac
+  [ -n "$prompt" ] || die "run needs a prompt (--prompt <text> or -- <text>)" 64
+  [ -n "$model" ] || { echo "remote-opencode-exec: run needs --model providerID/id (or OPENCODE_RUNNER_MODEL)" >&2; exit 64; }
+  case "$model" in
+    */*) ;;
+    *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
+  esac
+  check_model_allowed "$model" || exit 64
+  local lane_file agent lane_variant variant full_prompt
+  lane_file="$(lane_file_of "$lane")"
+  [ -f "$lane_file" ] || { echo "remote-opencode-exec: unknown lane: $lane (missing $lane_file)" >&2; exit 64; }
+  agent="$(lane_agent_of "$lane")"
+  [ -n "$agent" ] || agent="build"
+  case "$agent" in
+    build|plan) ;;
+    *) echo "remote-opencode-exec: lane $lane has bad agent: $agent" >&2; exit 64 ;;
+  esac
+  lane_variant="$(lane_variant_of "$lane")"
+  variant="$(resolve_variant "$variant_flag" "$lane_variant")"
+  # Main-dir prep is mandatory for every run: --ticket required at the
+  # wrapper level, not just the guard.
+  maindir_branch_of "$ticket_flag" >/dev/null || { echo "remote-opencode-exec: run needs --ticket <short> (main-dir prep is mandatory)" >&2; exit 64; }
+  maindir_ref_check "$ref" || exit 64
+  local header_ticket="$ticket_flag"
+  full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "$prompt")" || exit 64
+  full_prompt="$full_prompt
+Work only in this main checkout directory. Do not commit; leave changes uncommitted for the review handoff."
+  check_prompt_for_secrets "$prompt" || exit 64
+  check_prompt_for_secrets "$full_prompt" || exit 64
+  check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  acquire_repo_lock "$repo"
+  load_password
+  need_cmd curl; need_cmd jq; need_cmd flock
+  local out dir sid msg diff prep_code=0 wait_code=0
+  out="$(fetch_prep_dir_of "$repo" "$ref" "$ticket_flag" "$model" "$variant")" || prep_code=$?
+  if [ "$prep_code" -eq 2 ]; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+    exit 2
+  elif [ "$prep_code" -ne 0 ]; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    exit "$prep_code"
+  fi
+  dir="${out#* }"
+  sid="$(create_session "$dir")"
+  set_session_model "$sid" "$model" "$variant"
+  set_session_agent "$sid" "$agent"
+  send_prompt "$sid" "$full_prompt"
+  wait_session "$sid" || wait_code=$?
+  if [ "$wait_code" -eq 2 ]; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+    exit 2
+  elif [ "$wait_code" -ne 0 ]; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    exit "$wait_code"
+  fi
+  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  if [ -z "$msg" ]; then
+    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  fi
+  if [ -z "$msg" ]; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    die "run: empty assistant reply (session $sid)" 1
+  fi
+  printf '%s\n' "$msg"
+  if diff="$(fetch_diff "$dir" 2>/dev/null)"; then
+    printf '\n--- diff (session %s) ---\n' "$sid"
+    printf '%s\n' "$diff"
+  fi
+  log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" ""
+  write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+}
+
+cmd_review_handoff() {
+  [ "$#" -ge 2 ] || { echo "remote-opencode-exec: review-handoff needs <session-id> <directory>" >&2; exit 64; }
+  local sid="$1" dir="$2"
+  [ -n "$sid" ] || { echo "remote-opencode-exec: review-handoff needs <session-id>" >&2; exit 64; }
+  # Accept a /workspace/... main checkout dir; strip one trailing slash.
+  dir="${dir%/}"
+  [ -n "$dir" ] || { echo "remote-opencode-exec: review-handoff needs <directory>" >&2; exit 64; }
+  case "$dir" in
+    /workspace/*) ;;
+    *) echo "remote-opencode-exec: review-handoff directory must be a /workspace/... path (got '$dir')" >&2; exit 64 ;;
+  esac
+  load_password
+  need_cmd curl; need_cmd jq
+  local msg raw
+  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  [ -n "$msg" ] || die "review-handoff: empty assistant reply (session $sid)" 1
+  printf '=== final (session %s) ===\n%s\n' "$sid" "$msg"
+  if raw="$(fetch_diff "$dir" 2>/dev/null)"; then
+    printf '\n=== diff (session %s) ===\n%s\n' "$sid" "$raw"
+  else
+    echo "remote-opencode-exec: diff unavailable for $dir (session $sid)" >&2
+  fi
+  cat <<EOF
+
+--- local apply (run these yourself; this command never applies/merges) ---
+git apply -p1 <<'DIFF'
+# (paste the diff above here)
+DIFF
+--- local review (read-only plan agent) ---
+scripts/opencode-exec.sh --lane review --ticket <short> --dir <main-dir> --task-class review -- "review session $sid in $dir"
+EOF
+}
+
+main() {
+  [ "$#" -ge 1 ] || { usage >&2; exit 64; }
+  local cmd="$1"; shift
+  case "$cmd" in
+    health) cmd_health "$@" ;;
+    fetch) cmd_fetch "$@" ;;
+    run) cmd_run "$@" ;;
+    review-handoff) cmd_review_handoff "$@" ;;
+    worktree) echo "remote-opencode-exec: worktree command removed by ADR-018 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 64 ;;
+  esac
+}
+
+# Skip main when sourced (fixture tests source this file for its functions).
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
+  main "$@"
+fi

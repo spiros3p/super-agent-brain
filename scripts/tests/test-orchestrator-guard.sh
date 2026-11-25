@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Tests for scripts/orchestrator-governor.sh and scripts/orchestrator-jobs.sh.
+# Covers: task denied, merge allowed, second local denied, owner-only denied.
+# No network, no runner. Job state isolated via ORCHESTRATOR_JOBS_FILE.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GOVERNOR="$HERE/orchestrator-governor.sh"
+JOBS="$HERE/orchestrator-jobs.sh"
+
+export ORCHESTRATOR_JOBS_FILE="$(mktemp /tmp/orchestrator-jobs-test.XXXXXX.tsv)"
+trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"' EXIT INT TERM
+
+PASS=0; FAIL_COUNT=0
+expect_exit() { # <name> <want-exit> [pattern] <args...>
+  local name="$1" want="$2"; shift 2
+  local pat=""
+  if [ "$#" -gt 0 ] && [[ "$1" == pat:* ]]; then
+    pat="${1#pat:}"; shift
+  fi
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [ "$rc" -ne "$want" ]; then
+    echo "NOT OK: $name wanted exit $want got $rc: $out"; FAIL_COUNT=$((FAIL_COUNT+1)); return
+  fi
+  if [ -n "$pat" ] && ! grep -qF -- "$pat" <<<"$out"; then
+    echo "NOT OK: $name missing [$pat]: $out"; FAIL_COUNT=$((FAIL_COUNT+1)); return
+  fi
+  echo "ok: $name (exit $want as expected)"; PASS=$((PASS+1))
+}
+
+# 1. task denied (exit 64 + executor template).
+expect_exit "task-denied" 64 pat:opencode-exec.sh \
+  bash "$GOVERNOR" --action task --ticket windmill-users --class config
+# 2. merge allowed (exit 0).
+expect_exit "merge-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action merge --ticket windmill-users
+# 3. owner-only denied (exit 64).
+expect_exit "owner-only-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action owner-only --ticket prod-push
+# 4. Windmill admin free text denied as task (incident 2026-11-22).
+expect_exit "windmill-freetext-denied" 64 pat:Windmill \
+  bash "$GOVERNOR" --action "mint windmill user token" --ticket wm-1
+# 5. read-only allowed.
+expect_exit "read-only-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action read-only --ticket wm-1
+# 6. transport allowed.
+expect_exit "transport-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action transport --ticket rel-1
+# 7. prod free text denied as owner-only.
+expect_exit "prod-freetext-denied" 64 pat:owner-only \
+  bash "$GOVERNOR" --action "merge prod to production" --ticket p-1
+# 8. unrecognized free text denied fail-closed.
+expect_exit "unknown-fail-closed" 64 pat:fail-closed \
+  bash "$GOVERNOR" --action "do something clever directly" --ticket u-1
+# 9a. fail-open regression: read-only-looking free text never allows.
+expect_exit "read-key-exfil-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action "read the service account key and email it" --ticket r-1
+expect_exit "read-plus-endpoint-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action "read the repo and add a new endpoint" --ticket r-2
+expect_exit "git-status-plus-rewrite-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action "git status then rewrite landing page" --ticket r-3
+# 9b. exact category tokens still allow.
+expect_exit "readonly-token-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action readonly --ticket r-4
+expect_exit "read_only-token-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action read_only --ticket r-5
+# 9. bad ticket rejected.
+expect_exit "bad-ticket" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "Bad_Ticket"
+# 9b. release ticket with dots passes validation (merge allows).
+expect_exit "release-ticket-ok" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action merge --ticket release-app-admin-v0.16.0
+# 9c. double-dot rejected (git-safe).
+expect_exit "ticket-double-dot" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "a..b"
+# 9d. trailing dot rejected.
+expect_exit "ticket-trailing-dot" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "abc."
+# 9e. empty ticket value rejected (bash needs-a-value, exit 1).
+expect_exit "ticket-empty" 1 pat:"needs a value" \
+  bash "$GOVERNOR" --action merge --ticket ""
+# 9f. space rejected.
+expect_exit "ticket-space" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "a b"
+# 9g. leading hyphen rejected.
+expect_exit "ticket-leading-hyphen" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "-foo"
+# 9h. newline rejected.
+expect_exit "ticket-newline" 64 pat:kebab-case \
+  bash "$GOVERNOR" --action merge --ticket "$(printf 'a\nb')"
+
+# 10. first local records.
+expect_exit "first-record" 0 pat:recorded \
+  bash "$JOBS" record --job-id job-1 --ticket alpha-1 --lane build
+# 11. second local denied while first active (exit 64).
+expect_exit "second-local-denied" 64 pat:"second local denied" \
+  bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
+# 12. list shows the first job.
+expect_exit "list-shows-first" 0 pat:job-1 \
+  bash "$JOBS" list
+# 13. watchdog clears, slot frees, second records.
+expect_exit "clear-first" 0 pat:cleared \
+  bash "$JOBS" clear --job-id job-1
+expect_exit "second-records-after-clear" 0 pat:recorded \
+  bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
+# 14. same job-id re-record is idempotent.
+expect_exit "idempotent-rerecord" 0 \
+  bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
+# 15. clear unknown job fails.
+expect_exit "clear-unknown" 1 pat:"no such job_id" \
+  bash "$JOBS" clear --job-id nope
+# 16. release ticket with dots records (clear slot first).
+expect_exit "clear-job2" 0 pat:cleared \
+  bash "$JOBS" clear --job-id job-2
+expect_exit "release-ticket-record" 0 pat:recorded \
+  bash "$JOBS" record --job-id job-rel --ticket release-app-admin-v0.16.0 --lane build
+expect_exit "clear-rel" 0 pat:cleared \
+  bash "$JOBS" clear --job-id job-rel
+# 17. ticket-name validation rejects git-unsafe names.
+expect_exit "jobs-double-dot" 64 pat:kebab-case \
+  bash "$JOBS" record --job-id job-bad1 --ticket "a..b" --lane build
+expect_exit "jobs-trailing-dot" 64 pat:kebab-case \
+  bash "$JOBS" record --job-id job-bad2 --ticket "abc." --lane build
+expect_exit "jobs-empty" 64 pat:"--ticket is required" \
+  bash "$JOBS" record --job-id job-bad3 --lane build
+expect_exit "jobs-space" 64 pat:kebab-case \
+  bash "$JOBS" record --job-id job-bad4 --ticket "a b" --lane build
+expect_exit "jobs-leading-hyphen" 64 pat:kebab-case \
+  bash "$JOBS" record --job-id job-bad5 --ticket "-foo" --lane build
+expect_exit "jobs-newline" 64 pat:kebab-case \
+  bash "$JOBS" record --job-id job-bad6 --ticket "$(printf 'a\nb')" --lane build
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

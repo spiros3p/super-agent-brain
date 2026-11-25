@@ -1,0 +1,15 @@
+# DECISIONS - Architecture Decision Records
+
+> One file per locked architectural decision. Status is one of: `accepted` / `superseded` / `challenged`. The orchestrator cites ADRs in briefs when the "why" matters.
+
+| ADR | Title | Status |
+|---|---|---|
+| ADR-001 | Brain in markdown, swappable harness seats | accepted |
+| ADR-002 | Hybrid harness: orchestrator seat + isolated executor seat | accepted |
+| ADR-003 | Predictable cost & lane-based model escalation | accepted |
+| ADR-004 | Check catalog: all disabled by default, human-enabled via PR | accepted |
+| ADR-005 | Reviewer model must be from a different model family than builder | accepted |
+| ADR-006 | Authority model: L2-dev deploys, owner-only production | accepted |
+| ADR-007 | One-way outbound notifications and local ticket ledger | accepted |
+| ADR-008 | Preemptive red-CI auto-fix on dev (bounded to 2 attempts) | accepted |
+| ADR-009 | Zero worktrees, queued per-repo execution in main checkouts | accepted |

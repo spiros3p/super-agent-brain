@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/auto-merge-deps.sh (A3).
+# Stubs gh via GH_BIN and the dispatch log via DISPATCH_LOG. No network.
+# Run: bash scripts/auto-merge-deps.test.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GATE="$HERE/auto-merge-deps.sh"
+
+TMP="$(mktemp -d /tmp/auto-merge-deps-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+# Dispatch log admits every opencode/<short> branch except the no-ticket one.
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
+for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint; do
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tbuild\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
+done
+
+# Stub gh: fixed PR list + per-PR detail fixtures.
+cat >"$TMP/gh-stub" <<'EOF'
+#!/usr/bin/env bash
+# $1=pr $2=list|view|merge
+set -euo pipefail
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
+  cat <<'JSON'
+[
+  {"number": 101},
+  {"number": 102},
+  {"number": 103},
+  {"number": 104},
+  {"number": 105},
+  {"number": 106},
+  {"number": 107},
+  {"number": 108},
+  {"number": 109},
+  {"number": 110},
+  {"number": 111},
+  {"number": 112},
+  {"number": 113},
+  {"number": 114},
+  {"number": 115},
+  {"number": 116}
+]
+JSON
+  exit 0
+fi
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
+  num="${3:-}"
+  branch="opencode/dep-a"; add=10; dele=5; rev="APPROVED"; checks='[{"conclusion":"SUCCESS"}]'
+  files='[{"path":"package.json"},{"path":"package-lock.json"}]'
+  title="chore(deps): bump foo from 1.2.3 to 1.2.4"
+  body="$title"
+  oid="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  case "$num" in
+    101) oid="a101a101a101a101a101a101a101a101a101a101" ;;
+    102) branch="opencode/dep-minor"; title="chore(deps): bump foo from 1.2.3 to 1.3.0"; body="$title"; oid="b102b102b102b102b102b102b102b102b102b102" ;;
+    103) branch="opencode/dep-major"; title="chore(deps): bump foo from 1.2.3 to 2.0.0"; body="$title"; oid="c103c103c103c103c103c103c103c103c103c103" ;;
+    104) branch="opencode/dep-red"; checks='[{"conclusion":"FAILURE"}]'; oid="d104d104d104d104d104d104d104d104d104d104" ;;
+    105) branch="opencode/dep-norev"; rev=""; oid="e105e105e105e105e105e105e105e105e105e105" ;;
+    106) branch="opencode/dep-big"; add=40; dele=20; oid="f106f106f106f106f106f106f106f106f106f106" ;;
+    107) branch="dependabot/npm/foo-1.2.4"; oid="a107a107a107a107a107a107a107a107a107a107" ;;
+    108) branch="opencode/dep-never"; files='[{"path":"package.json"},{"path":"db/migration.sql"}]'; oid="b108b108b108b108b108b108b108b108b108b108" ;;
+    109) branch="opencode/dep-noci"; checks='[]'; oid="c109c109c109c109c109c109c109c109c109c109" ;;
+    110) branch="opencode/dep-multi"
+         title="chore(deps): bump foo from 1.2.3 to 1.2.4"
+         # Multi-line body with tabs and the Agents footer: versions split
+         # across lines, must still parse as a patch bump.
+         body=$(printf 'Bump foo from 1.2.3\n\tto 1.2.4\n\nChangelog ok.\n\n## Agents & models\norchestrator: dsh\nbuilder: opencode')
+         oid="d110d110d110d110d110d110d110d110d110d110" ;;
+    111) branch="opencode/dep-a"; oid="" ;;
+    112) branch="opencode/dep-schema"; files='[{"path":"db/schema.sql"}]'; oid="e112e112e112e112e112e112e112e112e112e112" ;;
+    113) branch="opencode/dep-destr"; files='[{"path":"db/drop_destructive_sql.sql"}]'; oid="f113f113f113f113f113f113f113f113f113f113" ;;
+    114) branch="opencode/dep-mass"; files='[{"path":"notes/mass-send.txt"}]'; oid="a114a114a114a114a114a114a114a114a114a114" ;;
+    115) branch="opencode/dep-prodwm"; files='[{"path":"windmill/prod_windmill.json"}]'; oid="b115b115b115b115b115b115b115b115b115b115" ;;
+    116) branch="opencode/dep-revint"; files='[{"path":"docs/review-integrity.md"}]'; oid="c116c116c116c116c116c116c116c116c116c116" ;;
+    *) echo "stub: unknown PR $num" >&2; exit 1 ;;
+  esac
+  python3 - "$num" "$title" "$body" "$branch" "$oid" "$add" "$dele" "$rev" "$checks" "$files" <<'PY'
+import json, sys
+num, title, body, branch, oid, add, dele, rev, checks, files = sys.argv[1:]
+print(json.dumps({
+  "number": int(num), "title": title, "body": body,
+  "headRefName": branch, "headRefOid": oid, "baseRefName": "dev",
+  "additions": int(add), "deletions": int(dele),
+  "reviewDecision": rev, "statusCheckRollup": json.loads(checks),
+  "files": json.loads(files), "url": f"https://example.test/p/{num}",
+}))
+PY
+  exit 0
+fi
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "merge" ]; then
+  # Assert pinned merge: --match-head-commit <oid> is required.
+  shift 2
+  num=""; want_oid=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --match-head-commit) want_oid="${2:-}"; shift 2 ;;
+      --squash) shift 1 ;;
+      --repo) shift 2 ;;
+      --*) shift 1 ;;
+      *) if [ -z "$num" ]; then num="$1"; fi; shift 1 ;;
+    esac
+  done
+  if [ -z "$want_oid" ]; then
+    echo "stub: merge #$num refused: missing --match-head-commit" >&2
+    exit 1
+  fi
+  echo "$num:$want_oid" >>"$STUB_MERGED"
+  exit 0
+fi
+echo "stub: unexpected args $*" >&2
+exit 1
+EOF
+chmod +x "$TMP/gh-stub"
+
+export GH_BIN="$TMP/gh-stub"
+export DISPATCH_LOG="$TMP/dispatch-log.tsv"
+export STUB_MERGED="$TMP/merged.txt"
+: >"$TMP/merged.txt"
+
+PASS=0; FAIL_COUNT=0
+check_contains() { # <name> <file> <pattern>
+  if grep -qF -- "$3" "$2"; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $1 missing [$3] in:"; cat "$2"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+check_absent() { # <name> <file> <pattern>
+  if grep -qF -- "$3" "$2"; then
+    echo "NOT OK: $1 should not contain [$3]:"; cat "$2"; FAIL_COUNT=$((FAIL_COUNT+1))
+  else
+    echo "ok: $1"; PASS=$((PASS+1))
+  fi
+}
+
+# 1. dry-run: #101 + #110 READY, every refusal reason present, exit 0.
+if bash "$GATE" --repo acme/app >"$TMP/dry.txt" 2>&1; then
+  echo "ok: dry-run exits 0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dry-run should exit 0:"; cat "$TMP/dry.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+check_contains "dry-ready-101" "$TMP/dry.txt" "READY #101"
+check_contains "dry-ready-110-multiline" "$TMP/dry.txt" "READY #110"
+check_contains "dry-would-merge" "$TMP/dry.txt" "WOULD-MERGE"
+check_contains "dry-refuse-minor" "$TMP/dry.txt" "SKIP #102 refusing-minor-bump"
+check_contains "dry-refuse-major" "$TMP/dry.txt" "SKIP #103 refusing-major-bump"
+check_contains "dry-red-ci" "$TMP/dry.txt" "SKIP #104 red-ci"
+check_contains "dry-missing-review" "$TMP/dry.txt" "SKIP #105 missing-review"
+check_contains "dry-too-big" "$TMP/dry.txt" "SKIP #106 too-big"
+check_contains "dry-not-admitted" "$TMP/dry.txt" "SKIP #107 not-admitted"
+check_contains "dry-never-list" "$TMP/dry.txt" "SKIP #108 never-list-hit"
+check_contains "dry-never-schema-sql" "$TMP/dry.txt" "SKIP #112 never-list-hit"
+check_contains "dry-never-destructive-sql" "$TMP/dry.txt" "SKIP #113 never-list-hit"
+check_contains "dry-never-mass-send" "$TMP/dry.txt" "SKIP #114 never-list-hit"
+check_contains "dry-never-prod-windmill" "$TMP/dry.txt" "SKIP #115 never-list-hit"
+check_contains "dry-never-review-integrity" "$TMP/dry.txt" "SKIP #116 never-list-hit"
+check_contains "dry-missing-ci" "$TMP/dry.txt" "SKIP #109 missing-ci"
+check_contains "dry-missing-head-oid" "$TMP/dry.txt" "SKIP #111 missing-head-oid"
+check_absent "dry-no-merge-in-dryrun" "$TMP/dry.txt" "MERGED #"
+if [ -s "$TMP/merged.txt" ]; then
+  echo "NOT OK: dry-run must not call gh merge:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: dry-run merges nothing"; PASS=$((PASS+1))
+fi
+
+# 2. --apply: #101 + #110 merged with pinned head oid.
+: >"$TMP/merged.txt"
+if bash "$GATE" --repo acme/app --apply >"$TMP/apply.txt" 2>&1; then
+  echo "ok: apply exits 0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: apply should exit 0:"; cat "$TMP/apply.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+check_contains "apply-merged-101" "$TMP/apply.txt" "MERGED #101"
+check_contains "apply-merged-110" "$TMP/apply.txt" "MERGED #110"
+check_contains "apply-still-skips-minor" "$TMP/apply.txt" "SKIP #102 refusing-minor-bump"
+check_contains "apply-still-skips-noci" "$TMP/apply.txt" "SKIP #109 missing-ci"
+if grep -qF "101:a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
+  && grep -qF "110:d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
+  && [ "$(wc -l <"$TMP/merged.txt")" = "2" ]; then
+  echo "ok: merges pinned to reviewed head oids"; PASS=$((PASS+1))
+else
+  echo "NOT OK: merged.txt should hold 101+110 with pinned oids, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 3. empty PR list exits 0 with a clear line.
+cat >"$TMP/gh-empty" <<'EOF'
+#!/usr/bin/env bash
+echo "[]"
+EOF
+chmod +x "$TMP/gh-empty"
+if GH_BIN="$TMP/gh-empty" bash "$GATE" --repo acme/app >"$TMP/empty.txt" 2>&1; then
+  echo "ok: empty list exits 0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: empty list should exit 0:"; cat "$TMP/empty.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+check_contains "empty-message" "$TMP/empty.txt" "no open PRs"
+
+# 4. missing dispatch log is fail-closed (not-admitted), still exit 0.
+if DISPATCH_LOG="$TMP/no-such.tsv" bash "$GATE" --repo acme/app >"$TMP/nolog.txt" 2>&1; then
+  echo "ok: missing log exits 0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: missing log should still exit 0:"; cat "$TMP/nolog.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+check_contains "nolog-not-admitted" "$TMP/nolog.txt" "SKIP #101 no-dispatch-log (not-admitted)"
+check_absent "nolog-no-ready" "$TMP/nolog.txt" "READY #101"
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

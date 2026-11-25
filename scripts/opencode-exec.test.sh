@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/opencode-exec.sh using a stub OPENCODE_BIN.
+# Builds a temp platform root (git repo) with a child main dir, both backed
+# by local bare origins so `git fetch --prune origin` works offline.
+# Verifies:
+#  (a) plan run restores the base branch after exit;
+#  (b) dirty ATTENTION.md at the platform root still allows dispatch and
+#      still restores the branch after a plan run;
+#  (c) starting from a leftover opencode/old-ticket branch restores to
+#      BASE (main), not opencode/old-ticket;
+#  (d) refs/remotes/origin/HEAD -> refs/remotes/origin/main derives
+#      BASE=main even when a stray local branch origin/main exists;
+#  (e) platform build footer carries the ATTENTION.md/RISK-LOG.md
+#      no-stage rule (child build runs do not).
+# No network, no real executor.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+TMP="$(mktemp -d /tmp/opencode-exec-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$TMP/scripts/"
+cat >"$TMP/opencode/models/build.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
+EOF
+cat >"$TMP/opencode/models/plan.json" <<'EOF'
+{"agent": "plan", "model": "opencode-go/claude-haiku-5-5"}
+EOF
+printf 'svc-a|git@example.com:org/svc-a.git\nsvc-missing|git@example.com:org/svc-missing.git\n' >"$TMP/scripts/workspace.conf"
+
+# Stub opencode: log argv, change nothing (clean tree, stays on ticket branch).
+cat >"$TMP/stub-opencode.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+exit 0
+EOF
+chmod +x "$TMP/stub-opencode.sh" "$TMP/scripts/"*.sh
+printf '{}' >"$TMP/auth.json"
+
+export OPENCODE_EXEC_STATE="$TMP/state"
+export STUB_LOG="$TMP/stub.log"
+: >"$STUB_LOG"
+
+# Child main dir backed by a local bare origin (fetch works offline).
+git init -q -b main "$TMP/svc-a" 2>/dev/null || git init -q "$TMP/svc-a"
+git -C "$TMP/svc-a" config user.email "test@example.com"
+git -C "$TMP/svc-a" config user.name "test"
+git -C "$TMP/svc-a" config commit.gpgsign false
+git -C "$TMP/svc-a" branch -M main 2>/dev/null || true
+printf 'x\n' >"$TMP/svc-a/file.txt"
+git -C "$TMP/svc-a" add -A
+git -C "$TMP/svc-a" commit -qm "init svc-a"
+git init -q --bare "$TMP/origin-svc-a.git"
+git -C "$TMP/svc-a" remote add origin "$TMP/origin-svc-a.git"
+git -C "$TMP/svc-a" push -q -u origin main
+git -C "$TMP/svc-a" remote set-head origin -a >/dev/null 2>&1 || git -C "$TMP/svc-a" remote set-head origin main >/dev/null 2>&1 || true
+
+# Platform root is a git repo; nested mains + state + fixtures are ignored
+# (mirrors the production .gitignore) so the root stays clean.
+printf 'live\n' >"$TMP/ATTENTION.md"
+printf 'live\n' >"$TMP/RISK-LOG.md"
+cat >"$TMP/.gitignore" <<'EOF'
+/svc-a/
+/svc-missing/
+/state/
+*.err
+.opencode-exec/
+stub.log
+auth.json
+origin-*.git/
+origin-*.git
+EOF
+git init -q -b main "$TMP" 2>/dev/null || git init -q "$TMP"
+git -C "$TMP" config user.email "test@example.com"
+git -C "$TMP" config user.name "test"
+git -C "$TMP" config commit.gpgsign false
+git -C "$TMP" branch -M main 2>/dev/null || true
+git -C "$TMP" add -A
+git -C "$TMP" commit -qm "fixture root" 2>/dev/null || true
+git init -q --bare "$TMP/origin-root.git"
+git -C "$TMP" remote add origin "$TMP/origin-root.git" 2>/dev/null || true
+git -C "$TMP" push -q -u origin main 2>/dev/null || true
+git -C "$TMP" remote set-head origin -a >/dev/null 2>&1 || git -C "$TMP" remote set-head origin main >/dev/null 2>&1 || true
+
+EXEC="$TMP/scripts/opencode-exec.sh"
+SVC="$TMP/svc-a"
+
+PASS=0; FAIL_COUNT=0
+run_exec() { # <name> -- <exec args...>: run wrapper with the stub, expect exit 0
+  local name="$1"; shift
+  if OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+      bash "$EXEC" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "ok: $name (exit 0)"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $name failed:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+run_exec_fail() { # <name> <pattern> -- <exec args...>: expect non-zero exit + pattern in stderr
+  local name="$1" pat="$2"; shift 2
+  if OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+      bash "$EXEC" "$@" >/dev/null 2>"$TMP/$name.err"; then
+    echo "NOT OK: $name should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+  else
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" "$TMP/$name.err"; then
+      echo "NOT OK: $name failed without [$pat]:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+    else
+      echo "ok: $name (failed as expected)"; PASS=$((PASS+1))
+    fi
+  fi
+}
+cur() { git -C "$1" branch --show-current 2>/dev/null || true; }
+
+# (a) plan run restores the base branch after exit.
+: >"$STUB_LOG"
+run_exec "plan-restore" --lane plan --ticket t-plan-a --dir "$SVC" --task-class planning -- "plan task a"
+[ "$(cur "$SVC")" = "main" ] || { echo "NOT OK: plan run stranded on [$(cur "$SVC")] (want main)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-plan-a" >/dev/null || { echo "NOT OK: ticket branch missing"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "on branch opencode/t-plan-a (base main)" "$STUB_LOG" || { echo "NOT OK: stub brief missing base main"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: plan-restore-branch"; PASS=$((PASS+1))
+
+# (b) dirty ATTENTION.md at the platform root still dispatches + restores.
+git -C "$TMP" checkout -q main 2>/dev/null || true
+printf 'live-dirty\n' >>"$TMP/ATTENTION.md"
+: >"$STUB_LOG"
+run_exec "platform-dirty-attention" --lane plan --ticket brain-x --dir "$TMP" --task-class planning -- "plan task b"
+[ "$(cur "$TMP")" = "main" ] || { echo "NOT OK: platform dirty run stranded on [$(cur "$TMP")] (want main)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: platform-dirty-restored"; PASS=$((PASS+1))
+git -C "$TMP" checkout -q -- ATTENTION.md
+
+# (c) leftover opencode/* branch restores to BASE, not the leftover.
+git -C "$SVC" checkout -q -b opencode/old-ticket 2>/dev/null || git -C "$SVC" checkout -q opencode/old-ticket
+: >"$STUB_LOG"
+run_exec "leftover-restore" --lane plan --ticket t-new --dir "$SVC" --task-class planning -- "plan task c"
+[ "$(cur "$SVC")" = "main" ] || { echo "NOT OK: leftover run restored to [$(cur "$SVC")] (want main)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: leftover-restored-to-base"; PASS=$((PASS+1))
+git -C "$SVC" branch -D opencode/old-ticket >/dev/null 2>&1 || true
+
+# (d) origin/HEAD -> origin/main wins over a stray local branch origin/main.
+git -C "$SVC" checkout -q main
+git -C "$SVC" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q -b "origin/main"
+printf 'stray\n' >"$SVC/stray.txt"
+git -C "$SVC" add -A
+git -C "$SVC" commit -qm "stray origin/main" 2>/dev/null || true
+git -C "$SVC" checkout -q main
+[ "$(git -C "$SVC" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)" = "refs/remotes/origin/main" ] \
+  || { echo "NOT OK: fixture origin/HEAD wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+: >"$STUB_LOG"
+run_exec "stray-origin-branch" --lane plan --ticket t-base --dir "$SVC" --task-class planning -- "plan task d"
+grep -qF -- "(base main)" "$STUB_LOG" || { echo "NOT OK: BASE not main with stray branch"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(cur "$SVC")" = "main" ] || { echo "NOT OK: stray test stranded on [$(cur "$SVC")]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: stray-origin-base-main"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$SVC" reset -q --hard HEAD 2>/dev/null || true
+git -C "$SVC" clean -fdq 2>/dev/null || true
+
+# (e) platform build footer protects live state; child builds stay plain.
+git -C "$TMP" checkout -q main 2>/dev/null || true
+: >"$STUB_LOG"
+run_exec "platform-build-footer" --lane build --ticket brain-b --dir "$TMP" --task-class platform -- "build task e"
+grep -qF -- "do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task" "$STUB_LOG" \
+  || { echo "NOT OK: platform build footer missing ATTENTION rule"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(cur "$TMP")" = "main" ] || { echo "NOT OK: platform build stranded on [$(cur "$TMP")]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: platform-build-footer"; PASS=$((PASS+1))
+: >"$STUB_LOG"
+run_exec "child-build-footer" --lane build --ticket t-build-c --dir "$SVC" --task-class build -- "build task c"
+if grep -qF -- "do not stage or commit ATTENTION.md" "$STUB_LOG"; then echo "NOT OK: child build carries platform rule"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: child-build-no-platform-rule"; PASS=$((PASS+1)); fi
+
+# (f) stale cached origin/HEAD is refreshed to the true default (dev).
+git -C "$SVC" checkout -q main
+git -C "$SVC" checkout -qb dev 2>/dev/null || git -C "$SVC" checkout -q dev
+printf 'devline\n' >>"$SVC/file.txt"
+git -C "$SVC" commit -qam "dev advance" 2>/dev/null || true
+git -C "$SVC" push -q -u origin dev 2>/dev/null || git -C "$SVC" push -q origin dev 2>/dev/null || true
+git --git-dir="$TMP/origin-svc-a.git" symbolic-ref HEAD refs/heads/dev
+git -C "$SVC" remote set-head origin main >/dev/null 2>&1 || true
+[ "$(git -C "$SVC" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)" = "refs/remotes/origin/main" ] \
+  || { echo "NOT OK: stale fixture setup failed"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$SVC" checkout -q main
+: >"$STUB_LOG"
+run_exec "stale-refresh" --lane plan --ticket t-stale --dir "$SVC" --task-class planning -- "plan stale"
+grep -qF -- "(base dev)" "$STUB_LOG" || { echo "NOT OK: stale origin/HEAD not refreshed (want base dev)"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: stale-refresh-to-dev"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git --git-dir="$TMP/origin-svc-a.git" symbolic-ref HEAD refs/heads/main
+git -C "$SVC" remote set-head origin --auto >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin :dev 2>/dev/null || true
+git -C "$SVC" branch -D dev 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-stale 2>/dev/null || true
+
+# (g) missing origin/<base> dies fail-closed (bare HEAD points at an
+# unborn branch, so refresh keeps pointing at the missing base).
+mkdir -p "$TMP/svc-missing"
+git init -q -b trunk "$TMP/svc-missing" 2>/dev/null || git init -q "$TMP/svc-missing"
+git -C "$TMP/svc-missing" config user.email "test@example.com"
+git -C "$TMP/svc-missing" config user.name "test"
+git -C "$TMP/svc-missing" config commit.gpgsign false
+printf 'x\n' >"$TMP/svc-missing/file.txt"
+git -C "$TMP/svc-missing" add -A
+git -C "$TMP/svc-missing" commit -qm "init missing" 2>/dev/null || true
+git -C "$TMP/svc-missing" branch -M trunk 2>/dev/null || true
+git init -q --bare "$TMP/origin-missing.git"
+git -C "$TMP/svc-missing" remote add origin "$TMP/origin-missing.git"
+git -C "$TMP/svc-missing" push -q -u origin trunk 2>/dev/null || true
+git --git-dir="$TMP/origin-missing.git" symbolic-ref HEAD refs/heads/main
+git -C "$TMP/svc-missing" fetch -q origin 2>/dev/null || true
+git -C "$TMP/svc-missing" remote set-head origin --auto >/dev/null 2>&1 || true
+run_exec_fail "missing-base-dies" "does not exist" --lane plan --ticket t-missing --dir "$TMP/svc-missing" --task-class planning -- "plan missing"
+grep -qF -- "$TMP/svc-missing" "$TMP/missing-base-dies.err" || { echo "NOT OK: missing-base error names no repo"; cat "$TMP/missing-base-dies.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: missing-base-names-repo"; PASS=$((PASS+1))
+
+# (h) legacy branch with no recorded base is refused once with the record command.
+git -C "$SVC" checkout -q main
+_LEGACY_BASE="$(git -C "$SVC" rev-parse HEAD)"
+git -C "$SVC" checkout -qb opencode/t-legacy "$_LEGACY_BASE" 2>/dev/null \
+  || { git -C "$SVC" checkout -q opencode/t-legacy 2>/dev/null || true; git -C "$SVC" reset -q --hard "$_LEGACY_BASE"; }
+git -C "$SVC" config --unset "branch.opencode/t-legacy.opencodeBase" 2>/dev/null || true
+git -C "$SVC" checkout -q main
+run_exec_fail "legacy-no-record" "no recorded base" --lane plan --ticket t-legacy --dir "$SVC" --task-class planning -- "plan legacy"
+grep -qF -- "git config branch.opencode/t-legacy.opencodeBase main" "$TMP/legacy-no-record.err" || { echo "NOT OK: legacy error misses record command"; cat "$TMP/legacy-no-record.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: legacy-record-command"; PASS=$((PASS+1))
+grep -qF -- "owner must authorize" "$TMP/legacy-no-record.err" || { echo "NOT OK: legacy error misses resume note"; cat "$TMP/legacy-no-record.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: legacy-resume-note"; PASS=$((PASS+1))
+# recording the confirmed base clears the refusal (refuse once).
+git -C "$SVC" config "branch.opencode/t-legacy.opencodeBase" "main"
+: >"$STUB_LOG"
+run_exec "legacy-after-record" --lane plan --ticket t-legacy --dir "$SVC" --task-class planning -- "plan legacy retry"
+[ "$(cur "$SVC")" = "main" ] || { echo "NOT OK: legacy retry stranded on [$(cur "$SVC")]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: legacy-after-record-passes"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-legacy >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-legacy.opencodeBase" 2>/dev/null || true
+
+# (h2) recorded-base mismatch is refused with merge + rerun (no false ancestry).
+git -C "$SVC" checkout -q main
+_MISMATCH_BASE="$(git -C "$SVC" rev-parse HEAD)"
+git -C "$SVC" checkout -qb opencode/t-mismatch "$_MISMATCH_BASE" 2>/dev/null \
+  || { git -C "$SVC" checkout -q opencode/t-mismatch 2>/dev/null || true; git -C "$SVC" reset -q --hard "$_MISMATCH_BASE"; }
+git -C "$SVC" config "branch.opencode/t-mismatch.opencodeBase" "dev"
+git -C "$SVC" checkout -q main
+run_exec_fail "recorded-mismatch" "recorded base dev differs" --lane plan --ticket t-mismatch --dir "$SVC" --task-class planning -- "plan mismatch"
+grep -qF -- "merge origin/main into opencode/t-mismatch and rerun" "$TMP/recorded-mismatch.err" || { echo "NOT OK: mismatch error misses merge+rerun"; cat "$TMP/recorded-mismatch.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: mismatch-merge-rerun"; PASS=$((PASS+1))
+grep -qF -- "owner must authorize" "$TMP/recorded-mismatch.err" || { echo "NOT OK: mismatch error misses resume note"; cat "$TMP/recorded-mismatch.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: mismatch-resume-note"; PASS=$((PASS+1))
+if grep -qF -- "merge-base" "$TMP/recorded-mismatch.err"; then echo "NOT OK: mismatch error lies about merge-base"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: mismatch-no-merge-base-lie"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-mismatch >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-mismatch.opencodeBase" 2>/dev/null || true
+
+# (h3) merely-behind branch PASSES (recorded == current BASE even after advance).
+: >"$STUB_LOG"
+run_exec "behind-create" --lane plan --ticket t-behind --dir "$SVC" --task-class planning -- "plan behind create"
+[ "$(git -C "$SVC" config --get branch.opencode/t-behind.opencodeBase 2>/dev/null || true)" = "main" ] || { echo "NOT OK: creation did not record base main"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: creation-records-base"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main
+printf 'behind-advance\n' >>"$SVC/file.txt"
+git -C "$SVC" commit -qam "behind advance main" 2>/dev/null || true
+git -C "$SVC" push -q origin main 2>/dev/null || true
+git -C "$SVC" fetch -q --prune origin 2>/dev/null || true
+: >"$STUB_LOG"
+run_exec "behind-passes" --lane plan --ticket t-behind --dir "$SVC" --task-class planning -- "plan behind retry"
+[ "$(cur "$SVC")" = "main" ] || { echo "NOT OK: behind retry stranded on [$(cur "$SVC")]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: behind-branch-passes"; PASS=$((PASS+1))
+
+# (h4) stray local branch origin/main does not change the verdict.
+git -C "$SVC" checkout -q main
+git -C "$SVC" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$SVC" checkout -qb "origin/main" 2>/dev/null || git -C "$SVC" checkout -q "origin/main"
+printf 'stray2\n' >"$SVC/stray2.txt"
+git -C "$SVC" add -A
+git -C "$SVC" commit -qm "stray origin/main 2" 2>/dev/null || true
+git -C "$SVC" checkout -q main
+: >"$STUB_LOG"
+run_exec "stray-behind-passes" --lane plan --ticket t-behind --dir "$SVC" --task-class planning -- "plan stray behind"
+echo "ok: stray-behind-still-passes"; PASS=$((PASS+1))
+git -C "$SVC" checkout -qb opencode/t-stray-mismatch main 2>/dev/null || git -C "$SVC" checkout -q opencode/t-stray-mismatch 2>/dev/null || true
+git -C "$SVC" config "branch.opencode/t-stray-mismatch.opencodeBase" "dev"
+git -C "$SVC" checkout -q main
+run_exec_fail "stray-mismatch-still-refused" "recorded base dev differs" --lane plan --ticket t-stray-mismatch --dir "$SVC" --task-class planning -- "plan stray mismatch"
+echo "ok: stray-mismatch-still-refused"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D "origin/main" >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-stray-mismatch >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-stray-mismatch.opencodeBase" 2>/dev/null || true
+git -C "$SVC" reset -q --hard HEAD 2>/dev/null || true
+git -C "$SVC" clean -fdq 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-behind >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-behind.opencodeBase" 2>/dev/null || true
+# wrapper never uses the ancestry lie or an unqualified base ref.
+if grep -qF -- "merge-base --is-ancestor" "$HERE/opencode-exec.sh"; then echo "NOT OK: wrapper still uses merge-base ancestry"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-merge-base-ancestry"; PASS=$((PASS+1)); fi
+if grep -qF -- 'rev-parse --verify --quiet "origin/$BASE"' "$HERE/opencode-exec.sh"; then echo "NOT OK: wrapper still has unqualified existence check"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-unqualified-existence-check"; PASS=$((PASS+1)); fi
+if grep -qF -- 'refs/remotes/origin/$BASE' "$HERE/opencode-exec.sh"; then echo "ok: fully-qualified-base-ref"; PASS=$((PASS+1)); else echo "NOT OK: wrapper misses fully-qualified base ref"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+
+# (i) footer tells the executor to push the ticket branch to origin.
+: >"$STUB_LOG"
+run_exec "child-build-footer-push" --lane build --ticket t-push-c --dir "$SVC" --task-class build -- "build push check"
+grep -qF -- "push opencode/t-push-c to origin" "$STUB_LOG" || { echo "NOT OK: child footer misses push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: child-footer-push"; PASS=$((PASS+1))
+: >"$STUB_LOG"
+run_exec "platform-build-footer-push" --lane build --ticket brain-push --dir "$TMP" --task-class platform -- "build push check"
+grep -qF -- "push opencode/brain-push to origin" "$STUB_LOG" || { echo "NOT OK: platform footer misses push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: platform-footer-push"; PASS=$((PASS+1))
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

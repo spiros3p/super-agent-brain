@@ -1,0 +1,1 @@
+{"data": [{"id": "m2", "time": {"created": 2, "completed": 3}, "type": "assistant", "agent": "build", "content": [{"type": "text", "text": "v2 reply at /workspace/acme-v2"}], "finish": "stop"}, {"id": "m1", "time": {"created": 1}, "type": "user", "content": [{"type": "text", "text": "hi"}]}]}

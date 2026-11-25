@@ -1,0 +1,4 @@
+[remote-runner lane=build agent=plan model=opencode-go/muse-spark-1.3-contributor variant=- ticket=acme/app task-class=build]
+Read-only: do not edit files, do not run shell commands, do not commit. Answer only.
+
+do the thing

@@ -1,0 +1,5 @@
+{
+  "agent": "plan",
+  "model": "opencode-go/claude-haiku-5-5",
+  "variant": "high"
+}

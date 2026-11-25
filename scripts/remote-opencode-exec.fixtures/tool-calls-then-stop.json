@@ -1,0 +1,1 @@
+{"messages": [{"type": "assistant", "content": [{"type": "tool", "content": {"tool": "bash", "args": {"cmd": "ls"}}}], "finish": "tool-calls", "time": {"created": 1763660010, "completed": 1763660012}}, {"type": "assistant", "content": [{"type": "text", "text": "done at /workspace/app-web-472232847"}], "finish": "stop", "time": {"created": 1763660000, "completed": 1763660005}}]}

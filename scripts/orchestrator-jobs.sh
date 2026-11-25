@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Single-slot ledger for local executor jobs. Exactly 1 local executor
+# globally: record refuses a second local while one is active (exit 64).
+# Watchdog-friendly: plain TSV state, `clear` frees the slot after a kill,
+# dead-pid rows are pruned automatically on record/list.
+# Usage:
+#   orchestrator-jobs.sh record --job-id <id> --ticket <short> [--lane <lane>] [--pid <pid>]
+#   orchestrator-jobs.sh list
+#   orchestrator-jobs.sh clear --job-id <id> | --all
+# State: ${ORCHESTRATOR_JOBS_FILE:-<root>/.opencode-exec/orchestrator-jobs.tsv}
+# Exit 64 on policy violation (second local), 1 on state misuse.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+JOBS_FILE="${ORCHESTRATOR_JOBS_FILE:-$ROOT/.opencode-exec/orchestrator-jobs.tsv}"
+HEADER="job_id	ticket	lane	pid	started_epoch	started_iso"
+
+usage() {
+  cat <<EOF >&2
+usage: $(basename "$0") record --job-id <id> --ticket <short> [--lane <lane>] [--pid <pid>]
+       $(basename "$0") list
+       $(basename "$0") clear --job-id <id> | --all
+EOF
+}
+
+fail_policy() { echo "orchestrator-jobs: REFUSE: $*" >&2; exit 64; }
+fail_state() { echo "orchestrator-jobs: ERROR: $*" >&2; exit 1; }
+
+[ "$#" -ge 1 ] || { usage; exit 64; }
+CMD="$1"; shift
+
+ensure_file() {
+  mkdir -p "$(dirname "$JOBS_FILE")"
+  [ -f "$JOBS_FILE" ] || printf '%s\n' "$HEADER" >"$JOBS_FILE"
+}
+
+# Drop rows whose recorded pid is dead. Rows without a pid stay active.
+prune_stale() {
+  local tmp="$JOBS_FILE.prune.$$"
+  local header_line
+  header_line="$(head -n 1 "$JOBS_FILE")"
+  printf '%s\n' "$header_line" >"$tmp"
+  tail -n +2 "$JOBS_FILE" | while IFS=$'\t' read -r jid ticket lane pid epoch iso; do
+    [ -n "${jid:-}" ] || continue
+    if [ -n "${pid:-}" ] && [ "$pid" != "-" ]; then
+      if kill -0 "$pid" 2>/dev/null; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" >>"$tmp"
+      else
+        echo "orchestrator-jobs: pruned stale job_id=$jid ticket=$ticket pid=$pid" >&2
+      fi
+    else
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" >>"$tmp"
+    fi
+  done
+  mv "$tmp" "$JOBS_FILE"
+}
+
+active_row() {
+  awk -F'\t' 'NR > 1 && $1 != "" { print; exit 0 }' "$JOBS_FILE"
+}
+
+case "$CMD" in
+  record)
+    JOB_ID=""; TICKET=""; LANE="build"; PID="-"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --job-id) JOB_ID="${2:?--job-id needs a value}"; shift 2 ;;
+        --ticket) TICKET="${2:?--ticket needs a value}"; shift 2 ;;
+        --lane) LANE="${2:?--lane needs a value}"; shift 2 ;;
+        --pid) PID="${2:?--pid needs a value}"; shift 2 ;;
+        -h|--help) usage; exit 64 ;;
+        -*) fail_policy "unknown flag $1" ;;
+        *) fail_policy "unexpected arg $1" ;;
+      esac
+    done
+    [ -n "$JOB_ID" ] || fail_policy "--job-id is required"
+    [ -n "$TICKET" ] || fail_policy "--ticket is required"
+    case "$JOB_ID" in *[$' \t\n']*) fail_policy "--job-id must not contain whitespace" ;; esac
+    [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail_policy "ticket must be kebab-case, dots allowed for versions: $TICKET"
+    [[ "$LANE" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail_policy "lane must be kebab-case: $LANE"
+    if [ "$PID" != "-" ]; then
+      [[ "$PID" =~ ^[0-9]+$ ]] || fail_policy "--pid must be numeric: $PID"
+    fi
+    case "$JOB_ID$TICKET$LANE" in *$'\t'*|*$'\n'*) fail_policy "fields must not contain tabs or newlines" ;; esac
+    ensure_file
+    prune_stale
+    EXISTING="$(active_row || true)"
+    if [ -n "$EXISTING" ]; then
+      EXISTING_JID="$(printf '%s' "$EXISTING" | cut -f1)"
+      EXISTING_TICKET="$(printf '%s' "$EXISTING" | cut -f2)"
+      if [ "$EXISTING_JID" = "$JOB_ID" ]; then
+        echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
+        exit 0
+      fi
+      fail_policy "second local denied: active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
+    fi
+    TS_EPOCH="$(date +%s)"
+    TS_ISO="$(date -u +%FT%TZ)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$JOB_ID" "$TICKET" "$LANE" "$PID" "$TS_EPOCH" "$TS_ISO" >>"$JOBS_FILE"
+    echo "orchestrator-jobs: recorded job_id=$JOB_ID ticket=$TICKET lane=$LANE"
+    ;;
+  list)
+    ensure_file
+    prune_stale
+    EXISTING="$(active_row || true)"
+    if [ -z "$EXISTING" ]; then
+      echo "orchestrator-jobs: empty (no active local executor)"
+      exit 0
+    fi
+    printf 'job_id\tticket\tlane\tpid\tstarted_epoch\tstarted_iso\n'
+    printf '%s\n' "$EXISTING"
+    ;;
+  clear)
+    CLEAR_JID=""; CLEAR_ALL=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --job-id) CLEAR_JID="${2:?--job-id needs a value}"; shift 2 ;;
+        --all) CLEAR_ALL=1; shift ;;
+        -h|--help) usage; exit 64 ;;
+        -*) fail_policy "unknown flag $1" ;;
+        *) fail_policy "unexpected arg $1" ;;
+      esac
+    done
+    ensure_file
+    if [ "$CLEAR_ALL" = "1" ]; then
+      printf '%s\n' "$HEADER" >"$JOBS_FILE"
+      echo "orchestrator-jobs: cleared all (slot free)"
+      exit 0
+    fi
+    [ -n "$CLEAR_JID" ] || fail_state "clear needs --job-id <id> or --all"
+    if ! awk -F'\t' -v j="$CLEAR_JID" 'NR > 1 && $1 == j { found=1 } END { exit(found ? 0 : 1) }' "$JOBS_FILE"; then
+      fail_state "no such job_id=$CLEAR_JID"
+    fi
+    tmp="$JOBS_FILE.clear.$$"
+    head -n 1 "$JOBS_FILE" >"$tmp"
+    awk -F'\t' -v j="$CLEAR_JID" 'NR == 1 || $1 != j' "$JOBS_FILE" | tail -n +2 >>"$tmp" || true
+    mv "$tmp" "$JOBS_FILE"
+    echo "orchestrator-jobs: cleared job_id=$CLEAR_JID (slot free)"
+    ;;
+  -h|--help|help) usage; exit 64 ;;
+  *) fail_policy "unknown command $CMD" ;;
+esac
