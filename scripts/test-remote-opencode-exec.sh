@@ -72,10 +72,26 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-architect-accepted-with-reason" "$code" "2"  # 2 = password missing, lane + reason gates passed
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
 check "lane-architect-requires-reason" "$code" "64"
+case "$out" in *"refusing flagship/architect dispatch without"*) check "lane-architect-requires-reason-msg" "yes" "yes" ;; *) check "lane-architect-requires-reason-msg" "$out" "*refusing flagship/architect dispatch without*" ;; esac
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
+check "lane-architect-fallback-requires-reason" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --architect-reason "blocker build cannot solve" --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
+check "lane-architect-fallback-accepted-with-reason" "$code" "2"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
 check "gemini-requires-reason" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/minimax-m3.1-flash --architect-reason "x" -- 'do it' 2>&1)"; code=$?
 check "reason-rejected-on-non-flagship" "$code" "64"
+case "$out" in *"refusing --architect-reason/--flagship-reason on non-flagship"*) check "reason-rejected-msg" "yes" "yes" ;; *) check "reason-rejected-msg" "$out" "*refusing --architect-reason/--flagship-reason on non-flagship*" ;; esac
+tmp_custom="$(mktemp -d)"
+mkdir -p "$tmp_custom/scripts" "$tmp_custom/opencode/models"
+printf '# ALLOWED_PROVIDERS=acme\n' >"$tmp_custom/scripts/workspace.conf"
+cp "$HERE/../opencode/models/build.json" "$tmp_custom/opencode/models/build.json"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_EXEC_ROOT="$tmp_custom" bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model acme/m1 -- 'do it' 2>&1)"; code=$?
+check "remote-custom-provider-allowed" "$code" "2"
+printf '# WORKSPACE_SLUG=test\n' >"$tmp_custom/scripts/workspace.conf"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_EXEC_ROOT="$tmp_custom" bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model acme/m1 -- 'do it' 2>&1)"; code=$?
+check "remote-custom-provider-unlisted" "$code" "64"
+rm -rf "$tmp_custom"
 set -e
 
 # 10. Password escaping in curl stdin config (never argv).
@@ -1395,7 +1411,7 @@ check "push-title-format" \
   "build(t1): fix login"
 check "push-prompt-exact" \
   "$(push_prompt_of t1 build "fix login")" \
-  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, inspect the staged diff (git diff --cached) for secret patterns (gho_, ghp_, github_pat_, sk-, nvapi_, Bearer, BEGIN PRIVATE KEY) and staged .env files; if any appear, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).'
+  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).'
 case "$(push_prompt_of t1 build "x")" in
   *git\ push\ origin\ opencode/t1*) check "push-prompt-push-intent" "yes" "yes" ;;
   *) check "push-prompt-push-intent" "$(push_prompt_of t1 build "x")" "*git push origin opencode/t1*" ;;

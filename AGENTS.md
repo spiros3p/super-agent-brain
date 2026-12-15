@@ -37,7 +37,7 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
   - Reviewer is always the external `review` lane (then `review-fallback` chain), never `build`, never `architect`.
   - Every open PR enters `review` before new `build` work in that repo.
   - Reviewer model family must differ from the builder model family (`DECISIONS/ADR-005-reviewer-diversity.md`).
-  - Every PR body carries a fail-closed `## Agents & models` footer created by `scripts/pr-create.sh`; `scripts/check-pr-provenance.sh` audits merged PRs and `scripts/pr-merge.sh` stamps the reviewer at merge (refuses `production` base).
+  - Every PR body carries a fail-closed `## Agents & models` footer created by `scripts/pr-create.sh`; `scripts/check-pr-provenance.sh` audits merged PRs and `scripts/pr-merge.sh` stamps the reviewer at merge (refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES`, default `dev`).
   - Platform brain PRs are reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to `build` as fix work, then the orchestrator merges.
 - **Sandbox**: stays `workspace-write`; never `danger-full-access`.
 

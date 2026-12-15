@@ -489,7 +489,14 @@ check_model_allowed() {
     opencode-go/*|nvidia/*) return 0 ;;
     opencode/deepseek-v4.1-flash-free) return 0 ;;
     opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
-    *) echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
+    *)
+      local custom_providers prov
+      custom_providers="${ALLOWED_PROVIDERS:-$([ -r "$ROOT/scripts/workspace.conf" ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1 || true)}"
+      prov="${m%%/*}"
+      case ",${custom_providers}," in
+        *",${prov},"*|*",${m},"*) return 0 ;;
+      esac
+      echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
   esac
 }
 
@@ -589,7 +596,7 @@ push_prompt_of() {
     *) echo "remote-opencode-exec: push lane must be build/build-fallback (got '$lane')" >&2; return 64 ;;
   esac
   title="$(push_title_of "$lane" "$ticket" "$summary")"
-  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, inspect the staged diff (git diff --cached) for secret patterns (gho_, ghp_, github_pat_, sk-, nvapi_, Bearer, BEGIN PRIVATE KEY) and staged .env files; if any appear, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).' \
+  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).' \
     "$branch" "$branch" "$title" "$branch"
 }
 

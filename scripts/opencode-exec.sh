@@ -246,7 +246,10 @@ case "$MODEL_LOWER" in
   *gemini-4-argon*) IS_FLAGSHIP=1 ;;
 esac
 NEEDS_REASON=0
-if [ "$LANE" = "architect" ] || [ "$IS_FLAGSHIP" = "1" ]; then
+case "$LANE" in
+  architect|architect-*) NEEDS_REASON=1 ;;
+esac
+if [ "$IS_FLAGSHIP" = "1" ]; then
   NEEDS_REASON=1
 fi
 

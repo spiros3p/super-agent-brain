@@ -116,7 +116,8 @@ description: >
    Use `scripts/pr-create.sh` so the body ends with `## Agents & models`
    (orchestrator, builder, reviewer, ticket); the footer is fail-closed and
    audited by `scripts/check-pr-provenance.sh`. Merge dev PRs with
-   `scripts/pr-merge.sh` (stamps reviewer, refuses `production` base).
+   `scripts/pr-merge.sh` (stamps reviewer, refuses `production` base and
+   bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)).
    Send the owner an `ACTION` ticket with the PR URL:
    `scripts/pr-notify.sh <owner/repo> <pr-number> "<context>"`. Context = what
    changed, why, evidence, risk; 2-3 short lines.
@@ -133,7 +134,7 @@ description: >
    lane/fallback chain, then BLOCKED; do not substitute a builder. CI green required.
 9. **Dev deploy (L2-dev)**: after CI green, all gates in `AUTONOMY.md`, and a
    `RISK-LOG.md` line, merge the PR to `dev` with `scripts/pr-merge.sh` (stamps
-   Reviewer, refuses `production` base). Wait for the dev deploy, verify
+   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait for the dev deploy, verify
    the URL or flow, send a `REVIEW` ticket with exact test steps, then release
    the repo lock.
 10. **On failure**: classify passing (network/quota/infra -> retry up to 3

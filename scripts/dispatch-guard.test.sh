@@ -27,6 +27,9 @@ EOF
 cat >"$TMP/opencode/models/planning.json" <<'EOF'
 {"agent": "plan", "model": "opencode-go/gemini-4-argon", "variant": "high"}
 EOF
+cat >"$TMP/opencode/models/architect-fallback.json" <<'EOF'
+{"agent": "build", "model": "nvidia/moonshotai/kimi-k3.1-pro", "variant": "high"}
+EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
 
@@ -103,6 +106,9 @@ expect_fail "architect-no-reason" "without --architect-reason" --lane architect 
 expect_pass "architect-ok" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
 # 10. reason on non-flagship fails
 expect_fail "reason-nonflagship" "non-flagship" --lane build --ticket abc-123 --task-class build --dir "$REPO" --architect-reason "x"
+# 10b. architect-fallback lane also requires a reason regardless of model.
+expect_fail "architect-fallback-no-reason" "without --architect-reason" --lane architect-fallback --ticket abc-123 --task-class architecture --dir "$REPO"
+expect_pass "architect-fallback-ok" --lane architect-fallback --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
 # 11. planning (gemini) without reason fails
 expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
 # 12. remote review forbidden

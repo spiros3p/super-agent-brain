@@ -21,7 +21,7 @@
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
 | `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
 | `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer (path-scoped `--builder-dsh` for brain-only PRs) |
-| `pr-merge.sh` | Merge a dev PR after review: stamps Reviewer, refuses `production` base, race guard on head SHA |
+| `pr-merge.sh` | Merge a dev PR after review: stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
 | `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
 | `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |

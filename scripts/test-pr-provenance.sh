@@ -75,6 +75,19 @@ source "$HERE/pr-merge.sh"
 # shellcheck disable=SC1091
 source "$HERE/check-pr-provenance.sh"
 
+# 0. footer_value_of reads only inside the ## Agents & models section (decoy above ignored).
+BODY_DECOY='body
+- Builder: opencode / build / decoy
+- Ticket: decoy
+
+## Agents & models
+
+- Builder: opencode / build / real
+- Ticket: t1
+'
+check "footer-parser-ignores-outside" "$(printf '%s' "$BODY_DECOY" | footer_value_of Builder)" "opencode / build / real"
+check "footer-parser-ticket" "$(printf '%s' "$BODY_DECOY" | footer_value_of Ticket)" "t1"
+
 GOOD_BODY='Fix things
 
 ---
@@ -459,6 +472,16 @@ case "$(cat "$FAKE_DIR/edited-body-14")" in
   *) check "merge-reviewer-none-gone" "yes" "yes" ;;
 esac
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-called" "yes" "yes"; else check "merge-called" "missing" "pr merge"; fi
+
+# 9b. PR_MERGE_ALLOWED_BASES allows a configured non-dev base.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-16"
+printf 'main' >"$FAKE_DIR/base-16"
+: >"$FAKE_LOG"
+set +e
+out="$(PR_MERGE_ALLOWED_BASES=main main_pr_merge o/r 16 2>&1)"; code=$?
+set -e
+check "merge-configured-base-allowed" "$code" "0"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-configured-base-merged" "yes" "yes"; else check "merge-configured-base-merged" "missing" "pr merge"; fi
 
 # 10. pr-merge honours --reviewer-agent/--reviewer-model overrides.
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-15"
