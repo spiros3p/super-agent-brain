@@ -369,10 +369,10 @@ maindir_prompt_of() {
   branch="$(maindir_branch_of "$ticket")" || return 64
   base="$(maindir_ref_of "$ref")" || return 64
   if [ -z "$base" ]; then
-    printf 'In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.%s.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch %s has a recorded base (git config branch.%s.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch %s has commits not on BASE (git log BASE..%s shows output), allow it only when refs/remotes/origin/%s exists and any recorded base (git config branch.%s.opencodeBase) equals BASE (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not %s, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from BASE (git checkout -b %s BASE) and record BASE (git config branch.%s.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch"
+    printf '%s' "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.$branch.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch $branch has a recorded base (git config branch.$branch.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch $branch has commits not on BASE (git log BASE..$branch shows output), allow it only when refs/remotes/origin/$branch exists, any recorded base (git config branch.$branch.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/$branch..$branch outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not $branch, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on $branch proceed; else if $branch exists, check it out (git checkout $branch); else create it from BASE (git checkout -b $branch BASE) and record BASE (git config branch.$branch.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
     return 0
   fi
-  printf 'In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch %s has commits not on %s (git log %s..%s shows output), allow it only when refs/remotes/origin/%s exists and any recorded base (git config branch.%s.opencodeBase) equals %s (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not %s, switch to %s (git checkout %s) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from %s (git checkout -b %s %s) and record it (git config branch.%s.opencodeBase %s). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$base" "$base" "$branch" "$branch" "$branch" "$base" "$branch" "$base" "$base" "$branch" "$branch" "$branch" "$base" "$branch" "$base" "$branch" "$base"
+  printf '%s' "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch $branch has commits not on $base (git log $base..$branch shows output), allow it only when refs/remotes/origin/$branch exists, any recorded base (git config branch.$branch.opencodeBase) equals $base, and all branch commits are already on origin (git rev-list --count origin/$branch..$branch outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not $branch, switch to $base (git checkout $base) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on $branch proceed; else if $branch exists, check it out (git checkout $branch); else create it from $base (git checkout -b $branch $base) and record it (git config branch.$branch.opencodeBase $base). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 }
 
 # Newest /workspace/... path in the reply text, trailing punctuation and
@@ -564,6 +564,7 @@ push_summary_of() {
   local line
   line="$(printf '%s' "$text" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q;}')"
   [ -n "$line" ] || line="$fallback"
+  line="$(printf '%s' "$line" | LC_ALL=C tr -cd 'A-Za-z0-9 .,:/()#&_+-')"
   line="$(printf '%s' "$line" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //;s/ $//')"
   printf '%.72s' "$line"
 }
@@ -588,7 +589,7 @@ push_prompt_of() {
     *) echo "remote-opencode-exec: push lane must be build/build-fallback (got '$lane')" >&2; return 64 ;;
   esac
   title="$(push_title_of "$lane" "$ticket" "$summary")"
-  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA.' \
+  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, inspect the staged diff (git diff --cached) for secret patterns (gho_, ghp_, github_pat_, sk-, nvapi_, Bearer, BEGIN PRIVATE KEY) and staged .env files; if any appear, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).' \
     "$branch" "$branch" "$title" "$branch"
 }
 
@@ -655,10 +656,22 @@ remote_sha_of() {
 verify_push_sha() {
   local repo="${1:-}" branch="${2:-}" sha="${3:-}"
   [ -n "$repo" ] && [ -n "$branch" ] && [ -n "$sha" ] || return 1
+  case "$sha" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  local len="${#sha}"
+  [ "$len" -ge 7 ] && [ "$len" -le 40 ] || return 1
   local remote
   remote="$(remote_sha_of "$repo" "$branch")"
   [ -n "$remote" ] || return 1
-  [ "$remote" = "$sha" ]
+  if [ "$len" -eq 40 ]; then
+    [ "$remote" = "$sha" ] && return 0
+    return 1
+  fi
+  case "$remote" in
+    "$sha"*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Shared commit+push session in the same clone (agent build). Prints the full
@@ -1092,7 +1105,7 @@ cmd_run() {
       --model=*) model="${1#--model=}"; shift ;;
       --variant) variant_flag="${2:?--variant needs a value}"; shift 2 ;;
       --variant=*) variant_flag="${1#--variant=}"; shift ;;
-      --architect-reason) architect_reason="${2:?--architect-reason needs a value}"; shift 2 ;; # accepted for lane-discipline parity (dispatch-guard enforces); never sent
+      --architect-reason) architect_reason="${2:?--architect-reason needs a value}"; shift 2 ;; # enforced below; never sent
       --architect-reason=*) architect_reason="${1#--architect-reason=}"; shift ;;
       --flagship-reason) architect_reason="${2:?--flagship-reason needs a value}"; shift 2 ;; # alias, same handling
       --flagship-reason=*) architect_reason="${1#--flagship-reason=}"; shift ;;
@@ -1121,6 +1134,22 @@ cmd_run() {
     *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
   esac
   check_model_allowed "$model" || exit 64
+  REASON_TRIMMED="${architect_reason//[[:space:]]/}"
+  if [[ "$architect_reason" == *[[:cntrl:]]* ]]; then
+    echo "remote-opencode-exec: refusing flagship reason with control characters or newline" >&2; exit 64
+  fi
+  IS_FLAGSHIP=0
+  MODEL_LOWER="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
+  case "$MODEL_LOWER" in *gemini-4-argon*) IS_FLAGSHIP=1 ;; esac
+  NEEDS_REASON=0
+  case "$lane" in architect|architect-*) NEEDS_REASON=1 ;; esac
+  [ "$IS_FLAGSHIP" = "1" ] && NEEDS_REASON=1
+  if [ "$NEEDS_REASON" = "1" ] && [ -z "$REASON_TRIMMED" ]; then
+    echo "remote-opencode-exec: refusing flagship/architect dispatch without --architect-reason/--flagship-reason: name the build blocker" >&2; exit 64
+  fi
+  if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
+    echo "remote-opencode-exec: refusing --architect-reason/--flagship-reason on non-flagship run (lane=$lane model=$model)" >&2; exit 64
+  fi
   local lane_file agent lane_variant variant full_prompt
   lane_file="$(lane_file_of "$lane")"
   [ -f "$lane_file" ] || { echo "remote-opencode-exec: unknown lane: $lane (missing $lane_file)" >&2; exit 64; }
@@ -1258,9 +1287,10 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   check_prompt_for_secrets "$pr_title $pr_body" || exit 64
   pr_url="$(pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
   if [ -z "$pr_url" ]; then
-    if ! pr_url="$(OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")"; then
-      code=$?
-      echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $code)" >&2
+    local pr_code=0
+    pr_url="$(OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")" || pr_code=$?
+    if [ "$pr_code" -ne 0 ]; then
+      echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
       return 1
     fi

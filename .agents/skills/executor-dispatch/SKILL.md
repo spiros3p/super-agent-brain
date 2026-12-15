@@ -192,7 +192,7 @@ row. Block on failure; fix via `build`, never direct edit.
   records.
 - Exactly 1 local executor globally; max 1 active task per repo. Remote runner
   is priority when `health` passes after 2 attempts x 5s (no global cap on
-  remote sessions; remote build-only); fallback only on unreachable/auth
+  remote sessions; remote allows build plus read-only audits/architect); fallback only on unreachable/auth
   failure; never both as priority for one ticket. Zero worktrees: executors
   run in the repo main checkout on branch `opencode/<ticket>`. Serial local
   only, no parallel local runs; reviews count as executors;

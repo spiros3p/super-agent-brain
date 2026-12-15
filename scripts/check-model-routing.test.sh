@@ -18,6 +18,7 @@ reset() {
   cp "$ROOT"/opencode/models/*.json "$TMP/opencode/models/"
   cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
+  rm -f "$TMP/scripts/workspace.conf"
 }
 reset
 
@@ -118,6 +119,14 @@ for n in range(head + 1, end):
 open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
 expect_ok "extra-notes-column" "model routing OK"
+
+# 9. custom provider via workspace.conf ALLOWED_PROVIDERS.
+printf '# ALLOWED_PROVIDERS=acme\n' >"$TMP/scripts/workspace.conf"
+printf '{"agent":"build","model":"acme/m1","variant":"high"}\n' >"$TMP/opencode/models/extra-custom.json"
+expect_ok "custom-provider-allowed" "model routing OK"
+printf '# WORKSPACE_SLUG=test\n' >"$TMP/scripts/workspace.conf"
+printf '{"agent":"build","model":"acme/m1","variant":"high"}\n' >"$TMP/opencode/models/extra-custom.json"
+expect_fail "custom-provider-unlisted" "extra-custom.json" "model provider not allowed"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

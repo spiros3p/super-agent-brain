@@ -4,7 +4,7 @@
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
 # line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
 # the brain-markdown allowlist (or its file list cannot be fetched), or the
-# base is production. Records the reviewer
+# base is production or not in PR_MERGE_ALLOWED_BASES (default dev). Records the reviewer
 # (default from opencode/models/review.json) via gh pr edit, then merges with
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
 set -eu
@@ -20,8 +20,17 @@ review_field() { # <field>: read one string field from the review lane file
   sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$REVIEW_JSON" | head -n 1
 }
 
-footer_value_of() { # <label>: print the "- <label>: <value>" footer value
-  grep -m1 -E "^- $1:" | sed "s/^- $1:[[:space:]]*//;s/[[:space:]]*$//" || true
+footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
+  awk -v label="$1" '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && index($0, "- " label ":") == 1 {
+      sub("^- " label ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' || true
 }
 
 pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for renames/copies), one per line
@@ -171,6 +180,11 @@ main_pr_merge() {
     echo "pr-merge: refusing to merge production-base PR $REPO#$PR" >&2
     return 64
   fi
+  ALLOWED_BASES="${PR_MERGE_ALLOWED_BASES:-dev}"
+  case ",${ALLOWED_BASES}," in
+    *",${BASE},"*) ;;
+    *) echo "pr-merge: refusing to merge base '$BASE' (allowed: $ALLOWED_BASES; set PR_MERGE_ALLOWED_BASES to override)" >&2; return 64 ;;
+  esac
   case "$BODY" in
     *"## Agents & models"*) ;;
     *) echo "pr-merge: $REPO#$PR body lacks '## Agents & models' footer" >&2; return 1 ;;

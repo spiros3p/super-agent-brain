@@ -25,7 +25,7 @@ Repos without a live dev deploy stay at `L1` (propose PRs only; human merges).
    - All `review`-lane findings fixed in `build` or explicitly waived by the owner.
    - No never-list item in the diff (`AUTONOMY.md`).
    - `RISK-LOG.md` line written.
-7. Merge to `dev` with `scripts/pr-merge.sh` (stamps Reviewer, refuses `production` base), wait for dev deploy workflow, verify the dev URL/flow, record/send `REVIEW` ticket, then release the repo lock.
+7. Merge to `dev` with `scripts/pr-merge.sh` (stamps Reviewer, refuses `production` base and any base outside `PR_MERGE_ALLOWED_BASES` (default `dev`)), wait for dev deploy workflow, verify the dev URL/flow, record/send `REVIEW` ticket, then release the repo lock.
 
 ## Prod flow (owner-only merge)
 

@@ -421,6 +421,16 @@ check "merge-production-base-refused" "$code" "64"
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-production-base-no-merge" "merged" "not-merged"; else check "merge-production-base-no-merge" "yes" "yes"; fi
 if grep -q "pr edit" "$FAKE_LOG"; then check "merge-production-base-no-edit" "edited" "not-edited"; else check "merge-production-base-no-edit" "yes" "yes"; fi
 
+# 8b. pr-merge refuses a non-dev base by default (exit 64), allows when configured.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-14"
+printf 'main' >"$FAKE_DIR/base-14"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 14 2>&1)"; code=$?
+set -e
+check "merge-non-dev-base-refused" "$code" "64"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-non-dev-base-no-merge" "merged" "not-merged"; else check "merge-non-dev-base-no-merge" "yes" "yes"; fi
+
 # 9. pr-merge stamps the default reviewer, merges, prints the merge commit.
 NONE_YET='body
 

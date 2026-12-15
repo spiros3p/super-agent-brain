@@ -288,6 +288,16 @@ else
   echo "NOT OK: guard misses printf plain count"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# 47. custom provider via workspace.conf ALLOWED_PROVIDERS.
+cat >"$TMP/opencode/models/custom-lane.json" <<'EOF'
+{"agent":"build","model":"acme/m1","variant":"high"}
+EOF
+printf '# ALLOWED_PROVIDERS=acme\n' >>"$TMP/scripts/workspace.conf"
+expect_pass "custom-provider-allowed" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
+printf 'repo|git@example.com:org/repo.git\nsvc|git@example.com:org/svc.git\n' >"$TMP/scripts/workspace.conf"
+expect_fail "custom-provider-unlisted" "unsupported model provider" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
+rm -f "$TMP/opencode/models/custom-lane.json"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

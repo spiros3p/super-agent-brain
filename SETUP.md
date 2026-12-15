@@ -80,7 +80,7 @@ Follow this script phase by phase.
    - Recommend enabling zero-token governance checks `U10` (lane dispatch audit), `U11` (review provenance audit), and `U13` (per-repo queue pump) while leaving the rest `disabled` until needed. Ask which checks to enable now.
 10. **Optional integrations**:
     - Ask if the user wants to enable any optional integrations:
-      - Outbound notifications (`COMMS.md` / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` or Windmill in `~/.config/<workspace-slug>/agent.env`)
+      - Outbound notifications (`COMMS.md` / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` + `NOTIFY_TOKEN` in `~/.config/<workspace-slug>/agent.env`, or Windmill via the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env`)
       - Remote opencode build runner (`.agents/tools/REMOTE_RUNNER.md`)
       - Local SearXNG MCP web search (`.agents/tools/SEARXNG.md`)
       - Google Search Console CLI (`.agents/tools/GSC.md`)

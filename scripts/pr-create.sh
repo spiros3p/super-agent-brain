@@ -137,8 +137,17 @@ else
   BUILDER="opencode / ${OPENCODE_AGENT} / ${OPENCODE_MODEL}"
 fi
 
-footer_value_of() { # <label>: print the "- <label>: <value>" footer value
-  grep -m1 -E "^- $1:" | sed "s/^- $1:[[:space:]]*//;s/[[:space:]]*$//" || true
+footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
+  awk -v label="$1" '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && index($0, "- " label ":") == 1 {
+      sub("^- " label ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' || true
 }
 
 FOOTER="

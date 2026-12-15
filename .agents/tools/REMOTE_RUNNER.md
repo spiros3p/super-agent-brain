@@ -6,7 +6,8 @@ Auth: Basic `opencode` + password from `OPENCODE_RUNNER_PASSWORD` or
 Password travels only in a curl stdin config (`curl -K -`); never in argv, so
 it never shows in `ps`. Runner holds its own `GITHUB_TOKEN`; never send ours
 (`GH_TOKEN`/`GITHUB_TOKEN` never leave this machine). Residual risk: Basic
-auth over LAN cleartext HTTP (logged in `RISK-LOG.md`).
+auth travels over the configured HTTP runner URL; run the runner on a trusted
+network or behind a TLS/reverse-proxy tunnel.
 
 ## Commands
 
@@ -38,10 +39,8 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
 - `run`: `build`/`build-fallback` plus the read-only `audits`/`architect`
   lanes (allowed: `build`, `build-fallback`, `audits`, `audits-fallback`,
   `architect`, `architect-fallback`; rejected with exit 64: `review`,
-  `review-fallback`, `review-fallback-2`, `planning`, `planning-fallback`,
-  `planning-fallback-2`, `decisions`, `decisions-fallback`,
-  `decisions-fallback-2`, plus `build-fallback-2`, `audits-fallback-2`,
-  `architect-fallback-2`). Audits/architect run sessions use the `plan`
+  `review-fallback`, `planning`, `planning-fallback`, `decisions`,
+  `decisions-fallback`). Audits/architect run sessions use the `plan`
   agent (read-only, edit/bash denied). Read-only is true only for the run
   session: the fetch session and the mandatory main-dir prep session run
   with the `build` agent (shell allowed) to fetch and safe-attach
@@ -69,7 +68,8 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
 - `review-handoff`: prints final assistant text + raw diff for a session id,
   then local `git apply` + local review commands. Never applies or merges.
 - Merge path: `scripts/pr-merge.sh <owner/repo> <pr>` (stamps Reviewer from
-  `opencode/models/review.json`, refuses `production` base, never tags).
+  `opencode/models/review.json`, refuses `production` base and any base outside
+  `PR_MERGE_ALLOWED_BASES` (default `dev`), never tags).
   PRs come from `scripts/pr-create.sh` (fail-closed `## Agents & models`
   footer: `OPENCODE_AGENT` + `OPENCODE_MODEL` required); audit with
   `scripts/check-pr-provenance.sh --last 10 <owner/repo>`.

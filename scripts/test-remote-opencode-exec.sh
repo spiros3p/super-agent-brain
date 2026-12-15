@@ -70,6 +70,12 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-audits-accepted" "$code" "2"  # 2 = password missing, lane + model + ticket gates passed
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
 check "lane-architect-accepted-with-reason" "$code" "2"  # 2 = password missing, lane + reason gates passed
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+check "lane-architect-requires-reason" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
+check "gemini-requires-reason" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/minimax-m3.1-flash --architect-reason "x" -- 'do it' 2>&1)"; code=$?
+check "reason-rejected-on-non-flagship" "$code" "64"
 set -e
 
 # 10. Password escaping in curl stdin config (never argv).
@@ -994,7 +1000,7 @@ check "maindir-ref-passthrough" \
   "release/1.2"
 check "maindir-prompt-exact-ref" \
   "$(maindir_prompt_of abc123 "release/1.2")" \
-  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists and any recorded base (git config branch.opencode/abc123.opencodeBase) equals release/1.2 (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to release/1.2 (git checkout release/1.2) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals release/1.2, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to release/1.2 (git checkout release/1.2) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 # auto-derive (empty ref): never silently assume dev on a main repo.
 case "$(maindir_prompt_of abc123 "")" in
   *"Derive BASE"*"refs/remotes/origin/HEAD"*"recorded base"*) check "maindir-prompt-auto-derives-base" "yes" "yes" ;;
@@ -1010,15 +1016,15 @@ case "$(maindir_prompt_of abc123 "")" in
 esac
 check "maindir-prompt-exact-auto" \
   "$(maindir_prompt_of abc123 "")" \
-  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists and any recorded base (git config branch.opencode/abc123.opencodeBase) equals BASE (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 case "$(maindir_prompt_of abc123 "")" in
   *"BLOCKED wrong base"*) check "maindir-prompt-auto-recorded-refusal" "yes" "yes" ;;
   *) check "maindir-prompt-auto-recorded-refusal" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong base*" ;;
 esac
-if grep -q "push opencode/" "$HERE/remote-opencode-exec.sh"; then
-  check "remote-no-local-push-instruction" "leaked-push" "no-push"
+if grep -q -- "--no-push" "$HERE/remote-opencode-exec.sh" && grep -q "no_push=1" "$HERE/remote-opencode-exec.sh"; then
+  check "remote-no-push-flag-wired" "yes" "yes"
 else
-  check "remote-no-local-push-instruction" "yes" "yes"
+  check "remote-no-push-flag-wired" "no" "yes"
 fi
 case "$(maindir_prompt_of abc123 "")" in
   *"BLOCKED"*"main checkout"*"branch"*) check "maindir-prompt-blocked-and-branch" "yes" "yes" ;;
@@ -1381,12 +1387,15 @@ check "push-summary-trims-and-caps" \
 check "push-summary-falls-back-to-ticket" \
   "$(push_summary_of "" "t9")" \
   "t9"
+check "push-summary-sanitizes" \
+  "$(push_summary_of 'fix "x" `y`' "")" \
+  "fix x y"
 check "push-title-format" \
   "$(push_title_of build t1 "fix login")" \
   "build(t1): fix login"
 check "push-prompt-exact" \
   "$(push_prompt_of t1 build "fix login")" \
-  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA.'
+  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, inspect the staged diff (git diff --cached) for secret patterns (gho_, ghp_, github_pat_, sk-, nvapi_, Bearer, BEGIN PRIVATE KEY) and staged .env files; if any appear, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).'
 case "$(push_prompt_of t1 build "x")" in
   *git\ push\ origin\ opencode/t1*) check "push-prompt-push-intent" "yes" "yes" ;;
   *) check "push-prompt-push-intent" "$(push_prompt_of t1 build "x")" "*git push origin opencode/t1*" ;;
@@ -1619,6 +1628,9 @@ set +e
 ( remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
 set -e
 check "verify-push-sha-mismatch-rejected" "$code" "1"
+check "verify-short-sha-prefix-ok" \
+  "$(remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0 && printf ok)" \
+  "ok"
 set +e
 ( remote_sha_of() { printf ''; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
 set -e
