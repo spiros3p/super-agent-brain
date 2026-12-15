@@ -1,0 +1,1229 @@
+#!/usr/bin/env bash
+# Offline tests for pr-create.sh gate, pr-merge.sh, check-pr-provenance.sh.
+# Run: bash scripts/test-pr-provenance.sh (no network; gh-agent is faked).
+set -euo pipefail
+
+HERE="$(dirname "${BASH_SOURCE[0]}")"
+
+pass=0; fail=0
+check() { # check <name> <got> <want>
+  if [ "$2" = "$3" ]; then pass=$((pass+1)); printf 'ok   %s\n' "$1";
+  else fail=$((fail+1)); printf 'FAIL %s\n  got:  %s\n  want: %s\n' "$1" "$2" "$3"; fi
+}
+
+# Fake gh-agent: data-driven via $FAKE_DIR (body-<pr>, base-<pr>, list),
+# logs every call to $FAKE_LOG, captures edited bodies.
+Tworking="$(mktemp -d)"
+trap 'rm -rf "$Tworking"' EXIT INT TERM
+FAKE_DIR="$Tworking/fake"; FAKE_LOG="$Tworking/calls.log"
+mkdir -p "$FAKE_DIR"
+cat >"$Tworking/fake-gh.sh" <<'FAKE'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_LOG"
+op1="${1:-}"; op2="${2:-}"
+case "$op1 $op2" in
+  "pr view")
+    pr="$3"; shift 3
+    field=""
+    while [ $# -gt 0 ]; do case "$1" in --json) field="$2"; shift 2 ;; *) shift ;; esac; done
+    case "$field" in
+      body) cat "$FAKE_DIR/body-$pr" ;;
+      baseRefName) cat "$FAKE_DIR/base-$pr" ;;
+      mergeCommit) printf '%s\n' "${FAKE_SHA:-deadbeef}" ;;
+      headRefOid) if [ -f "$FAKE_DIR/sha-$pr" ]; then cat "$FAKE_DIR/sha-$pr"; else printf '%s\n' "${FAKE_SHA:-deadbeef}"; fi ;;
+    esac
+    ;;
+  "pr edit")
+    pr="$3"; shift 3
+    while [ $# -gt 0 ]; do case "$1" in --body) printf '%s' "$2" >"$FAKE_DIR/edited-body-$pr"; shift 2 ;; *) shift ;; esac; done
+    ;;
+  "pr merge") : ;;
+  "pr list") cat "$FAKE_DIR/list" ;;
+  "api"*)
+    ep="$op2"
+    case "$ep" in
+      repos/*/pulls/*/files*)
+        fpr="${ep##*/pulls/}"; fpr="${fpr%/files*}"; fpr="${fpr%%\?*}"
+        if [ -f "$FAKE_DIR/filesjson-$fpr" ]; then
+          jq -r '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end' "$FAKE_DIR/filesjson-$fpr"
+        else
+          cat "$FAKE_DIR/files-$fpr"
+        fi ;;
+      repos/*/pulls/*)
+        ppr="${ep##*/pulls/}"; ppr="${ppr%%\?*}"; ppr="${ppr%%/*}"
+        if [ -f "$FAKE_DIR/sha-$ppr" ]; then cat "$FAKE_DIR/sha-$ppr"; else printf 'sha-%s\n' "$ppr"; fi ;;
+      repos/*/git/trees/*)
+        tsh="${ep##*/trees/}"; tsh="${tsh%%\?*}"
+        case "$*" in
+          *".truncated"*)
+            if [ -f "$FAKE_DIR/trunc-$tsh" ]; then cat "$FAKE_DIR/trunc-$tsh"; else printf 'false\n'; fi ;;
+          *)
+            if [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
+        esac ;;
+      *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
+    esac
+    ;;
+  *) echo "fake-gh: unknown call $*" >&2; exit 9 ;;
+esac
+FAKE
+chmod +x "$Tworking/fake-gh.sh"
+
+export GH_AGENT="$Tworking/fake-gh.sh"
+export FAKE_DIR FAKE_LOG
+# shellcheck disable=SC1091
+source "$HERE/pr-merge.sh"
+# shellcheck disable=SC1091
+source "$HERE/check-pr-provenance.sh"
+
+GOOD_BODY='Fix things
+
+---
+
+## Agents & models
+
+- Orchestrator: dsh / opencode-go/deepseek-v4.1-flash (high)
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+
+# 1. pr-create fails closed without OPENCODE_AGENT.
+set +e
+out="$(env -u OPENCODE_AGENT OPENCODE_MODEL=opencode-go/m \
+  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-missing-agent-refused" "$code" "64"
+case "$out" in *"OPENCODE_AGENT"*OPENCODE_MODEL*) check "pr-create-missing-agent-names-both" "yes" "yes" ;; *) check "pr-create-missing-agent-names-both" "$out" "*OPENCODE_AGENT*OPENCODE_MODEL*" ;; esac
+
+# 2. pr-create fails closed without OPENCODE_MODEL.
+set +e
+out="$(env -u OPENCODE_MODEL OPENCODE_AGENT=build \
+  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-missing-model-refused" "$code" "64"
+
+# 3. pr-create fails closed without either.
+set +e
+out="$(env -u OPENCODE_AGENT -u OPENCODE_MODEL \
+  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-missing-both-refused" "$code" "64"
+
+# 4. pr-create passes the gate and stamps a lane-label builder via GH_AGENT.
+cat >"$Tworking/fake-create.sh" <<'FAKEC'
+#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in --body) printf '%s' "$2" >"$CAPTURE_BODY"; shift 2 ;; *) shift ;; esac; done
+printf 'https://github.com/o/r/pull/1\n'
+FAKEC
+chmod +x "$Tworking/fake-create.sh"
+export CAPTURE_BODY="$Tworking/created-body.txt"
+set +e
+out="$(env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
+  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t1 --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-gate-passes" "$code" "0"
+case "$(cat "$Tworking/created-body.txt")" in
+  *"Builder: opencode / build / opencode-go/muse-spark-1.3-contributor"*) check "pr-create-builder-lane-label" "yes" "yes" ;;
+  *) check "pr-create-builder-lane-label" "$(cat "$Tworking/created-body.txt")" "*Builder: opencode / build / ...*" ;;
+esac
+if grep -q "orchestrator (platform change)" "$HERE/pr-create.sh"; then
+  check "pr-create-no-fallback-label" "present" "absent"
+else
+  check "pr-create-no-fallback-label" "yes" "yes"
+fi
+
+# 4b. pr-create --builder-dsh / DSH_BUILDER_MODEL with temp git fixtures (no network).
+PCREATE_ABS="$(cd "$HERE" && pwd)/pr-create.sh"
+Trepo="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Trepo"
+git -C "$Trepo" config user.email "t@t.t"
+git -C "$Trepo" config user.name "t"
+git -C "$Trepo" config commit.gpgsign false
+printf 'base\n' >"$Trepo/AGENTS.md"
+git -C "$Trepo" add -A
+git -C "$Trepo" commit -qm base
+git -C "$Trepo" update-ref refs/remotes/origin/main HEAD
+git -C "$Trepo" checkout -q -b work-brain
+printf 'more\n' >>"$Trepo/AGENTS.md"
+mkdir -p "$Trepo/DECISIONS"
+printf 'adr\n' >"$Trepo/DECISIONS/ADR-999.md"
+git -C "$Trepo" add -A
+git -C "$Trepo" commit -qm brain
+
+# dsh + brain-only files passes without OPENCODE_AGENT/MODEL, stamps dsh builder.
+export CAPTURE_BODY="$Trepo-created.txt"
+set +e
+out="$(cd "$Trepo" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-pass" "$code" "0"
+case "$(cat "$Trepo-created.txt")" in
+  *"Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash"*) check "pr-create-dsh-builder-label" "yes" "yes" ;;
+  *) check "pr-create-dsh-builder-label" "$(cat "$Trepo-created.txt")" "*Builder: dsh / orchestrator / ...*" ;;
+esac
+
+# dsh + scripts/ file fails closed.
+git -C "$Trepo" checkout -q -b work-scripts main
+mkdir -p "$Trepo/scripts"
+printf '#!/bin/sh\n' >"$Trepo/scripts/evil.sh"
+git -C "$Trepo" add -A
+git -C "$Trepo" commit -qm scripts-change
+set +e
+out="$(cd "$Trepo" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-scripts --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-scripts-refused" "$code" "1"
+case "$out" in *"out-of-scope"*) check "pr-create-dsh-scripts-message" "yes" "yes" ;; *) check "pr-create-dsh-scripts-message" "$out" "*out-of-scope*" ;; esac
+
+# dsh + INIT.md fails closed.
+git -C "$Trepo" checkout -q -b work-init main
+printf 'human\n' >"$Trepo/INIT.md"
+git -C "$Trepo" add -A
+git -C "$Trepo" commit -qm init-change
+set +e
+out="$(cd "$Trepo" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-init --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-init-refused" "$code" "1"
+
+# dsh + empty model fails closed.
+set +e
+out="$(cd "$Trepo" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-empty-model-refused" "$code" "1"
+case "$out" in *"model must be non-empty"*) check "pr-create-dsh-empty-model-message" "yes" "yes" ;; *) check "pr-create-dsh-empty-model-message" "$out" "*model must be non-empty*" ;; esac
+
+# --builder-dsh flag path stamps the dsh builder even with opencode vars set.
+export CAPTURE_BODY="$Trepo-created-flag.txt"
+git -C "$Trepo" checkout -q work-brain
+set +e
+out="$(cd "$Trepo" && env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y --builder-dsh "opencode-go/deepseek-v4.1-flash" 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-flag-pass" "$code" "0"
+case "$(cat "$Trepo-created-flag.txt")" in
+  *"Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash"*) check "pr-create-dsh-flag-label" "yes" "yes" ;;
+  *) check "pr-create-dsh-flag-label" "$(cat "$Trepo-created-flag.txt")" "*Builder: dsh / orchestrator / ...*" ;;
+esac
+
+# pre-existing dsh footer in the body is scope-checked too (opencode path, scripts change).
+DSH_FOOTER_BODY='fix
+
+---
+
+## Agents & models
+
+- Orchestrator: dsh / opencode-go/deepseek-v4.1-flash (high)
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Reviewer: none yet
+- Ticket: not recorded
+'
+set +e
+out="$(cd "$Trepo" && git checkout -q work-scripts && env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-scripts --title x --body "$DSH_FOOTER_BODY" 2>&1)"; code=$?
+set -e
+check "pr-create-dsh-footer-scripts-refused" "$code" "1"
+rm -rf "$Trepo"
+
+# 5. builder_ok unit checks.
+set +e
+builder_ok "opencode / build / opencode-go/muse-spark-1.3-contributor"; c1=$?
+builder_ok ""; c2=$?
+builder_ok "opencode / build / unknown"; c3=$?
+builder_ok "orchestrator (platform change) / dsh"; c4=$?
+builder_ok "opencode / build"; c5=$?
+builder_ok "opencode /  / m"; c6=$?
+set -e
+check "builder-ok-good" "$c1" "0"
+check "builder-ok-empty" "$c2" "1"
+check "builder-ok-unknown" "$c3" "1"
+check "builder-ok-fallback-label" "$c4" "1"
+check "builder-ok-no-model" "$c5" "1"
+check "builder-ok-empty-agent" "$c6" "1"
+
+# 5a. dsh builder form unit checks.
+set +e
+builder_is_dsh "dsh / orchestrator / opencode-go/deepseek-v4.1-flash"; d1=$?
+builder_is_dsh "dsh / orchestrator / m (high)"; d2=$?
+builder_is_dsh "dsh / orchestrator / "; d3=$?
+builder_is_dsh "dsh / orchestrator /"; d4=$?
+builder_is_dsh "dsh / orchestrator / unknown"; d5=$?
+builder_is_dsh "dsh / orchestrator / none yet"; d6=$?
+builder_is_dsh "orchestrator (platform change) / dsh"; d7=$?
+builder_is_dsh "opencode / build / m"; d8=$?
+builder_is_dsh ""; d9=$?
+builder_ok "dsh / orchestrator / opencode-go/deepseek-v4.1-flash"; d10=$?
+builder_ok "dsh / orchestrator / "; d11=$?
+builder_ok "dsh / orchestrator / unknown"; d12=$?
+set -e
+check "dsh-form-good" "$d1" "0"
+check "dsh-form-trailing-text" "$d2" "0"
+check "dsh-form-empty-model" "$d3" "1"
+check "dsh-form-no-model" "$d4" "1"
+check "dsh-form-unknown-model" "$d5" "1"
+check "dsh-form-none-yet-model" "$d6" "1"
+check "dsh-form-old-fallback" "$d7" "1"
+check "dsh-form-opencode" "$d8" "1"
+check "dsh-form-empty" "$d9" "1"
+check "builder-ok-dsh-good" "$d10" "0"
+check "builder-ok-dsh-empty-model" "$d11" "1"
+check "builder-ok-dsh-unknown-model" "$d12" "1"
+
+# 5b. brain path allowlist unit checks.
+set +e
+p_pass=0; p_fail=0
+p_check() { # <path> <want>: 0/1
+  set +e
+  brain_path_allowed "$1"; got=$?
+  set -e
+  if [ "$got" = "$2" ]; then p_pass=$((p_pass+1)); else p_fail=$((p_fail+1)); printf 'FAIL path %s got=%s want=%s\n' "$1" "$got" "$2"; fi
+}
+p_check "AGENTS.md" 0
+p_check "README.md" 0
+p_check "ORCHESTRATOR.md" 0
+p_check "DECISIONS/ADR-001.md" 0
+p_check "RUNBOOKS/RB-007.md" 0
+p_check "HANDOFF/x.md" 0
+p_check "INCIDENTS/i.md" 0
+p_check ".agents/skills/foo/SKILL.md" 0
+p_check ".agents/skills/a/b/c.md" 0
+p_check "INIT.md" 1
+p_check "TICKETS.md" 1
+p_check "scripts/pr-create.sh" 1
+p_check "opencode/models/build.json" 1
+p_check "dsh/models/orchestrator.yml" 1
+p_check "DECISIONS-evil/x.md" 1
+p_check "DECISIONS-evil.md" 0
+p_check "docs/foo.md" 1
+p_check "foo.txt" 1
+p_check "Makefile" 1
+p_check "DECISIONS" 1
+p_check ".agents/skills-evil/x.md" 1
+p_check "a/b.md" 1
+p_check "" 1
+set -e
+check "brain-path-allowlist" "$p_fail" "0"
+
+# 5c. traversal bypass probes (reviewer exact set + variants).
+set +e
+t_fail=0
+t_check() { # <path> <want>
+  set +e
+  brain_path_allowed "$1"; got=$?
+  set -e
+  if [ "$got" = "$2" ]; then :; else t_fail=$((t_fail+1)); printf 'FAIL traversal %s got=%s want=%s\n' "$1" "$got" "$2"; fi
+}
+t_check "DECISIONS/../scripts/evil.sh" 1
+t_check "DECISIONS/a/../../scripts/x" 1
+t_check ".agents/skills/../../scripts/x.sh" 1
+t_check "RUNBOOKS/../opencode/models/build.json" 1
+t_check "DECISIONSX/foo.md" 1
+t_check "/AGENTS.md" 1
+t_check "AGENTS.md/" 1
+t_check "./AGENTS.md" 1
+t_check "DECISIONS/./foo.md" 1
+t_check "DECISIONS//foo.md" 1
+t_check "DECISIONS/foo.md/" 1
+t_check "../AGENTS.md" 1
+t_check "DECISIONS/.." 1
+t_check "DECISIONS/." 1
+t_check "a/../../b.md" 1
+t_check "DECISIONS\\foo.md" 1
+t_check ".agents/skills\\evil.md" 1
+set -e
+check "brain-path-traversal" "$t_fail" "0"
+
+# 5d. markdown-only + case-insensitive INIT/TICKETS.
+set +e
+m_fail=0
+m_check() {
+  set +e
+  brain_path_allowed "$1"; got=$?
+  set -e
+  if [ "$got" = "$2" ]; then :; else m_fail=$((m_fail+1)); printf 'FAIL mdonly %s got=%s want=%s\n' "$1" "$got" "$2"; fi
+}
+m_check "DECISIONS/foo.txt" 1
+m_check "RUNBOOKS/x.sh" 1
+m_check "HANDOFF/data.json" 1
+m_check "INCIDENTS/i.txt" 1
+m_check ".agents/skills/foo.py" 1
+m_check ".agents/skills/a/b.txt" 1
+m_check "AGENTS.txt" 1
+m_check "init.md" 1
+m_check "Init.md" 1
+m_check "INIT.MD" 1
+m_check "tickets.md" 1
+m_check "TICKETS.MD" 1
+m_check "Tickets.md" 1
+m_check "DECISIONS/ADR-1.md" 0
+m_check "AGENTS.md" 0
+set -e
+check "brain-path-mdonly" "$m_fail" "0"
+
+# 5e. whitespace-only dsh model is refused (nit 10).
+set +e
+builder_is_dsh "dsh / orchestrator /  "; w1=$?
+builder_is_dsh "dsh / orchestrator / 	"; w2=$?
+set -e
+check "dsh-form-whitespace-refused" "$w1" "1"
+check "dsh-form-tab-refused" "$w2" "1"
+
+# 5f. brain_scope_offenders never trips set -e: always exits 0, prints offenders.
+set +e
+_off_out="$(printf 'AGENTS.md\nscripts/evil.sh\n' | brain_scope_offenders)"; _off_rc=$?
+set -e
+check "scope-offenders-rc0" "$_off_rc" "0"
+case "$_off_out" in *"scripts/evil.sh"*) check "scope-offenders-prints" "yes" "yes" ;; *) check "scope-offenders-prints" "$_off_out" "*scripts/evil.sh*" ;; esac
+case "$_off_out" in *"AGENTS.md"*) check "scope-offenders-hides-allowed" "leaked" "hidden" ;; *) check "scope-offenders-hides-allowed" "yes" "yes" ;; esac
+
+# Merge fixtures: dispatch log with build + review rows for ticket t1.
+# Required so the default reviewer stamp has evidence (lane review).
+Tstate="$(mktemp -d)"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n' >"$Tstate/dispatch-log.tsv"
+export OPENCODE_EXEC_STATE="$Tstate"
+
+# 6. pr-merge refuses a body without the footer (no edit, no merge).
+printf 'just a title, no footer' >"$FAKE_DIR/body-11"
+printf 'dev' >"$FAKE_DIR/base-11"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 11 2>&1)"; code=$?
+set -e
+check "merge-footer-missing-refused" "$code" "1"
+case "$out" in *"## Agents & models"*) check "merge-footer-missing-message" "yes" "yes" ;; *) check "merge-footer-missing-message" "$out" "*## Agents & models*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-footer-missing-no-merge" "merged" "not-merged"; else check "merge-footer-missing-no-merge" "yes" "yes"; fi
+
+# 7. pr-merge refuses the old fallback builder label.
+NOFB='body
+
+## Agents & models
+
+- Builder: orchestrator (platform change) / dsh
+- Reviewer: none yet
+- Ticket: t1
+'
+printf '%s' "$NOFB" >"$FAKE_DIR/body-12"
+printf 'dev' >"$FAKE_DIR/base-12"
+set +e
+main_pr_merge o/r 12 >/dev/null 2>&1; code=$?
+set -e
+check "merge-fallback-builder-refused" "$code" "1"
+
+# 8. pr-merge refuses a production base (exit 64), never edits or merges.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-13"
+printf 'production' >"$FAKE_DIR/base-13"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 13 2>&1)"; code=$?
+set -e
+check "merge-production-base-refused" "$code" "64"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-production-base-no-merge" "merged" "not-merged"; else check "merge-production-base-no-merge" "yes" "yes"; fi
+if grep -q "pr edit" "$FAKE_LOG"; then check "merge-production-base-no-edit" "edited" "not-edited"; else check "merge-production-base-no-edit" "yes" "yes"; fi
+
+# 9. pr-merge stamps the default reviewer, merges, prints the merge commit.
+NONE_YET='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Reviewer: none yet
+- Ticket: t1
+'
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-14"
+printf 'dev' >"$FAKE_DIR/base-14"
+: >"$FAKE_LOG"
+export FAKE_SHA="cafef00d"
+set +e
+out="$(main_pr_merge o/r 14 2>&1)"; code=$?
+set -e
+check "merge-reviewer-stamped" "$code" "0"
+check "merge-commit-printed" "$out" "cafef00d"
+EXPECT_REVIEWER="opencode / plan / opencode-go/claude-haiku-5-5"
+case "$(cat "$FAKE_DIR/edited-body-14")" in
+  *"Reviewer: $EXPECT_REVIEWER"*) check "merge-reviewer-replaced" "yes" "yes" ;;
+  *) check "merge-reviewer-replaced" "$(cat "$FAKE_DIR/edited-body-14")" "*Reviewer: $EXPECT_REVIEWER*" ;;
+esac
+case "$(cat "$FAKE_DIR/edited-body-14")" in
+  *"none yet"*) check "merge-reviewer-none-gone" "still-none-yet" "replaced" ;;
+  *) check "merge-reviewer-none-gone" "yes" "yes" ;;
+esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-called" "yes" "yes"; else check "merge-called" "missing" "pr merge"; fi
+
+# 10. pr-merge honours --reviewer-agent/--reviewer-model overrides.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-15"
+printf 'dev' >"$FAKE_DIR/base-15"
+set +e
+main_pr_merge o/r 15 --reviewer-agent build --reviewer-model custom/m >/dev/null 2>&1; code=$?
+set -e
+check "merge-reviewer-override-exit" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-15")" in
+  *"Reviewer: opencode / build / custom/m"*) check "merge-reviewer-override" "yes" "yes" ;;
+  *) check "merge-reviewer-override" "$(cat "$FAKE_DIR/edited-body-15")" "*Reviewer: opencode / build / custom/m*" ;;
+esac
+
+# 11. pr-merge is idempotent when the reviewer is already correct.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-16"
+printf 'dev' >"$FAKE_DIR/base-16"
+: >"$FAKE_LOG"
+set +e
+main_pr_merge o/r 16 >/dev/null 2>&1; code=$?
+set -e
+check "merge-idempotent-exit" "$code" "0"
+if grep -q "pr edit" "$FAKE_LOG"; then check "merge-idempotent-no-edit" "edited" "not-edited"; else check "merge-idempotent-no-edit" "yes" "yes"; fi
+
+# 11a. only the Reviewer line changes (rest of body identical).
+ORIG_NOREV="$(printf '%s' "$NONE_YET" | grep -v '^- Reviewer:')"
+EDIT_NOREV="$(grep -v '^- Reviewer:' "$FAKE_DIR/edited-body-14")"
+check "merge-only-reviewer-changed" "$EDIT_NOREV" "$ORIG_NOREV"
+
+# 11b. append Reviewer when the footer lacks a Reviewer line.
+NOREV='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Ticket: t1
+'
+printf '%s' "$NOREV" >"$FAKE_DIR/body-17"
+printf 'dev' >"$FAKE_DIR/base-17"
+: >"$FAKE_LOG"
+set +e
+main_pr_merge o/r 17 >/dev/null 2>&1; code=$?
+set -e
+check "merge-append-reviewer-exit" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-17")" in
+  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-append-reviewer" "yes" "yes" ;;
+  *) check "merge-append-reviewer" "$(cat "$FAKE_DIR/edited-body-17")" "*Reviewer: opencode / plan /...*" ;;
+esac
+
+# 11c. default reviewer stamp refused without review evidence.
+NOEVID='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Reviewer: none yet
+- Ticket: t-no-review
+'
+printf '%s' "$NOEVID" >"$FAKE_DIR/body-18"
+printf 'dev' >"$FAKE_DIR/base-18"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 18 2>&1)"; code=$?
+set -e
+check "merge-no-evidence-refused" "$code" "1"
+case "$out" in *"review evidence"*|*"dispatch-log"*) check "merge-no-evidence-message" "yes" "yes" ;; *) check "merge-no-evidence-message" "$out" "*review evidence*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-no-evidence-no-merge" "merged" "not-merged"; else check "merge-no-evidence-no-merge" "yes" "yes"; fi
+
+# 11d. reviewer family must differ from builder family (ADR-005).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-19"
+printf 'dev' >"$FAKE_DIR/base-19"
+set +e
+out="$(main_pr_merge o/r 19 --reviewer-agent plan --reviewer-model opencode-go/muse-other 2>&1)"; code=$?
+set -e
+check "merge-same-family-refused" "$code" "1"
+case "$out" in *"must differ"*|"ADR-005"*) check "merge-same-family-message" "yes" "yes" ;; *) check "merge-same-family-message" "$out" "*must differ*" ;; esac
+
+# 11e. pr-merge with a dsh/orchestrator builder: brain-only files merge.
+DSHB_GOOD='body
+
+## Agents & models
+
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-51"
+printf 'dev' >"$FAKE_DIR/base-51"
+printf 'AGENTS.md\nDECISIONS/ADR-1.md\n' >"$FAKE_DIR/files-51"
+: >"$FAKE_LOG"
+export FAKE_SHA="dshmerge1"
+set +e
+out="$(main_pr_merge o/r 51 2>&1)"; code=$?
+set -e
+check "merge-dsh-brain-only" "$code" "0"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-brain-only-merged" "yes" "yes"; else check "merge-dsh-brain-only-merged" "missing" "pr merge"; fi
+
+# 11f. pr-merge with a dsh builder + scripts/ file refuses, never merges.
+DSHB_NONE='body
+
+## Agents & models
+
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Reviewer: none yet
+- Ticket: t1
+'
+printf '%s' "$DSHB_NONE" >"$FAKE_DIR/body-52"
+printf 'dev' >"$FAKE_DIR/base-52"
+printf 'AGENTS.md\nscripts/evil.sh\n' >"$FAKE_DIR/files-52"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 52 2>&1)"; code=$?
+set -e
+check "merge-dsh-scripts-refused" "$code" "1"
+case "$out" in *"out-of-scope"*) check "merge-dsh-scripts-message" "yes" "yes" ;; *) check "merge-dsh-scripts-message" "$out" "*out-of-scope*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-scripts-no-merge" "merged" "not-merged"; else check "merge-dsh-scripts-no-merge" "yes" "yes"; fi
+
+# 11g. pr-merge with a dsh builder + opencode/models/ file refuses.
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-55"
+printf 'dev' >"$FAKE_DIR/base-55"
+printf 'AGENTS.md\nopencode/models/build.json\n' >"$FAKE_DIR/files-55"
+: >"$FAKE_LOG"
+set +e
+main_pr_merge o/r 55 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-models-refused" "$code" "1"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-models-no-merge" "merged" "not-merged"; else check "merge-dsh-models-no-merge" "yes" "yes"; fi
+
+# 11h. pr-merge with a dsh builder + prefix-trick path refuses.
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-56"
+printf 'dev' >"$FAKE_DIR/base-56"
+printf 'DECISIONS-evil/x.md\n' >"$FAKE_DIR/files-56"
+set +e
+main_pr_merge o/r 56 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-prefix-trick-refused" "$code" "1"
+
+# 11i. pr-merge with a dsh builder fails closed when the file list cannot be fetched.
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-53"
+printf 'dev' >"$FAKE_DIR/base-53"
+rm -f "$FAKE_DIR/files-53"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 53 2>&1)"; code=$?
+set -e
+check "merge-dsh-api-fail-refused" "$code" "1"
+case "$out" in *"cannot list changed files"*) check "merge-dsh-api-fail-message" "yes" "yes" ;; *) check "merge-dsh-api-fail-message" "$out" "*cannot list changed files*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-api-fail-no-merge" "merged" "not-merged"; else check "merge-dsh-api-fail-no-merge" "yes" "yes"; fi
+
+# 11j. pr-merge with an empty-model dsh builder refuses as bad builder.
+DSHB_EMPTY='body
+
+## Agents & models
+
+- Builder: dsh / orchestrator /
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+printf '%s' "$DSHB_EMPTY" >"$FAKE_DIR/body-54"
+printf 'dev' >"$FAKE_DIR/base-54"
+set +e
+main_pr_merge o/r 54 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-empty-model-refused" "$code" "1"
+
+# 11k. rename bypass: new AGENTS.md (allowed) + old scripts/evil.sh must refuse.
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-57"
+printf 'dev' >"$FAKE_DIR/base-57"
+printf 'AGENTS.md\nscripts/evil.sh\n' >"$FAKE_DIR/files-57"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 57 2>&1)"; code=$?
+set -e
+check "merge-dsh-rename-old-refused" "$code" "1"
+case "$out" in *"out-of-scope"*scripts/evil.sh*) check "merge-dsh-rename-old-message" "yes" "yes" ;; *) check "merge-dsh-rename-old-message" "$out" "*out-of-scope*scripts/evil.sh*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-rename-old-no-merge" "merged" "not-merged"; else check "merge-dsh-rename-old-no-merge" "yes" "yes"; fi
+
+# 11k2. rename via JSON fixture: previous_filename scripts/evil.sh is extracted.
+cat >"$FAKE_DIR/filesjson-58" <<'JSON'
+[{"filename":"AGENTS.md","status":"renamed","previous_filename":"scripts/evil.sh"}]
+JSON
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-58"
+printf 'dev' >"$FAKE_DIR/base-58"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 58 2>&1)"; code=$?
+set -e
+check "merge-dsh-rename-json-refused" "$code" "1"
+case "$out" in *"out-of-scope"*) check "merge-dsh-rename-json-message" "yes" "yes" ;; *) check "merge-dsh-rename-json-message" "$out" "*out-of-scope*" ;; esac
+
+# 11k3. copy bypass: new DECISIONS/a.md + source scripts/evil.sh must refuse.
+cat >"$FAKE_DIR/filesjson-59" <<'JSON'
+[{"filename":"DECISIONS/a.md","status":"copied","previous_filename":"scripts/evil.sh"}]
+JSON
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-59"
+printf 'dev' >"$FAKE_DIR/base-59"
+set +e
+main_pr_merge o/r 59 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-copy-src-refused" "$code" "1"
+
+# 11k4. removed out-of-scope path must refuse (filename is the removed path).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-60"
+printf 'dev' >"$FAKE_DIR/base-60"
+printf 'scripts/evil.sh\n' >"$FAKE_DIR/files-60"
+set +e
+main_pr_merge o/r 60 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-removed-refused" "$code" "1"
+
+# 11l. empty file list fails closed (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-70"
+printf 'dev' >"$FAKE_DIR/base-70"
+: >"$FAKE_DIR/files-70"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 70 2>&1)"; code=$?
+set -e
+check "merge-dsh-empty-list-refused" "$code" "1"
+case "$out" in *"empty file list"*) check "merge-dsh-empty-list-message" "yes" "yes" ;; *) check "merge-dsh-empty-list-message" "$out" "*empty file list*" ;; esac
+
+# 11m. truncated file list (>=3000) fails closed (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-71"
+printf 'dev' >"$FAKE_DIR/base-71"
+awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"}' >"$FAKE_DIR/files-71"
+set +e
+out="$(main_pr_merge o/r 71 2>&1)"; code=$?
+set -e
+check "merge-dsh-truncated-refused" "$code" "1"
+case "$out" in *"truncated"*) check "merge-dsh-truncated-message" "yes" "yes" ;; *) check "merge-dsh-truncated-message" "$out" "*truncated*" ;; esac
+
+# 11n. symlink (120000) at an allowlisted path is refused (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-72"
+printf 'dev' >"$FAKE_DIR/base-72"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-72"
+printf 'shasym72\n' >"$FAKE_DIR/sha-72"
+printf '120000 AGENTS.md\n' >"$FAKE_DIR/tree-shasym72"
+printf 'false\n' >"$FAKE_DIR/trunc-shasym72"
+set +e
+out="$(main_pr_merge o/r 72 2>&1)"; code=$?
+set -e
+check "merge-dsh-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "merge-dsh-symlink-message" "yes" "yes" ;; *) check "merge-dsh-symlink-message" "$out" "*non-regular*" ;; esac
+
+# 11o. submodule (160000) at an allowlisted path is refused (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-73"
+printf 'dev' >"$FAKE_DIR/base-73"
+printf 'DECISIONS/a.md\n' >"$FAKE_DIR/files-73"
+printf 'shasub73\n' >"$FAKE_DIR/sha-73"
+printf '160000 DECISIONS/a.md\n' >"$FAKE_DIR/tree-shasub73"
+printf 'false\n' >"$FAKE_DIR/trunc-shasub73"
+set +e
+main_pr_merge o/r 73 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-gitlink-refused" "$code" "1"
+
+# 11p. regular modes (100644/100755) pass (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-74"
+printf 'dev' >"$FAKE_DIR/base-74"
+printf 'AGENTS.md\nDECISIONS/a.md\n' >"$FAKE_DIR/files-74"
+printf 'shaok74\n' >"$FAKE_DIR/sha-74"
+printf '100644 AGENTS.md\n100755 DECISIONS/a.md\n' >"$FAKE_DIR/tree-shaok74"
+printf 'false\n' >"$FAKE_DIR/trunc-shaok74"
+: >"$FAKE_LOG"
+export FAKE_SHA="ok74sha"
+set +e
+out="$(main_pr_merge o/r 74 2>&1)"; code=$?
+set -e
+check "merge-dsh-regular-modes-pass" "$code" "0"
+export FAKE_SHA="dshmerge1"
+
+# 11q. non-.md under an allowed dir is refused (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-75"
+printf 'dev' >"$FAKE_DIR/base-75"
+printf 'DECISIONS/notes.txt\n' >"$FAKE_DIR/files-75"
+set +e
+main_pr_merge o/r 75 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-nondotmd-refused" "$code" "1"
+
+# 11r. case-variant INIT/TICKETS refused (merge).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-76"
+printf 'dev' >"$FAKE_DIR/base-76"
+printf 'init.md\n' >"$FAKE_DIR/files-76"
+set +e
+main_pr_merge o/r 76 >/dev/null 2>&1; code=$?
+set -e
+check "merge-dsh-init-case-refused" "$code" "1"
+
+# 11s. traversal probe refused with message even under set -e (message always prints).
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-77"
+printf 'dev' >"$FAKE_DIR/base-77"
+printf 'DECISIONS/../scripts/evil.sh\n' >"$FAKE_DIR/files-77"
+set +e
+out="$(set -e; main_pr_merge o/r 77 2>&1)"; code=$?
+set -e
+check "merge-dsh-traversal-refused" "$code" "1"
+case "$out" in *"out-of-scope"*evil.sh*) check "merge-dsh-traversal-message" "yes" "yes" ;; *) check "merge-dsh-traversal-message" "$out" "*out-of-scope*evil.sh*" ;; esac
+
+# 11t. pr-merge passes --match-head-commit with the reviewed SHA.
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-78"
+printf 'dev' >"$FAKE_DIR/base-78"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-78"
+printf 'matchsha78\n' >"$FAKE_DIR/sha-78"
+: >"$FAKE_LOG"
+export FAKE_SHA="matchsha78"
+set +e
+main_pr_merge o/r 78 >/dev/null 2>&1; code=$?
+set -e
+check "merge-match-head-exit" "$code" "0"
+if grep -q -- "--match-head-commit matchsha78" "$FAKE_LOG"; then check "merge-match-head-commit" "yes" "yes"; else check "merge-match-head-commit" "$(cat "$FAKE_LOG")" "*--match-head-commit matchsha78*"; fi
+export FAKE_SHA="dshmerge1"
+
+# 11u. pr-create arg parsing: missing value exits 64 (no loop/break silently).
+set +e
+bash "$HERE/pr-create.sh" --repo o/r --base dev --head h --title t --body b --reviewer >/dev/null 2>&1; c1=$?
+bash "$HERE/pr-create.sh" --repo o/r --base dev --head h --title t --body b --builder-dsh >/dev/null 2>&1; c2=$?
+bash "$HERE/pr-create.sh" --repo >/dev/null 2>&1; c3=$?
+set -e
+check "pr-create-missing-reviewer-value" "$c1" "64"
+check "pr-create-missing-builderdsh-value" "$c2" "64"
+check "pr-create-missing-repo-value" "$c3" "64"
+
+# Provenance fixtures: ensure dispatch log has ticket t1 (build + review).
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n' >"$Tstate/dispatch-log.tsv"
+export OPENCODE_EXEC_STATE="$Tstate"
+
+# 12. provenance passes on a clean footer.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-21"
+set +e
+out="$(main_check_provenance o/r 21 2>&1)"; code=$?
+set -e
+check "provenance-pass" "$code" "0"
+
+# 13. provenance fails on reviewer-none + unknown ticket.
+BADB='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Reviewer: none yet
+- Ticket: nope-missing
+'
+printf '%s' "$BADB" >"$FAKE_DIR/body-22"
+set +e
+out="$(main_check_provenance o/r 22 2>&1)"; code=$?
+set -e
+check "provenance-fail" "$code" "1"
+case "$out" in *"reviewer-none"*) check "provenance-fail-reviewer-line" "yes" "yes" ;; *) check "provenance-fail-reviewer-line" "$out" "*reviewer-none*" ;; esac
+case "$out" in *"unknown-ticket"*) check "provenance-fail-ticket-line" "yes" "yes" ;; *) check "provenance-fail-ticket-line" "$out" "*unknown-ticket*" ;; esac
+
+# 14. provenance fails on a missing footer.
+printf 'no footer here' >"$FAKE_DIR/body-23"
+set +e
+out="$(main_check_provenance o/r 23 2>&1)"; code=$?
+set -e
+check "provenance-missing-footer" "$code" "1"
+case "$out" in *"missing-footer"*) check "provenance-missing-footer-line" "yes" "yes" ;; *) check "provenance-missing-footer-line" "$out" "*missing-footer*" ;; esac
+
+# 15. provenance fails on a bad builder.
+BADBUILD='body
+
+## Agents & models
+
+- Builder: unknown
+- Reviewer: opencode / plan / m
+- Ticket: t1
+'
+printf '%s' "$BADBUILD" >"$FAKE_DIR/body-24"
+set +e
+out="$(main_check_provenance o/r 24 2>&1)"; code=$?
+set -e
+check "provenance-bad-builder" "$code" "1"
+case "$out" in *"bad-builder"*) check "provenance-bad-builder-line" "yes" "yes" ;; *) check "provenance-bad-builder-line" "$out" "*bad-builder*" ;; esac
+
+# 15a. provenance passes a dsh builder with brain-only files.
+DSHP_GOOD='body
+
+## Agents & models
+
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-61"
+printf 'AGENTS.md\nRUNBOOKS/RB-007.md\n.agents/skills/grilling/SKILL.md\n' >"$FAKE_DIR/files-61"
+set +e
+out="$(main_check_provenance o/r 61 2>&1)"; code=$?
+set -e
+check "provenance-dsh-pass" "$code" "0"
+
+# 15b. provenance fails a dsh builder with a scripts/ file.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-62"
+printf 'AGENTS.md\nscripts/evil.sh\n' >"$FAKE_DIR/files-62"
+set +e
+out="$(main_check_provenance o/r 62 2>&1)"; code=$?
+set -e
+check "provenance-dsh-scripts-fail" "$code" "1"
+case "$out" in *"brain-scope"*) check "provenance-dsh-scripts-line" "yes" "yes" ;; *) check "provenance-dsh-scripts-line" "$out" "*brain-scope*" ;; esac
+
+# 15c. provenance fails a dsh builder with an opencode/models/ file.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-66"
+printf 'AGENTS.md\nopencode/models/build.json\n' >"$FAKE_DIR/files-66"
+set +e
+out="$(main_check_provenance o/r 66 2>&1)"; code=$?
+set -e
+check "provenance-dsh-models-fail" "$code" "1"
+case "$out" in *"brain-scope"*) check "provenance-dsh-models-line" "yes" "yes" ;; *) check "provenance-dsh-models-line" "$out" "*brain-scope*" ;; esac
+
+# 15d. provenance fails a dsh builder touching INIT.md.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-67"
+printf 'AGENTS.md\nINIT.md\n' >"$FAKE_DIR/files-67"
+set +e
+out="$(main_check_provenance o/r 67 2>&1)"; code=$?
+set -e
+check "provenance-dsh-init-fail" "$code" "1"
+case "$out" in *"brain-scope"*) check "provenance-dsh-init-line" "yes" "yes" ;; *) check "provenance-dsh-init-line" "$out" "*brain-scope*" ;; esac
+
+# 15e. provenance fails a dsh builder with a prefix-trick path.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-68"
+printf 'DECISIONS-evil/x.md\n' >"$FAKE_DIR/files-68"
+set +e
+out="$(main_check_provenance o/r 68 2>&1)"; code=$?
+set -e
+check "provenance-dsh-prefix-trick-fail" "$code" "1"
+
+# 15f. provenance fails closed when the dsh file list cannot be fetched.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-63"
+rm -f "$FAKE_DIR/files-63"
+set +e
+out="$(main_check_provenance o/r 63 2>&1)"; code=$?
+set -e
+check "provenance-dsh-api-fail" "$code" "1"
+case "$out" in *"brain-scope-unverified"*) check "provenance-dsh-api-fail-line" "yes" "yes" ;; *) check "provenance-dsh-api-fail-line" "$out" "*brain-scope-unverified*" ;; esac
+
+# 15g. provenance fails an empty-model dsh builder as bad builder.
+DSHP_EMPTY='body
+
+## Agents & models
+
+- Builder: dsh / orchestrator /
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+printf '%s' "$DSHP_EMPTY" >"$FAKE_DIR/body-64"
+set +e
+out="$(main_check_provenance o/r 64 2>&1)"; code=$?
+set -e
+check "provenance-dsh-empty-model-fail" "$code" "1"
+case "$out" in *"bad-builder"*) check "provenance-dsh-empty-model-line" "yes" "yes" ;; *) check "provenance-dsh-empty-model-line" "$out" "*bad-builder*" ;; esac
+
+# 15h. provenance fails a rename whose old path is out of scope.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-81"
+printf 'AGENTS.md\nscripts/evil.sh\n' >"$FAKE_DIR/files-81"
+set +e
+out="$(main_check_provenance o/r 81 2>&1)"; code=$?
+set -e
+check "provenance-dsh-rename-fail" "$code" "1"
+case "$out" in *"brain-scope"*) check "provenance-dsh-rename-line" "yes" "yes" ;; *) check "provenance-dsh-rename-line" "$out" "*brain-scope*" ;; esac
+
+# 15h2. provenance fails a JSON rename (previous_filename out of scope).
+cat >"$FAKE_DIR/filesjson-82" <<'JSON'
+[{"filename":"DECISIONS/a.md","status":"renamed","previous_filename":"scripts/evil.sh"}]
+JSON
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-82"
+set +e
+out="$(main_check_provenance o/r 82 2>&1)"; code=$?
+set -e
+check "provenance-dsh-rename-json-fail" "$code" "1"
+
+# 15h3. provenance fails a removed out-of-scope path.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-83"
+printf 'scripts/evil.sh\n' >"$FAKE_DIR/files-83"
+set +e
+out="$(main_check_provenance o/r 83 2>&1)"; code=$?
+set -e
+check "provenance-dsh-removed-fail" "$code" "1"
+
+# 15i. provenance fails closed on an empty file list.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-84"
+: >"$FAKE_DIR/files-84"
+set +e
+out="$(main_check_provenance o/r 84 2>&1)"; code=$?
+set -e
+check "provenance-dsh-empty-list-fail" "$code" "1"
+case "$out" in *"empty file list"*|*"brain-scope-unverified"*) check "provenance-dsh-empty-list-line" "yes" "yes" ;; *) check "provenance-dsh-empty-list-line" "$out" "*empty/brain-scope-unverified*" ;; esac
+
+# 15j. provenance fails closed on a truncated (>=3000) file list.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-85"
+awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"}' >"$FAKE_DIR/files-85"
+set +e
+out="$(main_check_provenance o/r 85 2>&1)"; code=$?
+set -e
+check "provenance-dsh-truncated-fail" "$code" "1"
+case "$out" in *"truncated"*) check "provenance-dsh-truncated-line" "yes" "yes" ;; *) check "provenance-dsh-truncated-line" "$out" "*truncated*" ;; esac
+
+# 15k. provenance fails a symlink at an allowlisted path.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-86"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-86"
+printf 'shap86\n' >"$FAKE_DIR/sha-86"
+printf '120000 AGENTS.md\n' >"$FAKE_DIR/tree-shap86"
+printf 'false\n' >"$FAKE_DIR/trunc-shap86"
+set +e
+out="$(main_check_provenance o/r 86 2>&1)"; code=$?
+set -e
+check "provenance-dsh-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-dsh-symlink-line" "yes" "yes" ;; *) check "provenance-dsh-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 15l. provenance fails a gitlink (160000) at an allowlisted path.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-87"
+printf 'DECISIONS/a.md\n' >"$FAKE_DIR/files-87"
+printf 'shap87\n' >"$FAKE_DIR/sha-87"
+printf '160000 DECISIONS/a.md\n' >"$FAKE_DIR/tree-shap87"
+printf 'false\n' >"$FAKE_DIR/trunc-shap87"
+set +e
+main_check_provenance o/r 87 >/dev/null 2>&1; code=$?
+set -e
+check "provenance-dsh-gitlink-fail" "$code" "1"
+
+# 15m. provenance fails non-.md under allowed dirs.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-88"
+printf 'RUNBOOKS/notes.txt\n' >"$FAKE_DIR/files-88"
+set +e
+main_check_provenance o/r 88 >/dev/null 2>&1; code=$?
+set -e
+check "provenance-dsh-nondotmd-fail" "$code" "1"
+
+# 15n. provenance fails case-variant INIT/TICKETS.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-89"
+printf 'TICKETS.MD\n' >"$FAKE_DIR/files-89"
+set +e
+main_check_provenance o/r 89 >/dev/null 2>&1; code=$?
+set -e
+check "provenance-dsh-tickets-case-fail" "$code" "1"
+
+# 15o. traversal message always prints under set -e (provenance).
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-90"
+printf 'RUNBOOKS/../opencode/models/build.json\n' >"$FAKE_DIR/files-90"
+set +e
+out="$(set -e; main_check_provenance o/r 90 2>&1)"; code=$?
+set -e
+check "provenance-dsh-traversal-fail" "$code" "1"
+case "$out" in *"brain-scope"*) check "provenance-dsh-traversal-line" "yes" "yes" ;; *) check "provenance-dsh-traversal-line" "$out" "*brain-scope*" ;; esac
+
+# 15p. NUL-safe file handling is wired (-z output, no bare --name-only without -z).
+case "$(grep -E 'name-only -z|name-status' "$HERE/pr-create.sh" || true)" in
+  "") check "nul-safe-pr-create" "missing" "-z" ;;
+  *) check "nul-safe-pr-create" "yes" "yes" ;;
+esac
+
+# 16. --last checks the last N merged PRs and reports the bad one.
+printf '31\n32\n' >"$FAKE_DIR/list"
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-31"
+printf '%s' "$BADB" >"$FAKE_DIR/body-32"
+set +e
+out="$(main_check_provenance --last 10 o/r 2>&1)"; code=$?
+set -e
+check "provenance-last-fails" "$code" "1"
+case "$out" in *"o/r#32"*) check "provenance-last-names-pr" "yes" "yes" ;; *) check "provenance-last-names-pr" "$out" "*o/r#32*" ;; esac
+
+# 17. --last passes when all are clean.
+printf '31\n' >"$FAKE_DIR/list"
+set +e
+main_check_provenance --last 10 o/r >/dev/null 2>&1; code=$?
+set -e
+check "provenance-last-clean" "$code" "0"
+
+# 17a. --last with an empty list exits 0 (nothing to check).
+: >"$FAKE_DIR/list"
+set +e
+main_check_provenance --last 10 o/r >/dev/null 2>&1; code=$?
+set -e
+check "provenance-last-empty" "$code" "0"
+
+# 17b. gh view failure is infra (exit 2), not a violation.
+rm -f "$FAKE_DIR/body-99"
+set +e
+out="$(main_check_provenance o/r 99 2>&1)"; code=$?
+set -e
+check "provenance-gh-fail-infra" "$code" "2"
+
+# 17c. missing dispatch log is infra (exit 2).
+Tempty="$(mktemp -d)"
+set +e
+OPENCODE_EXEC_STATE="$Tempty" main_check_provenance o/r 21 >/dev/null 2>&1; code=$?
+set -e
+check "provenance-no-log-infra" "$code" "2"
+rm -rf "$Tempty"
+printf '31\n' >"$FAKE_DIR/list"
+
+# 18. usage errors exit 2.
+set +e
+main_check_provenance >/dev/null 2>&1; c1=$?
+main_check_provenance --last 0 o/r >/dev/null 2>&1; c2=$?
+main_pr_merge o/r >/dev/null 2>&1; c3=$?
+set -e
+check "provenance-no-args-usage" "$c1" "2"
+check "provenance-last-zero-usage" "$c2" "2"
+check "merge-no-pr-usage" "$c3" "64"
+
+# 19. audit script wires the provenance check with --last 10.
+case "$(grep -E 'check-pr-provenance.sh.*--last 10' "$HERE/audit-lane-dispatch.sh" || true)" in
+  "") check "audit-wires-provenance" "missing" "check-pr-provenance.sh --last 10" ;;
+  *) check "audit-wires-provenance" "yes" "yes" ;;
+esac
+
+# 20. audit end-to-end: clean provenance exits 0, violations exit 1.
+printf '40\n' >"$FAKE_DIR/list"
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-40"
+set +e
+out="$(env PROVENANCE_REPOS="o/r" OPENCODE_EXEC_STATE="$Tstate" \
+  bash "$HERE/audit-lane-dispatch.sh" "$Tstate/dispatch-log.tsv" 2>&1)"; code=$?
+set -e
+check "audit-clean-exit-0" "$code" "0"
+printf '%s' "$BADB" >"$FAKE_DIR/body-40"
+set +e
+out="$(env PROVENANCE_REPOS="o/r" OPENCODE_EXEC_STATE="$Tstate" \
+  bash "$HERE/audit-lane-dispatch.sh" "$Tstate/dispatch-log.tsv" 2>&1)"; code=$?
+set -e
+check "audit-violation-exit-1" "$code" "1"
+case "$out" in *"VIOLATION o/r#40"*) check "audit-violation-reported" "yes" "yes" ;; *) check "audit-violation-reported" "$out" "*VIOLATION o/r#40*" ;; esac
+# 20a. audit with a violation exits nonzero (explicit).
+printf '%s' "$BADB" >"$FAKE_DIR/body-40"
+set +e
+env PROVENANCE_REPOS="o/r" OPENCODE_EXEC_STATE="$Tstate" \
+  bash "$HERE/audit-lane-dispatch.sh" "$Tstate/dispatch-log.tsv" >/dev/null 2>&1; code=$?
+set -e
+if [ "$code" -ne 0 ]; then check "audit-violation-nonzero" "yes" "yes"; else check "audit-violation-nonzero" "$code" "nonzero"; fi
+# 20b. audit with a provenance infra error exits 2.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-40"
+mv "$FAKE_DIR/list" "$FAKE_DIR/list.bak"
+set +e
+out="$(env PROVENANCE_REPOS="o/r" OPENCODE_EXEC_STATE="$Tstate" \
+  bash "$HERE/audit-lane-dispatch.sh" "$Tstate/dispatch-log.tsv" 2>&1)"; code=$?
+set -e
+mv "$FAKE_DIR/list.bak" "$FAKE_DIR/list"
+check "audit-infra-exit-2" "$code" "2"
+case "$out" in *"PROVENANCE-SKIP"*) check "audit-infra-skip" "yes" "yes" ;; *) check "audit-infra-skip" "$out" "*PROVENANCE-SKIP*" ;; esac
+# log path containing a slash is still treated as the log, not a repo.
+set +e
+out="$(env PROVENANCE_REPOS="o/r" OPENCODE_EXEC_STATE="$Tstate" \
+  bash "$HERE/audit-lane-dispatch.sh" /nonexistent-dir/dispatch-log.tsv 2>&1)"; code=$?
+set -e
+case "$out" in *"no log at /nonexistent-dir/dispatch-log.tsv"*) check "audit-slash-log-not-repo" "yes" "yes" ;; *) check "audit-slash-log-not-repo" "$out" "*no log at ...*" ;; esac
+
+# 21. round-2: newline/CR paths, builder env precedence, git diff failure.
+# 21a. brain_path_allowed refuses embedded newline/CR directly.
+set +e
+brain_path_allowed "$(printf 'AGENTS.md\nDECISIONS/a.md')"; n1=$?
+brain_path_allowed "$(printf 'AGENTS.md\rf')"; n2=$?
+brain_path_allowed "AGENTS.md"; n3=$?
+set -e
+check "brain-path-newline-refused" "$n1" "1"
+check "brain-path-cr-refused" "$n2" "1"
+check "brain-path-clean-passes" "$n3" "0"
+
+# 21b. brain_scope_offenders prints a CR-containing line as offender.
+set +e
+_cr_off="$(printf 'AGENTS.md\r\n' | brain_scope_offenders)"; _cr_rc=$?
+set -e
+check "scope-offenders-cr-rc0" "$_cr_rc" "0"
+case "$_cr_off" in *"AGENTS.md"*) check "scope-offenders-cr-prints" "yes" "yes" ;; *) check "scope-offenders-cr-prints" "$_cr_off" "*AGENTS.md*" ;; esac
+
+# 21c. merge refuses a single JSON filename whose split pieces look allowed.
+# "AGENTS.md\nDECISIONS/a.md" would split into two allowlisted lines: must refuse via jq guard.
+cat >"$FAKE_DIR/filesjson-91" <<'JSON'
+[{"filename":"AGENTS.md\nDECISIONS/a.md"}]
+JSON
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-91"
+printf 'dev' >"$FAKE_DIR/base-91"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 91 2>&1)"; code=$?
+set -e
+check "merge-dsh-newline-json-refused" "$code" "1"
+case "$out" in *"cannot list changed files"*|*"newline"*|"CR in path"*|*"out-of-scope"*) check "merge-dsh-newline-json-message" "yes" "yes" ;; *) check "merge-dsh-newline-json-message" "$out" "*cannot list/newline/out-of-scope*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-newline-json-no-merge" "merged" "not-merged"; else check "merge-dsh-newline-json-no-merge" "yes" "yes"; fi
+
+# 21d. provenance refuses the same JSON newline fixture.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-92"
+cat >"$FAKE_DIR/filesjson-92" <<'JSON'
+[{"filename":"AGENTS.md\nDECISIONS/a.md"}]
+JSON
+set +e
+out="$(main_check_provenance o/r 92 2>&1)"; code=$?
+set -e
+check "provenance-dsh-newline-json-fail" "$code" "1"
+case "$out" in *"brain-scope-unverified"*|*"brain-scope"*) check "provenance-dsh-newline-json-line" "yes" "yes" ;; *) check "provenance-dsh-newline-json-line" "$out" "*brain-scope*" ;; esac
+
+# 21e. merge refuses a CR path with a CR-specific message (plain-text fixture).
+printf 'AGENTS.md\r\n' >"$FAKE_DIR/files-93"
+printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-93"
+printf 'dev' >"$FAKE_DIR/base-93"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 93 2>&1)"; code=$?
+set -e
+check "merge-dsh-cr-refused" "$code" "1"
+case "$out" in *"CR in path"*) check "merge-dsh-cr-message" "yes" "yes" ;; *) check "merge-dsh-cr-message" "$out" "*CR in path*" ;; esac
+
+# 21f. provenance refuses a CR path.
+printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-94"
+printf 'AGENTS.md\r\n' >"$FAKE_DIR/files-94"
+set +e
+out="$(main_check_provenance o/r 94 2>&1)"; code=$?
+set -e
+check "provenance-dsh-cr-fail" "$code" "1"
+case "$out" in *"CR in path"*) check "provenance-dsh-cr-line" "yes" "yes" ;; *) check "provenance-dsh-cr-line" "$out" "*CR in path*" ;; esac
+
+# 21g. pr-create: DSH_BUILDER_MODEL + opencode vars both set is refused; env-only is honored.
+Tnl="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Tnl"
+git -C "$Tnl" config user.email "t@t.t"
+git -C "$Tnl" config user.name "t"
+git -C "$Tnl" config commit.gpgsign false
+printf 'base\n' >"$Tnl/AGENTS.md"
+git -C "$Tnl" add -A
+git -C "$Tnl" commit -qm base
+git -C "$Tnl" update-ref refs/remotes/origin/main HEAD
+git -C "$Tnl" checkout -q -b work-brain
+printf 'more\n' >>"$Tnl/AGENTS.md"
+git -C "$Tnl" add -A
+git -C "$Tnl" commit -qm brain
+export CAPTURE_BODY="$Tnl-created-both.txt"
+set +e
+out="$(cd "$Tnl" && env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-both-env-refused" "$code" "64"
+case "$out" in *"both set"*|"ambiguous builder"*) check "pr-create-both-env-message" "yes" "yes" ;; *) check "pr-create-both-env-message" "$out" "*both set/ambiguous*" ;; esac
+# env-only (no opencode vars) is honored and stamps the dsh builder.
+export CAPTURE_BODY="$Tnl-created-envonly.txt"
+set +e
+out="$(cd "$Tnl" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-envonly-honored" "$code" "0"
+case "$(cat "$Tnl-created-envonly.txt")" in
+  *"Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash"*) check "pr-create-envonly-label" "yes" "yes" ;;
+  *) check "pr-create-envonly-label" "$(cat "$Tnl-created-envonly.txt")" "*Builder: dsh / orchestrator / ...*" ;;
+esac
+
+# 21h. pr-create: a git filename with an embedded newline is refused before splitting.
+git -C "$Tnl" checkout -q -b work-nl main
+_nlfile="$Tnl/$(printf 'AGENTS.md\nDECISIONS-a.md')"
+printf 'nl\n' >"$_nlfile"
+git -C "$Tnl" add -A
+git -C "$Tnl" commit -qm nl-change
+set +e
+out="$(cd "$Tnl" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-nl --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-newline-path-refused" "$code" "1"
+case "$out" in *"newline in path"*|*"quoted/special path"*|*"out-of-scope"*) check "pr-create-newline-path-message" "yes" "yes" ;; *) check "pr-create-newline-path-message" "$out" "*newline/quoted/out-of-scope*" ;; esac
+
+# 21i. pr-create: a git diff failure reports "git diff failed", not "empty file list".
+Tfailbin="$(mktemp -d)"
+cat >"$Tfailbin/git" <<'FAKEGIT'
+#!/bin/sh
+case "$*" in
+  *"diff --name-only -z"*) echo "fake git diff failure" >&2; exit 1 ;;
+  *) exec /usr/bin/git "$@" ;;
+esac
+FAKEGIT
+chmod +x "$Tfailbin/git"
+git -C "$Tnl" checkout -q work-brain
+set +e
+out="$(cd "$Tnl" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  PATH="$Tfailbin:$PATH" GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-brain --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-git-diff-failed" "$code" "1"
+case "$out" in *"git diff failed"*) check "pr-create-git-diff-message" "yes" "yes" ;; *) check "pr-create-git-diff-message" "$out" "*git diff failed*" ;; esac
+case "$out" in *"empty file list"*) check "pr-create-git-diff-not-empty" "empty-file-list" "git-diff-failed" ;; *) check "pr-create-git-diff-not-empty" "yes" "yes" ;; esac
+rm -rf "$Tnl" "$Tfailbin"
+
+rm -rf "$Tstate"
+
+printf '\npass=%d fail=%d\n' "$pass" "$fail"
+[ "$fail" = "0" ]

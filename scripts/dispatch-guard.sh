@@ -14,7 +14,7 @@
 #     locally, required remotely and must equal the lane file .model
 #   * task-class allowlist + flagship reason on resolved gemini-4-argon
 #   * review protocol both directions (review lane <-> review class)
-#   * remote review forbidden: reviews stay local (remote is build-only)
+#   * remote review forbidden: review/planning/decisions stay local (remote allows build plus read-only audits/architect)
 #   * remote needs --repo + --model, forbids --dir (remote has no local dir)
 #   * local --dir must be a repo main checkout (scripts/workspace.conf) or
 #     the platform root for brain tickets, and the tree must be clean
@@ -111,7 +111,7 @@ case "$AGENT" in
   build|plan) ;;
   *) fail "lane $LANE has bad agent: $AGENT" ;;
 esac
-CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
+CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$([ -r "$ROOT/scripts/workspace.conf" ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1 || true)}"
 case "$MODEL" in
   opencode-go/*|nvidia/*) ;;
   opencode/deepseek-v4.1-flash-free) ;;
@@ -179,16 +179,16 @@ if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
   fail "refusing --architect-reason/--flagship-reason on non-flagship run (lane=$LANE model=$MODEL): reason only for architect lane or gemini-4-argon model"
 fi
 
-# Remote review forbidden: remote is build-only; reviews stay local.
+# Remote review forbidden: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions stay local.
 if [ "$REMOTE" = "1" ]; then
   case "$LANE" in
-    review|review-*|planning|planning-*|architect|architect-*|decisions|decisions-*|audits|audits-*)
-      fail "refusing remote $LANE dispatch: remote is build-only; reviews stay local (scripts/opencode-exec.sh --lane review)" ;;
+    review|review-*|planning|planning-*|decisions|decisions-*)
+      fail "refusing remote $LANE dispatch: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions stay local (scripts/opencode-exec.sh --lane review)" ;;
   esac
   case "$LANE" in
-    build|build-fallback|seo|seo-fallback|smoke) ;;
+    build|build-fallback|audits|audits-fallback|architect|architect-fallback|seo|seo-fallback|smoke) ;;
     fetch|worktree) ;;
-    *) fail "refusing remote lane $LANE: remote runs build/build-fallback only (seo/smoke allowed for setup)" ;;
+    *) fail "refusing remote lane $LANE: remote allows build/build-fallback plus the read-only audits/architect lanes (seo/smoke allowed for setup); review/planning/decisions stay local" ;;
   esac
 fi
 

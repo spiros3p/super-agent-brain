@@ -1,0 +1,229 @@
+#!/bin/sh
+# Merge a PR via the agent token after stamping the reviewer into the footer.
+# Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]
+# Fail closed: refuses when the body lacks "## Agents & models", the Builder
+# line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
+# the brain-markdown allowlist (or its file list cannot be fetched), or the
+# base is production. Records the reviewer
+# (default from opencode/models/review.json) via gh pr edit, then merges with
+# gh-agent pr merge --merge and prints the merge commit. Never tags.
+set -eu
+
+_SCRIPT="${BASH_SOURCE:-$0}"
+ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
+# shellcheck disable=SC1091
+. "$ROOT/brain-builder-scope.sh"
+GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
+REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
+
+review_field() { # <field>: read one string field from the review lane file
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$REVIEW_JSON" | head -n 1
+}
+
+footer_value_of() { # <label>: print the "- <label>: <value>" footer value
+  grep -m1 -E "^- $1:" | sed "s/^- $1:[[:space:]]*//;s/[[:space:]]*$//" || true
+}
+
+pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for renames/copies), one per line
+  # per_page=100 + --paginate fetches ALL pages (API caps at 3000 files).
+  # Newline/CR inside a path is refused BEFORE newline-splitting: jq errors
+  # (non-zero exit) instead of emitting a split-ambiguous list; callers fail
+  # closed on that error.
+  "$GH_AGENT_BIN" api "repos/$1/pulls/$2/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end'
+}
+
+pr_head_sha_of() { # <repo> <pr>: head commit SHA (race guard for --match-head-commit)
+  "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
+}
+
+pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | "\(.mode) \(.path)"'
+}
+
+pr_tree_truncated() { # <repo> <sha>: prints "true"/"false" (fail closed when true/unfetchable for dsh)
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
+}
+
+dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted brain markdown + regular file
+  _m_repo="$1"; _m_pr="$2"
+  if ! _m_files="$(pr_files_of "$_m_repo" "$_m_pr")"; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list changed files, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ -z "$_m_files" ]; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: empty file list (fail closed)" >&2
+    return 1
+  fi
+  # CR survives newline-splitting, so refuse it here before scope matching
+  # (newline is already refused inside pr_files_of via the jq error guard).
+  _m_cr="$(printf '\r')"
+  case "$_m_files" in *"$_m_cr"*)
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: CR in path (fail closed)" >&2
+    return 1 ;; esac
+  _m_count="$(printf '%s\n' "$_m_files" | grep -c . || true)"
+  if [ "$_m_count" -ge 3000 ]; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: file list may be truncated (${_m_count} files, cap 3000, fail closed)" >&2
+    return 1
+  fi
+  # brain_scope_offenders always exits 0, so this assignment never trips set -e;
+  # the message below ALWAYS prints when offenders are non-empty.
+  _m_off="$(printf '%s\n' "$_m_files" | brain_scope_offenders)"
+  if [ -n "$_m_off" ]; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: out-of-scope files: $(printf '%s' "$_m_off" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  if ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot fetch head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ -z "$_m_sha" ]; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: empty head SHA (fail closed)" >&2
+    return 1
+  fi
+  if ! _m_trunc="$(pr_tree_truncated "$_m_repo" "$_m_sha")"; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot verify head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  case "$_m_trunc" in true*) echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: head tree truncated (fail closed)" >&2; return 1;; esac
+  if ! _m_tree="$(pr_tree_of "$_m_repo" "$_m_sha")"; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  # Any changed path present in the head tree must be a regular file;
+  # missing entries (deleted / rename sources) skip. Symlink 120000 and
+  # submodule 160000 are refused.
+  _m_mode_bad="$(printf '%s\n' "$_m_files" | while IFS= read -r _m_f || [ -n "${_m_f:-}" ]; do
+    [ -z "${_m_f:-}" ] && continue
+    _m_hit="$(printf '%s\n' "$_m_tree" | awk -v f="$_m_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    [ -z "${_m_hit:-}" ] && continue
+    brain_mode_allowed "$_m_hit" || printf '%s\n' "$_m_f"
+  done)"
+  if [ -n "$_m_mode_bad" ]; then
+    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: non-regular file modes: $(printf '%s' "$_m_mode_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  return 0
+}
+
+replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line (stdin -> stdout)
+  awk -v r="$1" '
+    !done && $0 ~ /^- Reviewer:/ { print "- Reviewer: " r; done=1; next }
+    { print }
+    END { if (!done) print "- Reviewer: " r }
+  '
+}
+
+merge_log_file() {
+  printf '%s/dispatch-log.tsv' "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}"
+}
+
+log_has_review_ticket() { # <ticket>: true when dispatch-log has a lane=review row for ticket
+  LOG="$(merge_log_file)"
+  [ -f "$LOG" ] || return 1
+  [ -n "${1:-}" ] || return 1
+  awk -F'\t' -v t="$1" '
+    NR==1 && $1=="ts_epoch" { next }
+    $3=="review" && $7==t { found=1 }
+    END { exit !found }
+  ' "$LOG"
+}
+
+model_family() { # <model>: lowercase family prefix after provider (claude, muse, gemini, deepseek, ...)
+  m="${1##*/}"
+  m="$(printf '%s' "$m" | tr 'A-Z' 'a-z')"
+  case "$m" in
+    *"-"*) printf '%s' "${m%%-*}" ;;
+    *) printf '%s' "$m" ;;
+  esac
+}
+
+main_pr_merge() {
+  REPO=""; PR=""; R_AGENT=""; R_MODEL=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reviewer-agent) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-agent needs a value" >&2; return 64; }; R_AGENT="$2"; shift 2 ;;
+      --reviewer-model) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-model needs a value" >&2; return 64; }; R_MODEL="$2"; shift 2 ;;
+      -h|--help) echo "usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]"; return 0 ;;
+      --*) echo "pr-merge: unknown arg $1" >&2; return 64 ;;
+      *)
+        if [ -z "$REPO" ]; then REPO="$1";
+        elif [ -z "$PR" ]; then PR="$1";
+        else echo "pr-merge: unknown arg $1" >&2; return 64; fi
+        shift ;;
+    esac
+  done
+  if [ -z "$REPO" ] || [ -z "$PR" ]; then
+    echo "pr-merge: usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]" >&2
+    return 64
+  fi
+  case "$PR" in
+    *[!0-9]*|"") echo "pr-merge: pr-number must be numeric (got: $PR)" >&2; return 64 ;;
+  esac
+
+  BODY="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json body --jq .body)" || return $?
+  BASE="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName)" || return $?
+  HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
+  if [ -z "$HEAD_SHA" ]; then
+    echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ "$BASE" = "production" ]; then
+    echo "pr-merge: refusing to merge production-base PR $REPO#$PR" >&2
+    return 64
+  fi
+  case "$BODY" in
+    *"## Agents & models"*) ;;
+    *) echo "pr-merge: $REPO#$PR body lacks '## Agents & models' footer" >&2; return 1 ;;
+  esac
+  BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
+  if ! builder_ok "$BUILDER"; then
+    echo "pr-merge: $REPO#$PR has empty/unknown Builder line: '$BUILDER'" >&2
+    return 1
+  fi
+  if builder_is_dsh "$BUILDER"; then
+    dsh_api_scope_check "$REPO" "$PR" || return 1
+  fi
+  TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
+
+  EXPLICIT=0
+  if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then
+    EXPLICIT=1
+  fi
+  if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
+    [ -f "$REVIEW_JSON" ] || { echo "pr-merge: missing $REVIEW_JSON" >&2; return 1; }
+    [ -n "$R_AGENT" ] || R_AGENT="$(review_field agent)"
+    [ -n "$R_MODEL" ] || R_MODEL="$(review_field model)"
+  fi
+  if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
+    echo "pr-merge: reviewer agent/model unresolved" >&2
+    return 1
+  fi
+  if [ "$EXPLICIT" = "0" ]; then
+    if ! log_has_review_ticket "$TICKET"; then
+      echo "pr-merge: refusing to stamp default reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review) - pass --reviewer-agent/--reviewer-model explicitly" >&2
+      return 1
+    fi
+  fi
+  BUILDER_MODEL="${BUILDER##* / }"
+  BF="$(model_family "$BUILDER_MODEL")"
+  RF="$(model_family "$R_MODEL")"
+  if [ -n "$BF" ] && [ "$BF" = "$RF" ]; then
+    echo "pr-merge: reviewer model family '$RF' must differ from builder family '$BF' (ADR-005)" >&2
+    return 1
+  fi
+  REVIEWER="opencode / $R_AGENT / $R_MODEL"
+
+  CURRENT="$(printf '%s' "$BODY" | footer_value_of Reviewer)"
+  if [ "$CURRENT" != "$REVIEWER" ]; then
+    NEWBODY="$(printf '%s\n' "$BODY" | replace_reviewer "$REVIEWER")"
+    "$GH_AGENT_BIN" pr edit "$PR" --repo "$REPO" --body "$NEWBODY" || return $?
+  fi
+  # Race guard: only merge the reviewed head SHA.
+  "$GH_AGENT_BIN" pr merge "$PR" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA" || return $?
+  "$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json mergeCommit --jq .mergeCommit.oid || return $?
+}
+
+# Skip main when sourced (tests source this file for its functions).
+if [ "${BASH_SOURCE-$0}" = "$0" ]; then
+  main_pr_merge "$@"
+fi

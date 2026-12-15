@@ -1,5 +1,5 @@
 {
   "agent": "build",
-  "model": "opencode/deepseek-v4.1-flash-free",
+  "model": "nvidia/stepfun-ai/step-5-preview",
   "variant": "high"
 }

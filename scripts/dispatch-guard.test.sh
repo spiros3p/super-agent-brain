@@ -106,7 +106,7 @@ expect_fail "reason-nonflagship" "non-flagship" --lane build --ticket abc-123 --
 # 11. planning (gemini) without reason fails
 expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
 # 12. remote review forbidden
-expect_fail "remote-review" "reviews stay local" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
+expect_fail "remote-review" "refusing remote review dispatch" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
 # 13. remote with --worktree fails (flag removed by ADR-018)
 expect_fail "remote-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
 # 14. remote without repo fails

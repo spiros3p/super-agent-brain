@@ -27,8 +27,8 @@ or an in-flight follow-up).
    Decide light triage yourself on the dsh orchestrator loop
    (`opencode-go/deepseek-v4.1-flash` high). For an ambiguous or structured
    decision, dispatch the read-only opencode `plan` executor on the
-   `decisions` lane (Muse Spark 1.3 Contributor default;
-   NVIDIA MiniMax-M3.1-Flash high fallback).
+   `decisions` lane (`opencode-go/step-5` high default;
+   `nvidia/minimaxai/minimax-m3.1-flash` thinking fallback).
 4. **Open the ticket**: short name (kebab-case, becomes the branch suffix),
    lane, service(s), priority, origin strength.
 5. **Assemble the brief** (see executor-dispatch): Mandate header, context

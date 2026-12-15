@@ -7,8 +7,8 @@ A project-agnostic, plug-and-play **multi-repository platform orchestrator works
 ## Core Architecture
 
 1. **The Brain (Markdown)** — The platform knowledge base (`AGENTS.md`, `INIT.md`, `ORCHESTRATOR.md`, `ROUTING.md`, `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `ACCESS.md`, `COMMS.md`, `RISK-LOG.md`, `ATTENTION.md`, `DECISIONS/`, `RUNBOOKS/`). It outlives any individual model or coding harness.
-2. **Swappable Seats (Harnesses & Models)** — By default, **dsh** (DeepSeek Harness) runs the orchestrator seat and **opencode** runs isolated per-ticket executor sessions (`build` agent for code edits, read-only `plan` agent for reviews, audits, and decisions). During `SETUP.md`, the agent suggests our battle-tested harness and model table as the default and lets you customize any harness, provider, or per-lane model.
-3. **Deterministic Guardrails (`scripts/`)** — Shell and Python scripts enforce single-local execution locks, per-repo review-first queues, pre-dispatch validation (`dispatch-guard.sh`), orchestrator action classification (`orchestrator-governor.sh`), cross-family reviewer diversity (`check-model-routing.sh`), secret scanning (`check-brief-secrets.sh`), and release gates (`release-guard.sh`).
+2. **Swappable Seats (Harnesses & Models)** — By default, **dsh** (DeepSeek Harness) runs the orchestrator seat and **opencode** runs isolated per-ticket executor sessions (`build` agent for code edits, read-only `plan` agent for reviews, audits, and decisions). During `SETUP.md`, the agent suggests our default harness and model table (model slugs are not live-probed; treat them as a starting point) and lets you customize any harness, provider, or per-lane model.
+3. **Deterministic Guardrails (`scripts/`)** — Shell and Python scripts enforce single-local execution locks, per-repo review-first queues, pre-dispatch validation (`dispatch-guard.sh`), orchestrator action classification (`orchestrator-governor.sh`), cross-family reviewer diversity and table/lane parity (`check-model-routing.sh`), secret scanning (`check-brief-secrets.sh`), fail-closed PR provenance and merge-time reviewer records (`pr-create.sh`, `pr-merge.sh`, `check-pr-provenance.sh`), and release gates (`release-guard.sh`).
 4. **Zero Worktrees, Main-Checkout Queued Execution** — Every associated platform repository lives as a plain git clone inside the workspace root (ignored by the workspace's `.gitignore`). Executors attach branch `opencode/<ticket>` directly in each repo's main checkout, serialized per repo via `scripts/repo-queue.sh`.
 
 ---
@@ -36,7 +36,7 @@ Start your coding agent (`dsh`, `opencode`, Claude Code, or Cursor) at the works
 
 During setup, the agent will:
 - **Auto-discover your moved platform repositories**, inspect their git remotes, default/production branches, tech stacks, and CI workflows, and wire up `scripts/workspace.conf`, `.gitignore`, `SERVICES.md`, `PLATFORM.md`, `DEPLOY.md`, and `ARCHITECTURE.md`.
-- **Prompt you with harness and model recommendations** (using our `dsh` + `opencode` v7 routing table below as the default) and configure `ROUTING.md`, `dsh/models/`, and `opencode/models/` to match your choices.
+- **Prompt you with harness and model recommendations** (using our `dsh` + `opencode` default routing table below as the default) and configure `ROUTING.md`, `dsh/models/`, and `opencode/models/` to match your choices.
 - **Capture your platform mission and hard business invariants** in `BUSINESS.md` and `GLOSSARY.md`.
 - **Configure your autonomy level** (`L1` propose-only or `L2-dev` autonomous dev deploys) and **21-check catalog** (`CHECKS.md`, all disabled by default).
 - **Onboard per-repo skills** into your child repositories using the bundled `project-skill-picker` and `project-agent-skills-onboard` skills.
@@ -57,22 +57,23 @@ Or launch the orchestrator directly via the helper script:
 
 ## Default Harnesses & Model Routing (Customizable in `SETUP.md`)
 
-During `SETUP.md`, the setup agent proposes this battle-tested configuration as the default. You can accept it with `yes` or define your own harnesses, providers, and models per lane:
+During `SETUP.md`, the setup agent proposes this default configuration. You can accept it with `yes` or define your own harnesses, providers, and models per lane:
 
-| Lane / Role | Default Harness & Agent | Default Model | Fallback 1 | Fallback 2 |
+| Lane / Role | Default Harness & Agent | Default Model | Fallback 1 | Fallback 2 / terminal |
 |---|---|---|---|---|
 | **Orchestrator loop** | `dsh` (main session) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) | queue |
-| **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-spark-1.3-contributor` | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) |
-| **Review (`review`)** | `opencode` (`plan` read-only) | `opencode-go/claude-haiku-5-5` (high) | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) |
-| **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-spark-1.3-contributor` | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) |
-| **Decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/muse-spark-1.3-contributor` | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) |
-| **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/gemini-4-argon` (high) | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) |
-| **Planning (`planning`)** | `opencode` (`plan` read-only, reason-gated) | `opencode-go/gemini-4-argon` (high) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) |
-| **SEO / Growth (`seo`)** | `opencode` (`build` agent) | `opencode-go/muse-spark-1.3-contributor` | `opencode/deepseek-v4.1-flash-free` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) |
+| **Hard planning (`planning`)** | `opencode` (`plan` read-only) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Structured decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/step-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
+| **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
+| **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Review (`review`)** | `opencode` (`plan` read-only) | `opencode-go/claude-haiku-5-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
+| **SEO / Growth (`seo`)** | `opencode` (`build` agent) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Smoke (`smoke`)** | `opencode` (`plan` read-only) | `opencode/deepseek-v4.1-flash-free` (high) | — | — |
 
 - **Cross-family reviewer rule (`ADR-005`)**: The `review` lane must use a different model family than the `build` lane and runs under the read-only `plan` agent (edit and bash denied). Validated by `scripts/check-model-routing.sh`.
-- **Flagship discipline (`ADR-003`)**: `architect` and `planning` lanes require `--flagship-reason "<named build blocker>"` enforced by `scripts/dispatch-guard.sh`.
+- **Flagship discipline (`ADR-003`)**: The `architect` lane always requires `--architect-reason/--flagship-reason "<named build blocker>"` enforced by `scripts/dispatch-guard.sh`. `planning` defaults to `minimax-m4` (no reason needed); any lane resolving to `gemini-4-argon` needs the same reason.
+- **Remote lanes**: `build`/`build-fallback` plus read-only `audits`/`architect` lanes when a runner is configured; `review`/`planning`/`decisions` stay local. Build runs push `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); remote never merges or targets production.
 
 ---
 
@@ -136,6 +137,7 @@ Run all deterministic guard and queue tests locally (zero API keys or network ca
 
 ```sh
 bash scripts/check-model-routing.sh
+bash scripts/check-model-routing.test.sh
 bash scripts/dispatch-guard.test.sh
 bash scripts/opencode-exec.test.sh
 bash scripts/repo-queue.test.sh
@@ -147,6 +149,9 @@ bash scripts/test-executor-mode.sh
 bash scripts/test-remote-opencode-exec.sh
 bash scripts/auto-merge-deps.test.sh
 bash scripts/autoclose-info-tickets.test.sh
+bash scripts/test-pr-provenance.sh
+bash scripts/ticket-lib.test.sh
+bash scripts/tests/test-opencode-exec-lock.sh
 bash scripts/tests/test-orchestrator-guard.sh
 ```
 

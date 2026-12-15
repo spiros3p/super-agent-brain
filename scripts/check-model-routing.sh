@@ -18,7 +18,7 @@ if rg -n 'reasoningEffort:\s*\S+' dsh/models | rg -v 'reasoningEffort:\s*(low|me
   err "dsh model patch uses an unsupported reasoningEffort"
 fi
 
-CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' scripts/workspace.conf 2>/dev/null | tail -n1)}"
+CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$([ -r scripts/workspace.conf ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' scripts/workspace.conf 2>/dev/null | tail -n1 || true)}"
 provider_allowed() {
   local p="$1"
   case "$p" in
@@ -95,7 +95,7 @@ done
 
 family() {
   case "$1" in
-    *muse-spark*) echo muse ;;
+    *muse*) echo muse ;;
     *gemini*) echo google ;;
     *claude*) echo anthropic ;;
     *step-5*) echo stepfun ;;
@@ -110,6 +110,119 @@ if [ -f opencode/models/build.json ] && [ -f opencode/models/review.json ]; then
   b=$(family "$(jq -r '.model' opencode/models/build.json)")
   r=$(family "$(jq -r '.model' opencode/models/review.json)")
   [ "$b" != "$r" ] || err "default reviewer is the same family as the builder ($b); pick another rung"
+fi
+
+# ROUTING.md routing table and the opencode lane JSON files must never
+# silently diverge (review finding #4). Fail closed on any disagreement.
+if ! python3 - <<'PY'
+import json
+import re
+import sys
+from glob import glob
+
+LANES = {
+    "Hard planning": ("planning.json", "planning-fallback.json"),
+    "Structured decisions": ("decisions.json", "decisions-fallback.json"),
+    "Audits": ("audits.json", "audits-fallback.json"),
+    "Build": ("build.json", "build-fallback.json"),
+    "Architect": ("architect.json", "architect-fallback.json"),
+    "Review": ("review.json", "review-fallback.json"),
+    "SEO / business": ("seo.json", "seo-fallback.json"),
+}
+# Columns come from the header row (first cell "Role") so a shifted or
+# reordered table still maps the right cells. Missing column = fail closed.
+COLS = ("Role", "Seat / agent", "Default", "Fallback 1")
+
+
+def lane(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def cells(row):
+    return [c.strip() for c in row.strip().strip("|").split("|")]
+
+
+def seat(cell):
+    m = re.match(r"^`([^`]+)`\s+(\S+)$", cell)
+    return (m.group(1), m.group(2)) if m else None
+
+
+lines = open("ROUTING.md", encoding="utf-8").read().splitlines()
+head = next((n for n, l in enumerate(lines) if l.strip() == "## Routing table"), None)
+rows = []
+if head is not None:
+    for line in lines[head + 1:]:
+        if line.startswith("## "):
+            break
+        if not line.startswith("|"):
+            continue
+        c = cells(line)
+        if any(c) and set("".join(c)) - set("-: "):
+            rows.append(c)
+
+bad = []
+seen = set()
+# Header row = first row whose first cell is "Role"; its cells name the columns.
+hrow = next((n for n, c in enumerate(rows) if c and c[0] == "Role"), None)
+col = {}
+if hrow is None:
+    bad.append("table/lane mismatch: ROUTING.md routing table header row (column Role) not found")
+else:
+    for name in COLS:
+        if name in rows[hrow]:
+            col[name] = rows[hrow].index(name)
+        else:
+            bad.append("table/lane mismatch: ROUTING.md routing table column missing: " + name)
+if len(col) == len(COLS):
+    for c in rows[hrow + 1:]:
+        role = c[col["Role"]] if col["Role"] < len(c) else ""
+        if role == "Role":
+            continue
+        # dsh-seat rows have no opencode lane files; nothing to compare.
+        if col["Seat / agent"] < len(c) and c[col["Seat / agent"]] == "dsh":
+            continue
+        if role not in LANES:
+            bad.append("table/lane mismatch: unknown role in ROUTING.md routing table: " + role)
+            continue
+        seen.add(role)
+        for name, label, slot in (("Default", "default", 0), ("Fallback 1", "fallback-1", 1)):
+            idx = col[name]
+            fname = LANES[role][slot]
+            path = "opencode/models/" + fname
+            want = seat(c[idx]) if idx < len(c) else None
+            got = lane(path)
+            if want is None:
+                bad.append("table/lane mismatch: %s %s: ROUTING.md cell not parsable" % (role, label))
+                continue
+            if not isinstance(got, dict):
+                bad.append("table/lane mismatch: %s %s: lane file missing or invalid JSON: %s" % (role, label, path))
+                continue
+            have = (got.get("model"), got.get("variant"))
+            if have != want:
+                bad.append("table/lane mismatch: %s %s: ROUTING.md says %s %s, %s has %s %s" % (role, label, want[0], want[1], path, have[0], have[1]))
+
+for role, files in LANES.items():
+    if role not in seen:
+        bad.append("table/lane mismatch: %s: no row in ROUTING.md routing table" % role)
+
+for path in sorted(glob("opencode/models/*.json")):
+    got = lane(path)
+    if not isinstance(got, dict):
+        continue
+    model = got.get("model") or ""
+    if "minimax-m3.1-flash" in model and got.get("variant") != "thinking":
+        bad.append("table/lane mismatch: %s uses minimax-m3.1-flash with variant %s; must be thinking" % (path, got.get("variant")))
+
+for line in bad:
+    print(line, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+then
+  err "ROUTING.md table and opencode lane files disagree (see above)"
 fi
 
 [ "$bad" -eq 0 ] || exit 1

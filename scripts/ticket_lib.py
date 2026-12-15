@@ -33,6 +33,7 @@ def _workspace_slug() -> str:
 
 WORKSPACE_SLUG = _workspace_slug()
 AGENT_ENV = Path(os.environ.get("AGENT_ENV_FILE", str(Path.home() / ".config" / WORKSPACE_SLUG / "agent.env")))
+WINDMILL_ENV = Path(os.environ.get("WINDMILL_ENV_FILE", str(Path.home() / ".config" / WORKSPACE_SLUG / "windmill.env")))
 DEFAULT_TZ = ZoneInfo(os.environ.get("TICKET_TZ", "UTC"))
 ATHENS = DEFAULT_TZ
 CATEGORIES = {"ACTION", "REVIEW", "BLOCKED", "INFO"}
@@ -43,14 +44,36 @@ FIELDS = [
 HEADER = "| " + " | ".join(FIELDS) + " |\n|" + "---|" * len(FIELDS) + "\n"
 
 
-def load_env() -> None:
-    if AGENT_ENV.exists():
-        for raw in AGENT_ENV.read_text().splitlines():
+def _load_file(path: Path) -> None:
+    if path.exists():
+        for raw in path.read_text().splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, value = line.split("=", 1)
             os.environ.setdefault(key, value)
+
+
+def load_env() -> None:
+    _load_file(AGENT_ENV)
+
+
+def _read_notify_token() -> str:
+    token = os.environ.get("NOTIFY_TOKEN", "") or os.environ.get("WM_NOTIFY_TOKEN", "")
+    if token:
+        return token
+    try:
+        text = WINDMILL_ENV.read_text()
+    except OSError:
+        return ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == "WM_NOTIFY_TOKEN":
+            return value.strip()
+    return ""
 
 
 def now() -> datetime:
@@ -123,12 +146,17 @@ def send(envelope: dict[str, object]) -> dict[str, object]:
     notify_url = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
     base = os.environ.get("WM_BASE_URL", "").rstrip("/")
     wm_workspace = os.environ.get("WM_DEV_WORKSPACE", f"{WORKSPACE_SLUG}-dev")
-    token = os.environ.get("NOTIFY_TOKEN", "") or os.environ.get("WM_AGENT_TOKEN", "")
+    token = _read_notify_token()
     if not notify_url:
-        if not base and not token:
+        if not base:
             return {"sent": True, "mode": "local", "message_id": "-"}
-        if not base or not token:
-            raise RuntimeError("NOTIFY_WEBHOOK_URL (or WM_BASE_URL + WM_AGENT_TOKEN) is required")
+        if not token:
+            raise RuntimeError(
+                "WM_BASE_URL is set but no notify token: set WM_NOTIFY_TOKEN "
+                "(or NOTIFY_TOKEN), optionally in "
+                f"~/.config/{WORKSPACE_SLUG}/windmill.env "
+                "(script-scoped token for notify runs)"
+            )
         notify_url = f"{base}/api/w/{wm_workspace}/jobs/run_wait_result/p/f/ops/notify/send"
     body = json.dumps(envelope).encode()
     headers = {

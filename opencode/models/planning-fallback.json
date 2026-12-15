@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/deepseek-v4.1-flash",
+  "model": "nvidia/moonshotai/kimi-k3.1-pro",
   "variant": "high"
 }

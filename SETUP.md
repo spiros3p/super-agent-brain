@@ -41,16 +41,20 @@ Follow this script phase by phase.
      - **Executor Harness**: `opencode` (isolated per-ticket CLI execution via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
      - **Default Providers**: `opencode-go` (OpenCode Go Plus), `opencode` (free OpenCode Zen), and `nvidia` (free NVIDIA NIM)
      - **Default Per-Lane Model Table**:
-       - Orchestrator loop (`dsh/models/orchestrator.yml`): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (high)
-       - `build` / `decisions` / `audits` / `seo`: `opencode-go/muse-spark-1.3-contributor` | fallback 1: `opencode/deepseek-v4.1-flash-free` (high) | fallback 2: `nvidia/minimaxai/minimax-m3.1-flash` or `nvidia/stepfun-ai/step-5-preview` (high)
-       - `review` (cross-family read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high) | fallback 1: `opencode/deepseek-v4.1-flash-free` (high) | fallback 2: `nvidia/stepfun-ai/step-5-preview` (high)
-       - `architect` / `planning` (flagship, reason-gated): `opencode-go/gemini-4-argon` (high)
+       - Orchestrator loop (`dsh/models/orchestrator.yml`): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (high) | then queue
+       - `planning`: `opencode-go/minimax-m4` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `decisions`: `opencode-go/step-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `audits`: `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `build`: `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
+       - `architect`: `opencode-go/minimax-m4` (high, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `review` (cross-family read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `seo`: `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `smoke`: `opencode/deepseek-v4.1-flash-free` (high)
    - Ask the user:
-     > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and v7 model routing table, or customize any harness, provider, or per-lane model?"*
+     > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and default model routing table, or customize any harness, provider, or per-lane model?"*
 6. **Apply harness and model choices**:
    - If the user customizes models or providers, update `dsh/models/*.yml`, `opencode/models/*.json`, and `ROUTING.md` (ensuring the default `review` model family differs from the default `build` model family per `DECISIONS/ADR-005-reviewer-diversity.md`).
-   - Run `scripts/check-model-routing.sh` and confirm it outputs `model routing OK`.
+   - Run `scripts/check-model-routing.sh` and confirm it outputs `model routing OK`. It also checks that `ROUTING.md`'s routing table and the lane files agree, and that any `minimax-m3.1-flash` lane uses variant `thinking` in `opencode/models/*.json`.
    - Check credentials without printing keys (`jq 'keys' ~/.local/share/opencode/auth.json` and `gh auth status`). If `gh` is unauthenticated, ask the user to run `gh auth login` in their terminal.
    - If the user chose custom providers outside `opencode-go` / `nvidia`, record `# ALLOWED_PROVIDERS=<comma-separated-providers>` at the top of `scripts/workspace.conf`.
 

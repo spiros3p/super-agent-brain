@@ -1,24 +1,50 @@
 #!/bin/sh
 # Create a PR and append the agents/models provenance footer.
 # Usage: pr-create.sh --repo owner/repo --base dev --head opencode/x \
-#   --title "..." --body "..." [--reviewer "opencode / plan / model"]
+#   --title "..." --body "..." [--reviewer "..."] [--builder-dsh "<model>"]
+# Builder is "opencode / <agent> / <model>" from OPENCODE_AGENT/OPENCODE_MODEL,
+# or --builder-dsh/DSH_BUILDER_MODEL for brain-only PRs ("dsh / orchestrator /
+# <model>"), which additionally requires every file changed on HEAD vs
+# origin/<base> to be allowlisted brain markdown (root *.md except INIT.md and
+# TICKETS.md case-insensitively; DECISIONS/, RUNBOOKS/, HANDOFF/, INCIDENTS/,
+# .agents/skills/ only *.md; renames/copies check both old and new paths;
+# empty/truncated lists, symlinks (120000), submodules (160000), and
+# non-regular modes fail closed).
+# Anything else fails closed. File lists use -z/NUL output with CR/newline
+# refused before newline-splitting (fail closed).
 set -eu
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-REPO=""; BASE=""; HEAD=""; TITLE=""; BODY=""; REVIEWER="${PR_REVIEWER:-none yet}"
+# shellcheck disable=SC1091
+. "$ROOT/brain-builder-scope.sh"
+REPO=""; BASE=""; HEAD=""; TITLE=""; BODY=""; REVIEWER="${PR_REVIEWER:-none yet}"; DSH_MODEL=""; DSH_REQ=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repo) REPO="${2:?}"; shift 2 ;;
-    --base) BASE="${2:?}"; shift 2 ;;
-    --head) HEAD="${2:?}"; shift 2 ;;
-    --title) TITLE="${2:?}"; shift 2 ;;
-    --body) BODY="${2:?}"; shift 2 ;;
-    --reviewer) REVIEWER="${2:?}"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || { echo "pr-create: --repo needs a value" >&2; exit 64; }; REPO="$2"; shift 2 ;;
+    --base) [ $# -ge 2 ] || { echo "pr-create: --base needs a value" >&2; exit 64; }; BASE="$2"; shift 2 ;;
+    --head) [ $# -ge 2 ] || { echo "pr-create: --head needs a value" >&2; exit 64; }; HEAD="$2"; shift 2 ;;
+    --title) [ $# -ge 2 ] || { echo "pr-create: --title needs a value" >&2; exit 64; }; TITLE="$2"; shift 2 ;;
+    --body) [ $# -ge 2 ] || { echo "pr-create: --body needs a value" >&2; exit 64; }; BODY="$2"; shift 2 ;;
+    --reviewer) [ $# -ge 2 ] || { echo "pr-create: --reviewer needs a value" >&2; exit 64; }; REVIEWER="$2"; shift 2 ;;
+    --builder-dsh) [ $# -ge 2 ] || { echo "pr-create: --builder-dsh needs a value" >&2; exit 64; }; DSH_MODEL="$2"; DSH_REQ=1; shift 2 ;;
     *) echo "pr-create: unknown arg $1" >&2; exit 64 ;;
   esac
 done
 [ -n "$REPO" ] && [ -n "$BASE" ] && [ -n "$HEAD" ] && [ -n "$TITLE" ] && [ -n "$BODY" ] || {
   echo "pr-create: repo, base, head, title, body are required" >&2; exit 64;
 }
+if [ "$DSH_REQ" != "1" ] && [ -n "${DSH_BUILDER_MODEL+set}" ]; then
+  # Env is honored only when the opencode executor vars are NOT set. An
+  # executor environment exporting DSH_BUILDER_MODEL alongside OPENCODE_AGENT /
+  # OPENCODE_MODEL would otherwise silently stamp a brain-only PR as
+  # "dsh / orchestrator": refuse that ambiguity. Use --builder-dsh for the
+  # explicit brain-only path (it wins even with opencode vars set).
+  if [ -n "${OPENCODE_AGENT:-}" ] || [ -n "${OPENCODE_MODEL:-}" ]; then
+    echo "pr-create: DSH_BUILDER_MODEL and OPENCODE_AGENT/OPENCODE_MODEL are both set (ambiguous builder; unset DSH_BUILDER_MODEL for executor PRs, or pass --builder-dsh for brain-only PRs)" >&2
+    exit 64
+  fi
+  # An explicitly empty env model is refused below, never silently treated as unset.
+  DSH_MODEL="$DSH_BUILDER_MODEL"; DSH_REQ=1
+fi
 ORCH_YML="$ROOT/../dsh/models/orchestrator.yml"
 DEF_PROV="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
 DEF_MOD="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
@@ -28,11 +54,93 @@ ORCH_MODEL="${ORCH_MODEL# }"
 ORCH_MODEL="${ORCH_MODEL:-opencode-go/deepseek-v4.1-flash}"
 ORCH_VARIANT="${OPENCODE_ORCHESTRATOR_VARIANT:-${DEF_EFF:-high}}"
 TICKET="${OPENCODE_TICKET:-${PR_TICKET:-not recorded}}"
-if [ -n "${OPENCODE_AGENT:-}" ]; then
-  BUILDER="opencode / ${OPENCODE_AGENT} / ${OPENCODE_MODEL:-unknown}"
+
+dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are all brain markdown
+  _dsc_mb="$(git merge-base "origin/$1" HEAD 2>/dev/null)" || {
+    echo "pr-create: dsh builder: no merge-base for origin/$1 and HEAD (fetch first?)" >&2; return 1; }
+  # Capture git output into a variable/file BEFORE piping so a git failure is
+  # reported as "git diff failed", not "empty file list" (fail closed either way).
+  _dsc_tmp="$(mktemp)" || { echo "pr-create: dsh builder: git diff failed" >&2; return 1; }
+  if ! git diff --name-only -z "$_dsc_mb" HEAD >"$_dsc_tmp" 2>/dev/null; then
+    rm -f "$_dsc_tmp"
+    echo "pr-create: dsh builder: git diff failed" >&2; return 1
+  fi
+  # Refuse CR/newline in paths BEFORE newline-splitting (fail closed).
+  # Raw -z uses NUL separators, so any CR byte is a CR inside a path.
+  _dsc_cr="$(tr -cd '\r' <"$_dsc_tmp" | wc -c)"; _dsc_cr="$(printf '%s' "$_dsc_cr" | tr -d ' ')"
+  if [ "$_dsc_cr" -gt 0 ]; then
+    rm -f "$_dsc_tmp"
+    echo "pr-create: dsh builder refused: CR in path (fail closed)" >&2; return 1
+  fi
+  _dsc_nul="$(tr -cd '\0' <"$_dsc_tmp" | wc -c)"
+  _dsc_nul="$(printf '%s' "$_dsc_nul" | tr -d ' ')"
+  _dsc_files="$(tr '\0' '\n' <"$_dsc_tmp")"
+  rm -f "$_dsc_tmp"
+  if [ -n "$_dsc_files" ]; then
+    _dsc_nl="$(printf '%s\n' "$_dsc_files" | tr -cd '\n' | wc -c)"
+    _dsc_nl="$(printf '%s' "$_dsc_nl" | tr -d ' ')"
+    # Each NUL becomes one newline; more newlines means an embedded newline split one path.
+    if [ "$_dsc_nl" -gt "$_dsc_nul" ]; then
+      echo "pr-create: dsh builder refused: newline in path (fail closed)" >&2; return 1
+    fi
+  fi
+  # Renames/copies: old paths must be scope-checked too (git --name-only lists the new name).
+  _dsc_status="$(git diff --name-status "$_dsc_mb" HEAD 2>/dev/null)" || {
+    echo "pr-create: dsh builder: git diff failed" >&2; return 1; }
+  case "$_dsc_status" in *'"'*)
+    echo "pr-create: dsh builder refused: quoted/special path (fail closed)" >&2; return 1 ;; esac
+  _dsc_olds="$(printf '%s\n' "$_dsc_status" | awk '$1 ~ /^R|^C/ {print $2}' || true)"
+  _dsc_all="$(printf '%s\n%s' "$_dsc_files" "$_dsc_olds" | grep -v '^$' || true)"
+  if [ -z "$_dsc_all" ]; then
+    echo "pr-create: dsh builder refused: empty file list (fail closed)" >&2
+    return 1
+  fi
+  _dsc_bad="$(printf '%s\n' "$_dsc_all" | brain_scope_offenders)"
+  if [ -n "$_dsc_bad" ]; then
+    echo "pr-create: dsh builder refused: out-of-scope files: $(printf '%s' "$_dsc_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  # Symlink (120000) / submodule (160000) / non-regular modes at allowlisted
+  # paths could point outside: HEAD modes must be 100644/100755; missing
+  # (deleted) entries skip.
+  _dsc_mode_bad="$(printf '%s\n' "$_dsc_files" | while IFS= read -r _dsc_f || [ -n "${_dsc_f:-}" ]; do
+    [ -z "${_dsc_f:-}" ] && continue
+    _dsc_entry="$(git ls-tree HEAD -- "$_dsc_f" 2>/dev/null || true)"
+    [ -z "$_dsc_entry" ] && continue
+    _dsc_mode="$(printf '%s' "$_dsc_entry" | awk '{print $1}')"
+    brain_mode_allowed "$_dsc_mode" || printf '%s\n' "$_dsc_f"
+  done)"
+  if [ -n "$_dsc_mode_bad" ]; then
+    echo "pr-create: dsh builder refused: non-regular file modes: $(printf '%s' "$_dsc_mode_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  return 0
+}
+
+if [ "$DSH_REQ" = "1" ]; then
+  # Empty (or whitespace-only) model is refused, never treated as set-and-valid.
+  if [ -z "${DSH_MODEL:-}" ] || [ -z "$(printf '%s' "$DSH_MODEL" | tr -d '[:space:]')" ]; then
+    echo "pr-create: dsh builder refused: model must be non-empty (got: '${DSH_MODEL:-}')" >&2
+    exit 1
+  fi
+  BUILDER="dsh / orchestrator / ${DSH_MODEL}"
+  if ! builder_is_dsh "$BUILDER"; then
+    echo "pr-create: dsh builder refused: model must be non-empty (got: '${DSH_MODEL}')" >&2
+    exit 1
+  fi
+  dsh_scope_check "$BASE" || exit 1
 else
-  BUILDER="orchestrator (platform change) / dsh"
+  if [ -z "${OPENCODE_AGENT:-}" ] || [ -z "${OPENCODE_MODEL:-}" ]; then
+    echo "pr-create: OPENCODE_AGENT and OPENCODE_MODEL are required (both must be set)" >&2
+    exit 64
+  fi
+  BUILDER="opencode / ${OPENCODE_AGENT} / ${OPENCODE_MODEL}"
 fi
+
+footer_value_of() { # <label>: print the "- <label>: <value>" footer value
+  grep -m1 -E "^- $1:" | sed "s/^- $1:[[:space:]]*//;s/[[:space:]]*$//" || true
+}
+
 FOOTER="
 
 ---
@@ -45,7 +153,22 @@ FOOTER="
 - Ticket: ${TICKET}
 "
 case "$BODY" in
-  *"## Agents & models"*) FULL_BODY="$BODY" ;;
+  *"## Agents & models"*)
+    EXIST_BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
+    EXIST_TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
+    if ! builder_ok "$EXIST_BUILDER"; then
+      echo "pr-create: existing footer has bad Builder: '$EXIST_BUILDER' (want 'opencode / <agent> / <model>' or brain-only 'dsh / orchestrator / <model>')" >&2
+      exit 1
+    fi
+    if builder_is_dsh "$EXIST_BUILDER"; then
+      dsh_scope_check "$BASE" || exit 1
+    fi
+    if [ "$EXIST_TICKET" != "$TICKET" ]; then
+      echo "pr-create: existing footer Ticket '$EXIST_TICKET' does not match OPENCODE_TICKET '$TICKET'" >&2
+      exit 1
+    fi
+    FULL_BODY="$BODY" ;;
   *) FULL_BODY="${BODY}${FOOTER}" ;;
 esac
-exec "$ROOT/gh-agent.sh" pr create --repo "$REPO" --base "$BASE" --head "$HEAD" --title "$TITLE" --body "$FULL_BODY"
+GH_AGENT="${GH_AGENT:-$ROOT/gh-agent.sh}"
+exec "$GH_AGENT" pr create --repo "$REPO" --base "$BASE" --head "$HEAD" --title "$TITLE" --body "$FULL_BODY"

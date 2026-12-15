@@ -1,4 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/muse-spark-1.3-contributor"
+  "model": "opencode-go/step-5",
+  "variant": "high"
 }

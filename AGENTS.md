@@ -27,15 +27,17 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 - **Pre-dispatch gate**: run `scripts/dispatch-guard.sh` before every executor launch (validates lane, ticket, task-class, dir/repo, review discipline, flagship reason, smoke-then-batch). Block on failure; never bypass.
 - **Stop rule**: if a request requires anything outside the allowlist, stop. Write a brief, run `scripts/dispatch-guard.sh`, dispatch an executor, and review the result.
 - **Lane discipline**:
-  - Routine implementation, fixes, config, vendoring, docs, CI, tests, and platform setup use the `build` lane (`opencode/models/build.json`, default `muse-spark-1.3-contributor`).
-  - Research and read-only audits use the `audits` lane (`opencode/models/audits.json`).
+  - Routine implementation, fixes, config, vendoring, docs, CI, tests, and platform setup use the `build` lane (`opencode/models/build.json`, default `muse-ember-1.1-free`).
+  - Research and read-only audits use the `audits` lane (`opencode/models/audits.json`, default `muse-ember-1.1-free`).
+  - Structured decisions use the `decisions` lane (`opencode/models/decisions.json`, default `step-5`).
   - Code and PR review uses the `review` lane (`opencode/models/review.json`, default `claude-haiku-5-5`).
-  - The `architect` / `planning` flagship lanes (`gemini-4-argon` default) are reserved for unresolved architecture or a build blocked after a real `build` attempt; they require `--architect-reason/--flagship-reason "<blocker build cannot solve>"`.
+  - The `architect` lane (default `minimax-m4`) is reserved for unresolved architecture or a build blocked after a real `build` attempt and always requires `--architect-reason/--flagship-reason "<blocker build cannot solve>"`. `planning` defaults to `minimax-m4` (no reason needed); any lane resolving to `gemini-4-argon` requires the same reason.
   - Pass `--task-class build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown` on every dispatch.
 - **Review protocol**:
   - Reviewer is always the external `review` lane (then `review-fallback` chain), never `build`, never `architect`.
   - Every open PR enters `review` before new `build` work in that repo.
   - Reviewer model family must differ from the builder model family (`DECISIONS/ADR-005-reviewer-diversity.md`).
+  - Every PR body carries a fail-closed `## Agents & models` footer created by `scripts/pr-create.sh`; `scripts/check-pr-provenance.sh` audits merged PRs and `scripts/pr-merge.sh` stamps the reviewer at merge (refuses `production` base).
   - Platform brain PRs are reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to `build` as fix work, then the orchestrator merges.
 - **Sandbox**: stays `workspace-write`; never `danger-full-access`.
 
@@ -43,7 +45,7 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 
 - **Web search (SearXNG)**: if enabled, use integrated SearXNG MCP tools (`.agents/tools/SEARXNG.md`). Never scrape search engines by hand.
 - **Google Search Console (GSC)**: if enabled, use `scripts/gsc.sh` (`.agents/tools/GSC.md`).
-- **Remote executor runner**: if enabled, use `scripts/remote-opencode-exec.sh` (`.agents/tools/REMOTE_RUNNER.md`) as priority for `build` work when `health` passes.
+- **Remote executor runner**: if enabled, use `scripts/remote-opencode-exec.sh` (`.agents/tools/REMOTE_RUNNER.md`) as priority for `build` work when `health` passes. Remote build runs commit+push `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); read-only `audits`/`architect` lanes may also run remotely and never push; `review`/`planning`/`decisions` stay local.
 - **Outbound notifications & ticket reminders (Telegram / Webhook)**: if enabled, configure `COMMS.md` and `~/.config/<workspace-slug>/agent.env`.
 
 ## Docs style
@@ -57,7 +59,7 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 - **Executor**: `opencode` via `scripts/opencode-exec.sh --lane <lane> --ticket <short> --dir <main-dir> --task-class <class> -- "<brief>"`. Build lanes use the `build` agent; review, planning, decision, and audit lanes use the read-only `plan` agent (edit and bash denied).
 - **Zero worktrees, queued execution**: executors run in the repo main checkout (or platform root for brain tickets) on branch `opencode/<ticket>`. Locally, max 1 executor runs globally and max 1 active task per repo; extra tickets wait in `scripts/repo-queue.sh` (reviews first) and drain via `scripts/queue-pump.sh`.
 - **Fail-closed base**: wrapper refreshes `origin/HEAD`, refuses missing `refs/remotes/origin/<base>`, refuses a branch whose recorded base differs from current `origin/<base>`, and refuses diffs >3000 lines unless `--allow-large-diff`.
-- **One ticket, one branch, one PR**: branch name is `opencode/<ticket>`. Create PRs with `scripts/pr-create.sh` so every PR body ends with `## Agents & models`.
+- **One ticket, one branch, one PR**: branch name is `opencode/<ticket>`. Create PRs with `scripts/pr-create.sh` (fail-closed `## Agents & models` footer; brain-only PRs use `--builder-dsh` and `scripts/brain-builder-scope.sh`), merge `dev` PRs with `scripts/pr-merge.sh`, and audit provenance with `scripts/check-pr-provenance.sh`.
 
 ## Skills
 
@@ -73,3 +75,4 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 - First-time workspace configuration: follow `SETUP.md` (or invoke `.agents/skills/workspace-setup/SKILL.md`).
 - Post-setup boot verification: follow `FIRST_BOOT.md`.
 - Every brain change after setup goes through a reviewed PR. `TICKETS.md` is gitignored operational state.
+- Brain-only PRs use the `dsh / orchestrator / <model>` builder record; `scripts/check-pr-provenance.sh` fails closed on out-of-scope paths.

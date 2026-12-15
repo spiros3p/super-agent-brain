@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode/deepseek-v4.1-flash-free",
-  "variant": "high"
+  "model": "nvidia/minimaxai/minimax-m3.1-flash",
+  "variant": "thinking"
 }
