@@ -27,6 +27,9 @@ EOF
 cat >"$TMP/opencode/models/planning.json" <<'EOF'
 {"agent": "plan", "model": "opencode-go/gemini-4-argon", "variant": "high"}
 EOF
+cat >"$TMP/opencode/models/architect-fallback.json" <<'EOF'
+{"agent": "build", "model": "nvidia/moonshotai/kimi-k3.1-pro", "variant": "high"}
+EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
 
@@ -103,10 +106,13 @@ expect_fail "architect-no-reason" "without --architect-reason" --lane architect 
 expect_pass "architect-ok" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
 # 10. reason on non-flagship fails
 expect_fail "reason-nonflagship" "non-flagship" --lane build --ticket abc-123 --task-class build --dir "$REPO" --architect-reason "x"
+# 10b. architect-fallback lane also requires a reason regardless of model.
+expect_fail "architect-fallback-no-reason" "without --architect-reason" --lane architect-fallback --ticket abc-123 --task-class architecture --dir "$REPO"
+expect_pass "architect-fallback-ok" --lane architect-fallback --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
 # 11. planning (gemini) without reason fails
 expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
 # 12. remote review forbidden
-expect_fail "remote-review" "reviews stay local" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
+expect_fail "remote-review" "refusing remote review dispatch" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
 # 13. remote with --worktree fails (flag removed by ADR-018)
 expect_fail "remote-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
 # 14. remote without repo fails
@@ -287,6 +293,16 @@ if grep -qF -- 'printf "%.0f"' "$HERE/dispatch-guard.sh"; then
 else
   echo "NOT OK: guard misses printf plain count"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+
+# 47. custom provider via workspace.conf ALLOWED_PROVIDERS.
+cat >"$TMP/opencode/models/custom-lane.json" <<'EOF'
+{"agent":"build","model":"acme/m1","variant":"high"}
+EOF
+printf '# ALLOWED_PROVIDERS=acme\n' >>"$TMP/scripts/workspace.conf"
+expect_pass "custom-provider-allowed" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
+printf 'repo|git@example.com:org/repo.git\nsvc|git@example.com:org/svc.git\n' >"$TMP/scripts/workspace.conf"
+expect_fail "custom-provider-unlisted" "unsupported model provider" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
+rm -f "$TMP/opencode/models/custom-lane.json"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

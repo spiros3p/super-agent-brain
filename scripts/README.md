@@ -15,12 +15,15 @@
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
-| `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity |
+| `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
 | `check-brief-secrets.sh` | Scan task briefs for accidental API keys, tokens, or secret literals before dispatch |
-| `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons |
+| `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons; optional PR provenance check with `--repos` / `PROVENANCE_REPOS` |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
 | `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
-| `pr-create.sh` | Create a GitHub PR with the mandatory `## Agents & models` provenance footer |
+| `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer (path-scoped `--builder-dsh` for brain-only PRs) |
+| `pr-merge.sh` | Merge a dev PR after review: stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
+| `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
+| `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
 | `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
 | `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.md` |
@@ -28,7 +31,7 @@
 | `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
-| `remote-opencode-exec.sh` | Optional remote runner client (`.agents/tools/REMOTE_RUNNER.md`) |
+| `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
 
 ## Running the offline test suite
@@ -48,5 +51,9 @@ bash scripts/test-executor-mode.sh
 bash scripts/test-remote-opencode-exec.sh
 bash scripts/auto-merge-deps.test.sh
 bash scripts/autoclose-info-tickets.test.sh
+bash scripts/check-model-routing.test.sh
+bash scripts/test-pr-provenance.sh
+bash scripts/ticket-lib.test.sh
+bash scripts/tests/test-opencode-exec-lock.sh
 bash scripts/tests/test-orchestrator-guard.sh
 ```

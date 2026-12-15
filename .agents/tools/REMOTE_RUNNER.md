@@ -1,24 +1,178 @@
-# Remote opencode runner (optional integration)
+# Remote opencode runner
 
-Offload `build` executor sessions to a remote LAN/tailnet runner via `scripts/remote-opencode-exec.sh` while keeping the local machine light.
-
-## Configuration
-
-- URL: `OPENCODE_RUNNER_URL` (default `http://127.0.0.1:4096` or set in `~/.config/<workspace-slug>/opencode-runner.env`).
-- Auth: Basic `opencode` + password from `OPENCODE_RUNNER_PASSWORD` or `~/.config/<workspace-slug>/opencode-runner.env` (`chmod 600`).
-- Password travels only via `curl -K -` stdin config (never in `argv` or logs).
-- The remote runner holds its own `GITHUB_TOKEN`; local `GH_TOKEN` / `GITHUB_TOKEN` never leave the orchestrator machine.
+Runner at `http://127.0.0.1:4096` (override with `OPENCODE_RUNNER_URL`).
+Auth: Basic `opencode` + password from `OPENCODE_RUNNER_PASSWORD` or
+`~/.config/<workspace-slug>/opencode-runner.env` (0600). Never print the password.
+Password travels only in a curl stdin config (`curl -K -`); never in argv, so
+it never shows in `ps`. Runner holds its own `GITHUB_TOKEN`; never send ours
+(`GH_TOKEN`/`GITHUB_TOKEN` never leave this machine). Residual risk: Basic
+auth travels over the configured HTTP runner URL; run the runner on a trusted
+network or behind a TLS/reverse-proxy tunnel.
 
 ## Commands
 
 ```sh
 scripts/remote-opencode-exec.sh health
-scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-spark-1.3-contributor
-scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-spark-1.3-contributor -- "<task>"
+scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-ember-1.1-free [--variant high]
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1-free [--variant high] [--no-push] --prompt "<task>"
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1-free -- "<task>"
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```
 
-Rules:
-- Remote is `build`-only (`build` / `build-fallback` lanes).
-- Reviews always stay local (`scripts/opencode-exec.sh --lane review`).
-- Run offline contract tests anytime with: `bash scripts/test-remote-opencode-exec.sh`.
+Env: `OPENCODE_RUNNER_MODEL` sets the required model (`--model`
+flag wins; no lane-file default). `OPENCODE_RUNNER_VARIANT` sets the default variant (`--variant`
+flag wins, then lane file `.variant`; empty omitted). Model is required for
+both fetch and run (lane file supplies agent/variant only, never model); missing model exits 64. `OPENCODE_RUNNER_WAIT_TIMEOUT`
+(default 600) is the single deadline for fast-path wait POST plus fallback
+poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
+`OPENCODE_RUNNER_LOCK_DIR` (default `$TMPDIR` or `/tmp`) holds per-repo
+`flock -n` locks. `OPENCODE_EXEC_STATE` (default
+`<platform-root>/.opencode-exec`) holds dispatch log + last-run files.
+
+- `health`: GET `/api/session` probe. Fail closed. Exit 2 if password
+  missing, exit 1 if unreachable/unauthorized.
+- `fetch`: needs `--model` (or `OPENCODE_RUNNER_MODEL`). Session at
+  `/workspace`, sets model+variant, sets agent `build`, prompts `Run fetch-repo
+  <owner/repo> [ref]`, waits, returns `/workspace/...` path on stdout. Holds
+  the per-repo `flock -n` lock (fails fast when busy). Logs one TSV line plus
+  per-ticket last-run. No local clone.
+- `run`: `build`/`build-fallback` plus the read-only `audits`/`architect`
+  lanes (allowed: `build`, `build-fallback`, `audits`, `audits-fallback`,
+  `architect`, `architect-fallback`; rejected with exit 64: `review`,
+  `review-fallback`, `planning`, `planning-fallback`, `decisions`,
+  `decisions-fallback`). Audits/architect run sessions use the `plan`
+  agent (read-only, edit/bash denied). Read-only is true only for the run
+  session: the fetch session and the mandatory main-dir prep session run
+  with the `build` agent (shell allowed) to fetch and safe-attach
+  `opencode/<ticket>`. `--ticket` is required: every run first fetches the repo, then runs
+  a mandatory main-dir prep session at the clone dir (fetch origin, clean
+  check, safe-attach to `opencode/<ticket>` from [ref or BASE derived from origin/HEAD]; returns to BASE before attaching when the tree is clean, so a stale ticket branch cannot wedge the next run; BLOCKED
+  on dirty | wrong-branch (BASE checkout fails) | branch-has-commits), then sessions in the main
+  checkout, sets model+variant, sets the lane agent, prompts the lane-header
+  task, waits, prints the final assistant message + session diff. Holds the
+  per-repo lock. Logs one TSV line plus last-run. The build task session
+  leaves changes uncommitted; then `build`/`build-fallback` runs a second
+  commit+push session in the same clone (agent `build`): stage all, commit
+  `"<lane>(<ticket>): <summary>"`, push `-u origin HEAD`. The push prompt
+  refuses a wrong branch (not `opencode/<ticket>`, or `dev`/`main`/`production`)
+  and empty changes (replies `no changes`, skipped cleanly). The wrapper
+  verifies the push reply carries `opencode/<ticket>` plus the new SHA;
+  otherwise it prints `BLOCKED push` and exits nonzero. After a verified push
+  the local wrapper calls `scripts/pr-create.sh --repo <repo> --base dev
+  --head opencode/<ticket>` (never `production`; never merge; never tag) with
+  the `## Agents & models` footer; an existing PR for the head is reused and
+  its URL reported. Stdout and the dispatch log carry the branch SHA + PR URL.
+  Audits/architect never push (read-only `plan` agent). `--no-push` suppresses
+  push+PR for any lane (diagnostic runs). Remote build output still uses the branch/PR
+  handoff (remote never merges).
+- `review-handoff`: prints final assistant text + raw diff for a session id,
+  then local `git apply` + local review commands. Never applies or merges.
+- Merge path: `scripts/pr-merge.sh <owner/repo> <pr>` (stamps Reviewer from
+  `opencode/models/review.json`, refuses `production` base and any base outside
+  `PR_MERGE_ALLOWED_BASES` (default `dev`), never tags).
+  PRs come from `scripts/pr-create.sh` (fail-closed `## Agents & models`
+  footer: `OPENCODE_AGENT` + `OPENCODE_MODEL` required); audit with
+  `scripts/check-pr-provenance.sh --last 10 <owner/repo>`.
+
+## API contract (exact)
+
+- `POST /api/session` body `{location:{directory}}` (no title, no model).
+  Session id parsed from `data.id` (fallback `.id` only).
+- After EVERY create: `POST /api/session/{id}/model`
+  `{model:{providerID:"<before first />",id:"<after first />",variant?}}`
+  (variant omitted when empty; precedence `--variant` flag, then
+  `OPENCODE_RUNNER_VARIANT`, then lane file `.variant`), then
+  `POST /api/session/{id}/agent` `{agent:"build"|"plan"}` (agent from lane
+  file; fetch uses `build`), then `POST /api/session/{id}/prompt`
+  `{text}` (flat, no wrapper) where text is the lane header (lane, agent,
+  model, variant, ticket, task-class plus build-may-edit/commit or
+  plan-readonly rules) plus the task. Audits/architect run sessions are
+  forced to `plan` even when the lane file declares `build`; fetch and
+  main-dir prep sessions always use `build` (shell allowed).
+- `POST /api/experimental/session/{id}/wait` body `{}` (fast path first, timeout is the
+  remaining single-deadline budget). On HTTP 503/404, curl timeout/failure,
+  or empty/timeout, fall back to polling
+  `GET /api/session/{id}/message?order=desc&limit=10` every
+  `OPENCODE_RUNNER_POLL_INTERVAL` secs (default 3) until a COMPLETE
+  assistant reply (finish stop/completed or status completed with non-empty
+  text; finish tool-calls and streaming partials ignored); on single-deadline
+  timeout die with the session id. Never loops forever. Shared by fetch and run via `wait_session`.
+- Model required for both fetch and run (no lane-file default; lane file
+  supplies agent/variant only): `--model providerID/id` (or
+  `OPENCODE_RUNNER_MODEL`; flag wins). Missing model exits 64. After each
+  session create (fetch session and run session),
+  `POST /api/session/{id}/model`
+  `{model:{providerID:"<before first />",id:"<after first />",variant?}}`.
+  Variant precedence: `--variant`, `OPENCODE_RUNNER_VARIANT`, lane file
+  `.variant`; empty omitted (key absent). Session create never carries a
+  model field. Value without a slash is rejected (exit 64). Allowlist mirrors
+  `opencode-exec.sh` (`opencode-go/*`, `nvidia/*`,
+  `opencode/deepseek-v4.1-flash-free` only; paid `opencode/*` and `glm-5.3`
+  rejected, exit 64). No runner default: every session gets an explicit
+  model. Examples: build `run acme/app --model
+  opencode-go/muse-ember-1.1-free -- "do the thing"`; review/planning/decisions
+  stay local
+  with `opencode-exec.sh --lane review --ticket <short> --dir <main-dir> --task-class review -- "review the change"`. `GET /api/model`
+  lists available models for manual lookup.
+- Poll loop also checks `GET /api/session/{id}/permission` and
+  `/api/session/{id}/form` (`data` arrays) each round. Any pending id
+  aborts nonzero and prints session id + request ids. Remote never
+  auto-approves. Manual recovery: `POST
+  .../permission/{id}/reply` `{decision:once|always|reject}`, `POST
+  .../form/{id}/reply` `{answer:{...}}`,
+  `DELETE .../form/{id}?message=...`.
+- `GET /api/session/{id}/message?order=desc&limit=10` (newest first; the
+  first assistant message wins)
+- `GET /api/vcs/diff?location[directory]=<dir>&mode=working` (directory
+  URL-encoded via `curl --get --data-urlencode 'location[directory]=...' ...
+  --data mode=working`). Response `data[]` holds `{file,patch,...}`; the
+  printed diff is the concatenated `data[].patch` unified diffs for local
+  `git apply`. V1 shapes (old diff endpoints, git mode, `/question`) are
+  gone. `review-handoff` prints the message plus the diff plus local
+  commands.
+- Locks: one `flock -n` lock per repo (`owner_repo` slug) in
+  `OPENCODE_RUNNER_LOCK_DIR`; second holder fails fast (exit 1).
+- Logging: one TSV line per fetch/run in
+  `<state>/dispatch-log.tsv` (columns `ts_epoch ts_iso lane agent model
+  variant ticket task_class reason`, variant `-` when empty) plus
+  per-ticket `last-run.txt` with the session id.
+
+Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
+
+## Offline tests
+
+```sh
+bash scripts/test-remote-opencode-exec.sh
+```
+
+No network. Fixtures in `scripts/remote-opencode-exec.fixtures/` cover
+newest-first order plus content-string, content-array, parts-array,
+info/parts, live `.type` + content-array and v2 `type` + `finish` message
+shapes, plus `data.id` session create, flat
+`{text}` body, `{location:{directory}}` body, `/api/vcs/diff`
+URL-encoding plus `data[].patch` concat, experimental wait fast-path plus
+COMPLETE-only poll fallback
+(partial-then-done, partial timeout, explicit timeout arg, single-deadline
+remaining, worst-case bound, tool-calls-then-stop), `{model:{providerID,id}}`
+slash-split plus variant omit/include plus precedence plus invalid rejection
+plus required-model gates plus allowlist, agent body/POST plus lane
+derivation plus exact build/plan headers, mandatory main-dir prep (branch
+naming, ref default, fixed prompt, path + branch parse + verify, BLOCKED
+dirty/wrong-branch aborts, prep-before-build order, build-task no-commit suffix) plus push delivery (summary/title/prompt exact, build-only push, --no-push suppress, production base refused, reply classify, SHA extract, SHA+PR URL in stdout and log, head-unchanged skips PR, BLOCKED push nonzero) plus
+per-repo slug/lock plus second-holder fail-fast, dispatch-log exact lines plus
+last-run exact content, and review-handoff final/diff/apply/review hints.
+Tests force `OPENCODE_RUNNER_ENV=/nonexistent`
+and unset the password so they can never hit the real runner.
+
+## Dispatch rule
+
+Remote runner is priority for task work when `health` passes (2 attempts x
+5s). Remote build sessions have no global cap; remote runs build/build-fallback plus the read-only audits/architect lanes (plan agent). Local
+opencode stays max 1 globally, max 1 per repo. Fallback to local only on
+unreachable/auth failure. Never run both as priority for one ticket. Local
+path: `scripts/executor-mode.sh ensure-local`, then local opencode CLI
+(`scripts/opencode-exec.sh`); after terminal state/merge run
+`scripts/executor-mode.sh stop-local`. Local executor is ephemeral
+`opencode run`; `opencode-web` stays STOPPED (never start it); `code-server`
+is not touched by this script (status read only). Review protocol unchanged (external `review`
+lane, different family, findings to `build`).

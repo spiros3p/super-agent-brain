@@ -22,18 +22,29 @@
 #   Variant: --variant flag wins, then OPENCODE_RUNNER_VARIANT, then the lane
 #   file .variant (run only; fetch has no lane). Empty variant is omitted.
 #   Session create never carries a model field. No runner default.
-# Agent: derived from the lane file (run) or build (fetch); POST
-#   /api/session/{id}/agent after the model POST, before the prompt.
-# Lanes: remote runs build/build-fallback only; review/planning/architect/
-#   decisions (and fallbacks) exit 64. Model allowlist mirrors opencode-exec.sh.
+# Agent: build lanes use agent build, audits/architect lanes use agent plan
+#   (read-only: the runner's plan agent denies edit/bash); fetch and prep
+#   sessions use build. POST /api/session/{id}/agent after the model POST,
+#   before the prompt.
+# Lanes: remote runs build/build-fallback plus the read-only audits/architect
+#   lanes (and fallbacks) with the plan agent; review/planning/decisions
+#   (and fallbacks) exit 64. Model allowlist mirrors opencode-exec.sh.
 # Main-dir flow (ADR-018, zero worktrees): the remote build runs in the repo
 #   main checkout on branch opencode/<ticket>. Every run first fetches, then
-#   runs a mandatory main-dir prep (fetch, clean check, derive BASE on the
-#   runner, recorded-base refusal, safe-attach to opencode/<ticket> from <ref or derived base>;
-#   BLOCKED on dirty | wrong-base | wrong-branch | branch-has-commits), then builds with
-#   changes left uncommitted for the review handoff. Prep + build prompts
-#   never invent scope. Never commit, never push: work stays uncommitted for
-#   the local review handoff.
+#   runs a mandatory main-dir prep (fetch, derive BASE on the runner,
+#   recorded-base refusal, clean check, re-run-aware branch check (clean
+#   branch already on origin with recorded base may proceed), return to
+#   BASE when clean, safe-attach to opencode/<ticket> from
+#   <ref or derived base>; BLOCKED on dirty | wrong-base | unpushed-commits
+#   | wrong-branch (BASE checkout fails)), then builds.
+#   Build lanes (build/build-fallback) then run a commit+push session in the
+#   same clone (stage all, commit, git push origin opencode/<ticket>) and
+#   the local wrapper verifies the reported branch name, verifies the
+#   reported SHA equals refs/heads/opencode/<ticket> on the remote, and
+#   opens (or reuses) the dev PR via
+#   scripts/pr-create.sh. --no-push suppresses push+PR. Audits/architect stay
+#   read-only and never push. Prep + build prompts never invent scope.
+#   Never merge, never tag, never base=production.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,6 +61,7 @@ STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 LOCK_DIR="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
 LAST_FETCH_SID=""
 LAST_MAINDIR_SID=""
+LAST_PUSH_SID=""
 
 die() { echo "remote-opencode-exec: $*" >&2; exit "${2:-1}"; }
 
@@ -73,13 +85,13 @@ usage() {
 usage:
   remote-opencode-exec.sh health
   remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name]
-  remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] (--prompt <text> | -- <text>)
+  remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] [--no-push] (--prompt <text> | -- <text>)
   remote-opencode-exec.sh review-handoff <session-id> <directory>
 
 examples:
   remote-opencode-exec.sh fetch acme/app --model opencode-go/minimax-m3.1-flash
   remote-opencode-exec.sh run acme/app --ticket abc123 --model opencode-go/minimax-m3.1-flash -- "do the thing"
-  (reviews stay local) opencode-exec.sh --lane review --ticket abc123 --dir <main-dir> --task-class review -- "review the change"
+  (review/planning/decisions stay local) opencode-exec.sh --lane review --ticket abc123 --dir <main-dir> --task-class review -- "review the change"
 
 env:
   OPENCODE_RUNNER_PASSWORD  runner basic-auth password (preferred)
@@ -116,9 +128,12 @@ notes:
     model POST and before the prompt, POST /api/session/{id}/agent
     {agent:"build"|"plan"} (prep sessions use build).
   - Prompt body is {text} (flat, no wrapper) where text is the lane header
-    plus the task. Build header: may edit files and run shell commands on
-    the branch; no commit, leave changes uncommitted for the review handoff;
-    never push/merge/tag. Plan header: read-only, no shell, no edits, no
+    plus the task. Build task header: may edit files and run shell commands
+    on the branch; leave changes uncommitted (a second push session commits
+    and pushes); never merge/tag. Push session header (build lanes only):
+    stage all, commit, git push origin opencode/<ticket> (never HEAD, never
+    --force); refuses wrong branch and empty
+    changes. Plan header: read-only, no shell, no edits, no
     commit. Header carries lane, agent, model, variant, ticket (repo),
     task-class. No extra flags.
   - Wait is POST /api/experimental/session/{id}/wait body {} (fast-path hint only).
@@ -142,20 +157,37 @@ notes:
     fetch-repo, waits, returns the /workspace/... directory path on stdout.
     Logs one TSV line to dispatch-log.tsv plus a per-ticket last-run file.
     Prep for every run is mandatory (see run): fetch, clean check, safe-attach.
-  - run: build lane only (default build; build-fallback allowed). Review,
-    planning, architect, decisions lanes (and fallbacks) are rejected
-    (exit 64); reviews stay local. --ticket is required: every run first
+  - run: build/build-fallback plus the read-only audits/architect lanes
+    (audits/audits-fallback, architect/architect-fallback; default build).
+    Review, planning, decisions lanes (and fallbacks) are rejected
+    (exit 64); review/planning/decisions stay local. --ticket is required: every run first
     fetches the repo, then runs a mandatory main-dir prep session at the
-    clone dir (fetch origin, clean check, derive BASE on the runner, recorded-base
-    refusal, safe-attach to opencode/<ticket> from <ref or derived base>; BLOCKED
-    on dirty | wrong-base | wrong-branch | branch-has-commits),
+    clone dir (fetch origin, derive BASE on the runner, recorded-base
+    refusal, clean check, re-run-aware branch check, return to BASE when clean,
+    safe-attach to opencode/<ticket> from <ref or derived base>; BLOCKED
+    on dirty | wrong-base | unpushed-commits | wrong-branch (BASE checkout fails)),
     then creates a session in the main checkout, sets model+variant, sets
     the lane agent, prompts the lane-header task, waits, prints the final
     assistant message plus the working diff. Holds the per-repo flock -n
-    lock (fails fast when busy). Logs one TSV line plus last-run. No
-    commit happens: the build prompt adds a no-commit rule, work only in
-    this main checkout, leave changes uncommitted for the review handoff.
-    Output returns as the working diff (review-handoff; remote never commits or merges).
+    lock (fails fast when busy). Logs one TSV line plus last-run.
+    Build lanes (build/build-fallback) then run a second commit+push
+    session in the same clone (agent build): stage all, commit
+    "<lane>(<ticket>): <summary>", git push origin opencode/<ticket> (never
+    HEAD, never --force). The push prompt
+    refuses a wrong branch (not opencode/<ticket>, or dev/main/production)
+    and empty changes (replies no changes, skipped cleanly). The wrapper
+    enforces the branch name (reported branch must equal opencode/<ticket>),
+    requires the exact no-changes token (a reply carrying the branch is never
+    a no-op), and verifies the reported SHA equals
+    refs/heads/opencode/<ticket> on the remote via gh-agent api;
+    otherwise it prints BLOCKED push and exits nonzero. After a verified
+    push the local wrapper calls scripts/pr-create.sh --repo <repo>
+    --base dev --head opencode/<ticket> (never production; never merge;
+    never tag) with the ## Agents & models footer; an existing dev-base PR for
+    the head is reused (--base dev lookup, never a production-base PR) and
+    its URL reported. Stdout and the dispatch log carry
+    the branch SHA + PR URL. Audits/architect never push (read-only plan
+    agent). --no-push suppresses push+PR for any lane (diagnostic runs).
   - review-handoff: prints the final assistant text plus the working diff
     for a session id (a /workspace/... main checkout dir), then the
     local git apply + local review commands. Never applies or merges itself.
@@ -311,27 +343,36 @@ maindir_ref_of() {
   printf '%s' "$r"
 }
 
-# Fixed prep prompt: fetch, clean check, safe-attach the main checkout to
-# branch opencode/<ticket> from <explicit ref or auto-derived base> without
-# moving any branch (never -B). Empty ref auto-derives BASE on the runner:
-# refresh origin/HEAD (git remote set-head origin --auto), BASE is the
-# origin/HEAD target; fall back to the ticket branch's recorded base
-# (git config branch.<branch>.opencodeBase); then dev if
+# Fixed prep prompt: fetch, clean check, re-run-aware branch check, return
+# to BASE, safe-attach the main checkout to branch opencode/<ticket> from
+# <explicit ref or auto-derived base> without moving any branch (never -B).
+# Empty ref auto-derives BASE on the runner: refresh origin/HEAD
+# (git remote set-head origin --auto), BASE is the origin/HEAD target with
+# the refs/remotes/origin/ prefix stripped (short branch name, so
+# git checkout BASE never detaches HEAD); fall back to the ticket branch's
+# recorded base (git config branch.<branch>.opencodeBase); then dev if
 # refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE
-# exists. Refuse a recorded-base mismatch like the local wrapper. BLOCKED
-# when dirty, on a recorded-base mismatch, on a different ticket branch, or
-# when the branch has commits not on base. Reply carries the path AND the
-# branch so the local side can verify both. Never commit, never push.
+# exists. Refuse a recorded-base mismatch like the local wrapper. Require a
+# clean tree, then allow a re-run: a CLEAN branch that already exists on
+# origin (refs/remotes/origin/<branch>) with the recorded base equal to BASE
+# may proceed even with commits beyond BASE (fix-up build on the pushed
+# branch); otherwise a branch with commits beyond BASE replies BLOCKED.
+# Then return to BASE before attaching (so a stale ticket branch cannot wedge
+# the next run, and a BLOCKED branch-has-commits reply never leaves the
+# checkout switched). BLOCKED when dirty, on a recorded-base mismatch, when
+# the branch has unpushed commits beyond base, or when the BASE checkout
+# fails (BLOCKED wrong branch). Reply carries the path AND the branch so the
+# local side can verify both. Never commit, never push.
 maindir_prompt_of() {
   local ticket="${1:-}" ref="${2:-}"
   local branch base
   branch="$(maindir_branch_of "$ticket")" || return 64
   base="$(maindir_ref_of "$ref")" || return 64
   if [ -z "$base" ]; then
-    printf 'In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD); if missing, use the ticket branch recorded base (git config branch.%s.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch %s has a recorded base (git config branch.%s.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not %s), do not switch and reply exactly BLOCKED wrong branch. If branch %s has commits not on BASE (git log BASE..%s shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from BASE (git checkout -b %s BASE) and record BASE (git config branch.%s.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch" "$branch"
+    printf '%s' "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.$branch.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch $branch has a recorded base (git config branch.$branch.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch $branch has commits not on BASE (git log BASE..$branch shows output), allow it only when refs/remotes/origin/$branch exists, any recorded base (git config branch.$branch.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/$branch..$branch outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not $branch, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on $branch proceed; else if $branch exists, check it out (git checkout $branch); else create it from BASE (git checkout -b $branch BASE) and record BASE (git config branch.$branch.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
     return 0
   fi
-  printf 'In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not %s), do not switch and reply exactly BLOCKED wrong branch. If branch %s has commits not on %s (git log %s..%s shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on %s proceed; else if %s exists, check it out (git checkout %s); else create it from %s (git checkout -b %s %s) and record it (git config branch.%s.opencodeBase %s). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch.' "$branch" "$branch" "$base" "$base" "$branch" "$branch" "$branch" "$branch" "$base" "$branch" "$base" "$branch" "$base"
+  printf '%s' "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch $branch has commits not on $base (git log $base..$branch shows output), allow it only when refs/remotes/origin/$branch exists, any recorded base (git config branch.$branch.opencodeBase) equals $base, and all branch commits are already on origin (git rev-list --count origin/$branch..$branch outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not $branch, switch to $base (git checkout $base) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on $branch proceed; else if $branch exists, check it out (git checkout $branch); else create it from $base (git checkout -b $branch $base) and record it (git config branch.$branch.opencodeBase $base). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 }
 
 # Newest /workspace/... path in the reply text, trailing punctuation and
@@ -448,7 +489,14 @@ check_model_allowed() {
     opencode-go/*|nvidia/*) return 0 ;;
     opencode/deepseek-v4.1-flash-free) return 0 ;;
     opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
-    *) echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
+    *)
+      local custom_providers prov
+      custom_providers="${ALLOWED_PROVIDERS:-$([ -r "$ROOT/scripts/workspace.conf" ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1 || true)}"
+      prov="${m%%/*}"
+      case ",${custom_providers}," in
+        *",${prov},"*|*",${m},"*) return 0 ;;
+      esac
+      echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
   esac
 }
 
@@ -504,6 +552,156 @@ remote_task_prompt_of() {
   esac
   printf '[remote-runner lane=%s agent=%s model=%s variant=%s ticket=%s task-class=%s]\n%s\n\n%s\n' \
     "$lane" "$agent" "$model" "$vdisplay" "$ticket" "$task_class" "$rules" "$text"
+}
+
+# Commit+push helpers (owner decision 2026-11-30: remote build runs deliver a
+# pushed branch + dev PR; audits/architect stay read-only and never push).
+# Only build/build-fallback push; --no-push suppresses push+PR for any lane.
+lane_allows_push() {
+  case "${1:-}" in
+    build|build-fallback) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# One-line commit summary: first non-empty line of the task reply (or the
+# ticket when empty), single-spaced, capped at 72 chars.
+push_summary_of() {
+  local text="${1:-}" fallback="${2:-}"
+  local line
+  line="$(printf '%s' "$text" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q;}')"
+  [ -n "$line" ] || line="$fallback"
+  line="$(printf '%s' "$line" | LC_ALL=C tr -cd 'A-Za-z0-9 .,:/()#&_+-')"
+  line="$(printf '%s' "$line" | tr '\t' ' ' | tr -s ' ' | sed 's/^ //;s/ $//')"
+  printf '%.72s' "$line"
+}
+
+# Commit title: <lane>(<ticket>): <summary>.
+push_title_of() {
+  local lane="${1:-}" ticket="${2:-}" summary="${3:-}"
+  printf '%s(%s): %s' "$lane" "$ticket" "$summary"
+}
+
+# Fixed push-session prompt for the same clone (agent build). Stages all,
+# commits with the lane(ticket) title, pushes the explicit branch name.
+# Refuses a wrong branch (not opencode/<ticket>, or dev/main/production) and
+# empty changes (replies no changes, skipped cleanly). Never force-pushes,
+# merges/tags/bases.
+push_prompt_of() {
+  local ticket="${1:-}" lane="${2:-}" summary="${3:-}"
+  local branch title
+  branch="$(maindir_branch_of "$ticket")" || return 64
+  case "$lane" in
+    build|build-fallback) ;;
+    *) echo "remote-opencode-exec: push lane must be build/build-fallback (got '$lane')" >&2; return 64 ;;
+  esac
+  title="$(push_title_of "$lane" "$ticket" "$summary")"
+  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).' \
+    "$branch" "$branch" "$title" "$branch"
+}
+
+# PR base guard: never production.
+pr_base_check() {
+  case "${1:-}" in
+    production) echo "remote-opencode-exec: PR base must never be production" >&2; return 64 ;;
+    "") echo "remote-opencode-exec: PR base is required" >&2; return 64 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Classify a push-session reply: no-changes | blocked | pushed | unknown.
+# no-changes is the EXACT reply token (trimmed, case-insensitive): a reply
+# that also carries the opencode/<ticket> branch token is pushed, never a
+# no-op. BLOCKED wins over everything. pushed requires the opencode/<ticket>
+# branch token; anything without it (or with BLOCKED) fails verification.
+classify_push_reply() {
+  local msg="${1:-}" ticket="${2:-}"
+  case "$msg" in
+    *BLOCKED*) printf 'blocked'; return 0 ;;
+  esac
+  local branch
+  branch="$(maindir_branch_of "$ticket" 2>/dev/null)" || { printf 'unknown'; return 0; }
+  case "$msg" in
+    *"$branch"*) printf 'pushed'; return 0 ;;
+  esac
+  local trimmed lowered
+  trimmed="$(printf '%s' "$msg" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  lowered="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
+  if [ "$lowered" = "no changes" ]; then printf 'no-changes'; return 0; fi
+  printf 'unknown'; return 0
+}
+
+# First hex SHA in a push reply (40-hex full, else 7-40 short).
+push_sha_of() {
+  local msg="${1:-}" sha
+  sha="$(printf '%s' "$msg" | grep -oE '[0-9a-f]{40}' | head -n 1 || true)"
+  if [ -z "$sha" ]; then
+    sha="$(printf '%s' "$msg" | grep -oE '[0-9a-f]{7,40}' | head -n 1 || true)"
+  fi
+  printf '%s' "$sha"
+}
+
+# Existing PR URL for a head on the dev base only (empty when none).
+# --base dev is always passed so an open PR to another base (e.g.
+# production) is never reused. Stubbed in offline tests.
+pr_url_for_head() {
+  local repo="$1" head="$2"
+  "$SCRIPT_DIR/gh-agent.sh" pr list --repo "$repo" --head "$head" --base dev --json url \
+    --jq '.[0].url // empty' 2>/dev/null || true
+}
+
+# Remote SHA of refs/heads/<branch> (opencode/<ticket> includes its slash).
+# Verified after the push session: the reported SHA must equal the remote
+# ref, otherwise the push did not land (stale/old SHA rejected).
+remote_sha_of() {
+  local repo="$1" branch="$2"
+  "$SCRIPT_DIR/gh-agent.sh" api "repos/$repo/git/ref/heads/$branch" \
+    --jq '.object.sha // empty' 2>/dev/null || true
+}
+
+# True when the remote ref for <branch> equals <sha>.
+verify_push_sha() {
+  local repo="${1:-}" branch="${2:-}" sha="${3:-}"
+  [ -n "$repo" ] && [ -n "$branch" ] && [ -n "$sha" ] || return 1
+  case "$sha" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  local len="${#sha}"
+  [ "$len" -ge 7 ] && [ "$len" -le 40 ] || return 1
+  local remote
+  remote="$(remote_sha_of "$repo" "$branch")"
+  [ -n "$remote" ] || return 1
+  if [ "$len" -eq 40 ]; then
+    [ "$remote" = "$sha" ] && return 0
+    return 1
+  fi
+  case "$remote" in
+    "$sha"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Shared commit+push session in the same clone (agent build). Prints the full
+# push reply on stdout; sid in LAST_PUSH_SID. Returns the wait code.
+do_push_commit() {
+  local dir="$1" ticket="${2:-}" lane="${3:-}" model="${4:-}" variant="${5:-}" summary="${6:-}"
+  maindir_branch_of "$ticket" >/dev/null || return 64
+  local prompt sid msg
+  prompt="$(push_prompt_of "$ticket" "$lane" "$summary")" || return 64
+  check_prompt_for_secrets "$prompt" || return 64
+  sid="$(create_session "$dir")"
+  LAST_PUSH_SID="$sid"
+  set_session_model "$sid" "$model" "$variant"
+  set_session_agent "$sid" "build"
+  send_prompt "$sid" "$prompt"
+  wait_session "$sid" || return $?
+  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  if [ -z "$msg" ]; then
+    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  fi
+  [ -n "$msg" ] || die "push: empty assistant reply (session $sid)" 1
+  printf '%s' "$msg"
 }
 
 # Pending permission/form request ids. Reads a GET
@@ -771,7 +969,8 @@ do_fetch_repo() {
 # Shared main-dir prep: session at the clone dir, fixed prep prompt, wait
 # for COMPLETE, parse + verify the main checkout path AND the branch.
 # Handles the already-attached case via the prompt: on the right branch
-# proceed; clean attach without moving it; dirty, wrong-branch, or diverged
+# proceed; when clean but on a stale ticket branch, return to BASE before
+# attaching; dirty, recorded-base mismatch, BASE-checkout failure, or diverged
 # branch replies BLOCKED (no edits, abort here). No edits, no commit.
 # Returns "<sid> <main-dir>" on stdout.
 do_prepare_maindir() {
@@ -889,7 +1088,7 @@ cmd_fetch() {
 cmd_run() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
-  local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag=""
+  local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag="" architect_reason="" no_push=0
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
     case "$1" in
@@ -913,7 +1112,12 @@ cmd_run() {
       --model=*) model="${1#--model=}"; shift ;;
       --variant) variant_flag="${2:?--variant needs a value}"; shift 2 ;;
       --variant=*) variant_flag="${1#--variant=}"; shift ;;
+      --architect-reason) architect_reason="${2:?--architect-reason needs a value}"; shift 2 ;; # enforced below; never sent
+      --architect-reason=*) architect_reason="${1#--architect-reason=}"; shift ;;
+      --flagship-reason) architect_reason="${2:?--flagship-reason needs a value}"; shift 2 ;; # alias, same handling
+      --flagship-reason=*) architect_reason="${1#--flagship-reason=}"; shift ;;
       --worktree) echo "remote-opencode-exec: --worktree removed by ADR-018 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
+      --no-push) no_push=1; shift ;;
       --ticket) ticket_flag="${2:?--ticket needs a value}"; shift 2 ;;
       --ticket=*) ticket_flag="${1#--ticket=}"; shift ;;
       --) shift; prompt="$*"; break ;;
@@ -923,8 +1127,8 @@ cmd_run() {
     esac
   done
   case "$lane" in
-    build|build-fallback) ;;
-    *) echo "remote-opencode-exec: remote runs build lane only (lane=$lane); reviews stay local (scripts/opencode-exec.sh --lane review)" >&2; exit 64 ;;
+    build|build-fallback|audits|audits-fallback|architect|architect-fallback) ;;
+    *) echo "remote-opencode-exec: remote allows build/build-fallback plus the read-only audits/architect lanes (lane=$lane); review/planning/decisions stay local (scripts/opencode-exec.sh --lane review)" >&2; exit 64 ;;
   esac
   case "$repo" in
     */*) ;;
@@ -937,11 +1141,32 @@ cmd_run() {
     *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
   esac
   check_model_allowed "$model" || exit 64
+  REASON_TRIMMED="${architect_reason//[[:space:]]/}"
+  if [[ "$architect_reason" == *[[:cntrl:]]* ]]; then
+    echo "remote-opencode-exec: refusing flagship reason with control characters or newline" >&2; exit 64
+  fi
+  IS_FLAGSHIP=0
+  MODEL_LOWER="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
+  case "$MODEL_LOWER" in *gemini-4-argon*) IS_FLAGSHIP=1 ;; esac
+  NEEDS_REASON=0
+  case "$lane" in architect|architect-*) NEEDS_REASON=1 ;; esac
+  [ "$IS_FLAGSHIP" = "1" ] && NEEDS_REASON=1
+  if [ "$NEEDS_REASON" = "1" ] && [ -z "$REASON_TRIMMED" ]; then
+    echo "remote-opencode-exec: refusing flagship/architect dispatch without --architect-reason/--flagship-reason: name the build blocker" >&2; exit 64
+  fi
+  if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
+    echo "remote-opencode-exec: refusing --architect-reason/--flagship-reason on non-flagship run (lane=$lane model=$model)" >&2; exit 64
+  fi
   local lane_file agent lane_variant variant full_prompt
   lane_file="$(lane_file_of "$lane")"
   [ -f "$lane_file" ] || { echo "remote-opencode-exec: unknown lane: $lane (missing $lane_file)" >&2; exit 64; }
   agent="$(lane_agent_of "$lane")"
   [ -n "$agent" ] || agent="build"
+  # Read-only lanes always run with the plan agent (edit/bash denied),
+  # even when the lane file declares build (architect family does).
+  case "$lane" in
+    audits|audits-fallback|architect|architect-fallback) agent="plan" ;;
+  esac
   case "$agent" in
     build|plan) ;;
     *) echo "remote-opencode-exec: lane $lane has bad agent: $agent" >&2; exit 64 ;;
@@ -998,8 +1223,93 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     printf '\n--- diff (session %s) ---\n' "$sid"
     printf '%s\n' "$diff"
   fi
-  log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" ""
-  write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+  # Read-only lanes and --no-push stop here (no commit, no push, no PR).
+  if [ "$no_push" -eq 1 ] || ! lane_allows_push "$lane"; then
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" ""
+    write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+    return 0
+  fi
+  # Build lanes: commit+push session in the same clone, verify, open dev PR.
+  local summary push_msg push_state push_sha branch reported_branch pr_base pr_head pr_title pr_body pr_url
+  summary="$(push_summary_of "$msg" "$ticket_flag")"
+  [ -n "$summary" ] || summary="$ticket_flag"
+  push_msg="$(do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
+    local push_code=$?
+    if [ "$push_code" -eq 2 ]; then
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+    else
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-timeout"
+    fi
+    return "$push_code"
+  }
+  printf '\n--- push (session %s) ---\n%s\n' "$LAST_PUSH_SID" "$push_msg"
+  push_state="$(classify_push_reply "$push_msg" "$ticket_flag")"
+  branch="$(maindir_branch_of "$ticket_flag")"
+  # Wrapper branch-name enforcement (not just the prompt text): any push
+  # reply carrying an opencode/ branch token must name opencode/<ticket>.
+  # Runs before the state switch so a wrong-branch reply can never pass as
+  # unknown/pushed on prompt text alone.
+  reported_branch="$(printf '%s' "$push_msg" | maindir_branch_of_text)"
+  if [ -n "$reported_branch" ]; then
+    if ! maindir_verify_branch "$ticket_flag" "$reported_branch" >/dev/null 2>&1; then
+      printf '%s\n' "$push_msg" >&2
+      echo "remote-opencode-exec: BLOCKED push (wrong branch in push reply, session $LAST_PUSH_SID)" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      return 1
+    fi
+  fi
+  case "$push_state" in
+    no-changes)
+      printf 'no changes (nothing to push)\n'
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "no-changes"
+      write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+      return 0 ;;
+    pushed) ;;
+    *)
+      printf '%s\n' "$push_msg" >&2
+      echo "remote-opencode-exec: BLOCKED push (session $LAST_PUSH_SID)" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      return 1 ;;
+  esac
+  push_sha="$(push_sha_of "$push_msg")"
+  if [ -z "$push_sha" ]; then
+    printf '%s\n' "$push_msg" >&2
+    echo "remote-opencode-exec: BLOCKED push (no SHA in push reply, session $LAST_PUSH_SID)" >&2
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    return 1
+  fi
+  # Remote verification: the reported SHA must equal
+  # refs/heads/<branch> on origin. A stale/old SHA means the push did not land.
+  if ! verify_push_sha "$repo" "$branch" "$push_sha"; then
+    printf '%s\n' "$push_msg" >&2
+    echo "remote-opencode-exec: BLOCKED push (remote ref mismatch for $branch sha $push_sha, session $LAST_PUSH_SID)" >&2
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    return 1
+  fi
+  pr_base="dev"
+  pr_base_check "$pr_base" || exit 64
+  pr_head="$branch"
+  pr_title="$(push_title_of "$lane" "$ticket_flag" "$summary")"
+  pr_body="Remote $lane build for ticket $ticket_flag (session $sid, push session $LAST_PUSH_SID). Branch $branch SHA $push_sha."
+  check_prompt_for_secrets "$pr_title $pr_body" || exit 64
+  pr_url="$(pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
+  if [ -z "$pr_url" ]; then
+    local pr_code=0
+    pr_url="$(OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")" || pr_code=$?
+    if [ "$pr_code" -ne 0 ]; then
+      echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      return 1
+    fi
+  fi
+  if [ -z "$pr_url" ]; then
+    echo "remote-opencode-exec: BLOCKED push (PR creation failed for $pr_head)" >&2
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    return 1
+  fi
+  printf 'branch %s sha %s\nPR %s\n' "$branch" "$push_sha" "$pr_url"
+  log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "pushed $push_sha $pr_url"
+  write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "build"
 }
 
 cmd_review_handoff() {

@@ -62,9 +62,37 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-review-rejected" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane planning-fallback -- 'do it' 2>&1)"; code=$?
 check "lane-planning-fallback-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane decisions --ticket t1 --model opencode-go/muse-spark-1.3-contributor -- 'do it' 2>&1)"; code=$?
+check "lane-decisions-rejected" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build -- 'do it' 2>&1)"; code=$?
-set -e
 check "lane-build-model-required" "$code" "64"  # no model: required even when lane gate passes
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane audits --ticket t1 --model opencode-go/muse-spark-1.3-contributor -- 'do it' 2>&1)"; code=$?
+check "lane-audits-accepted" "$code" "2"  # 2 = password missing, lane + model + ticket gates passed
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
+check "lane-architect-accepted-with-reason" "$code" "2"  # 2 = password missing, lane + reason gates passed
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+check "lane-architect-requires-reason" "$code" "64"
+case "$out" in *"refusing flagship/architect dispatch without"*) check "lane-architect-requires-reason-msg" "yes" "yes" ;; *) check "lane-architect-requires-reason-msg" "$out" "*refusing flagship/architect dispatch without*" ;; esac
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
+check "lane-architect-fallback-requires-reason" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --architect-reason "blocker build cannot solve" --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
+check "lane-architect-fallback-accepted-with-reason" "$code" "2"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
+check "gemini-requires-reason" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/minimax-m3.1-flash --architect-reason "x" -- 'do it' 2>&1)"; code=$?
+check "reason-rejected-on-non-flagship" "$code" "64"
+case "$out" in *"refusing --architect-reason/--flagship-reason on non-flagship"*) check "reason-rejected-msg" "yes" "yes" ;; *) check "reason-rejected-msg" "$out" "*refusing --architect-reason/--flagship-reason on non-flagship*" ;; esac
+tmp_custom="$(mktemp -d)"
+mkdir -p "$tmp_custom/scripts" "$tmp_custom/opencode/models"
+printf '# ALLOWED_PROVIDERS=acme\n' >"$tmp_custom/scripts/workspace.conf"
+cp "$HERE/../opencode/models/build.json" "$tmp_custom/opencode/models/build.json"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_EXEC_ROOT="$tmp_custom" bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model acme/m1 -- 'do it' 2>&1)"; code=$?
+check "remote-custom-provider-allowed" "$code" "2"
+printf '# WORKSPACE_SLUG=test\n' >"$tmp_custom/scripts/workspace.conf"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_EXEC_ROOT="$tmp_custom" bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model acme/m1 -- 'do it' 2>&1)"; code=$?
+check "remote-custom-provider-unlisted" "$code" "64"
+rm -rf "$tmp_custom"
+set -e
 
 # 10. Password escaping in curl stdin config (never argv).
 RUNNER_PASS='a"b\c' got="$(RUNNER_PASS='a"b\c' auth_config)"
@@ -573,9 +601,9 @@ check "variant-dash-normalized-empty" \
 check "lane-variant-build-fallback" \
   "$(lane_variant_of build-fallback)" \
   "high"
-check "lane-variant-build-empty" \
+check "lane-variant-build-high" \
   "$(lane_variant_of build)" \
-  ""
+  "high"
 
 # CLI accepts --variant (gate passes to password stage, exit 2).
 set +e
@@ -607,12 +635,29 @@ check "agent-post-path-and-body" "$captured" \
 check "lane-agent-build" \
   "$(lane_agent_of build)" \
   "build"
+check "lane-agent-audits" \
+  "$(lane_agent_of audits)" \
+  "plan"
+check "lane-agent-architect-file-build" \
+  "$(lane_agent_of architect)" \
+  "build"  # file declares build; cmd_run forces plan for the run session
 check "task-header-build-exact" \
   "$(remote_task_prompt_of build build opencode-go/muse-spark-1.3-contributor high acme/app build "do the thing")" \
   "$(cat "$FIX/task-header-build.txt")"
 check "task-header-plan-exact" \
   "$(remote_task_prompt_of build plan opencode-go/muse-spark-1.3-contributor "" acme/app build "do the thing")" \
   "$(cat "$FIX/task-header-plan.txt")"
+check "task-header-audits-agent-plan" \
+  "$(remote_task_prompt_of audits plan opencode-go/muse-spark-1.3-contributor "" acme/app build "do the thing" | head -n 1)" \
+  "[remote-runner lane=audits agent=plan model=opencode-go/muse-spark-1.3-contributor variant=- ticket=acme/app task-class=build]"
+case "$(remote_task_prompt_of audits plan m v acme/app build "t")" in
+  *"Read-only"*) check "task-header-audits-readonly" "yes" "yes" ;;
+  *) check "task-header-audits-readonly" "missing" "Read-only" ;;
+esac
+case "$(remote_task_prompt_of architect plan m v acme/app build "t")" in
+  *"lane=architect agent=plan"*) check "task-header-architect-agent-plan" "yes" "yes" ;;
+  *) check "task-header-architect-agent-plan" "$(remote_task_prompt_of architect plan m v acme/app build "t" | head -n 1)" "*lane=architect agent=plan*" ;;
+esac
 case "$(remote_task_prompt_of build build m v acme/app build "t")" in
   *"may edit files"*) check "task-header-build-may-edit" "yes" "yes" ;;
   *) check "task-header-build-may-edit" "missing" "may edit files" ;;
@@ -971,7 +1016,7 @@ check "maindir-ref-passthrough" \
   "release/1.2"
 check "maindir-prompt-exact-ref" \
   "$(maindir_prompt_of abc123 "release/1.2")" \
-  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not opencode/abc123), do not switch and reply exactly BLOCKED wrong branch. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals release/1.2, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to release/1.2 (git checkout release/1.2) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 # auto-derive (empty ref): never silently assume dev on a main repo.
 case "$(maindir_prompt_of abc123 "")" in
   *"Derive BASE"*"refs/remotes/origin/HEAD"*"recorded base"*) check "maindir-prompt-auto-derives-base" "yes" "yes" ;;
@@ -987,15 +1032,15 @@ case "$(maindir_prompt_of abc123 "")" in
 esac
 check "maindir-prompt-exact-auto" \
   "$(maindir_prompt_of abc123 "")" \
-  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. Check the current branch: if it is a different ticket branch (opencode/<other>, not opencode/abc123), do not switch and reply exactly BLOCKED wrong branch. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), do not edit anything and reply exactly BLOCKED branch has commits. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
 case "$(maindir_prompt_of abc123 "")" in
   *"BLOCKED wrong base"*) check "maindir-prompt-auto-recorded-refusal" "yes" "yes" ;;
   *) check "maindir-prompt-auto-recorded-refusal" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong base*" ;;
 esac
-if grep -q "push opencode/" "$HERE/remote-opencode-exec.sh"; then
-  check "remote-no-local-push-instruction" "leaked-push" "no-push"
+if grep -q -- "--no-push" "$HERE/remote-opencode-exec.sh" && grep -q "no_push=1" "$HERE/remote-opencode-exec.sh"; then
+  check "remote-no-push-flag-wired" "yes" "yes"
 else
-  check "remote-no-local-push-instruction" "yes" "yes"
+  check "remote-no-push-flag-wired" "no" "yes"
 fi
 case "$(maindir_prompt_of abc123 "")" in
   *"BLOCKED"*"main checkout"*"branch"*) check "maindir-prompt-blocked-and-branch" "yes" "yes" ;;
@@ -1155,6 +1200,14 @@ case "$(maindir_prompt_of abc123 "")" in
   *"BLOCKED wrong branch"*) check "maindir-prompt-wrong-branch" "yes" "yes" ;;
   *) check "maindir-prompt-wrong-branch" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong branch*" ;;
 esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"switch to BASE (git checkout BASE)"*) check "maindir-prompt-checkout-base-auto" "yes" "yes" ;;
+  *) check "maindir-prompt-checkout-base-auto" "$(maindir_prompt_of abc123 "")" "*switch to BASE (git checkout BASE)*" ;;
+esac
+case "$(maindir_prompt_of abc123 "release/1.2")" in
+  *"switch to release/1.2 (git checkout release/1.2)"*) check "maindir-prompt-checkout-base-ref" "yes" "yes" ;;
+  *) check "maindir-prompt-checkout-base-ref" "$(maindir_prompt_of abc123 "release/1.2")" "*switch to release/1.2 (git checkout release/1.2)*" ;;
+esac
 set +e
 tmp_prep_blocked_state="$(mktemp -d)"
 (
@@ -1207,6 +1260,7 @@ run_wt_state="$(mktemp -d)"
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
+  lane_allows_push() { return 1; } # force legacy no-push path for this prep-order test
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >/dev/null 2>&1
 ); code=$?
 set -e
@@ -1336,6 +1390,379 @@ set +e
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing, no secrets" 2>&1)"; code=$?
 set -e
 check "run-clean-passes-secret-gate" "$code" "2"
+
+# 35. Commit+push delivery (owner decision 2026-11-30): build runs push the
+# ticket branch and open the dev PR; audits/architect never push; --no-push
+# suppresses; production base refused; head-unchanged skips PR.
+check "push-summary-first-line" \
+  "$(push_summary_of "$(printf 'second line\n\nfirst thought\n')" "")" \
+  "second line"
+check "push-summary-trims-and-caps" \
+  "$(push_summary_of "  padded summary  " "")" \
+  "padded summary"
+check "push-summary-falls-back-to-ticket" \
+  "$(push_summary_of "" "t9")" \
+  "t9"
+check "push-summary-sanitizes" \
+  "$(push_summary_of 'fix "x" `y`' "")" \
+  "fix x y"
+check "push-title-format" \
+  "$(push_title_of build t1 "fix login")" \
+  "build(t1): fix login"
+check "push-prompt-exact" \
+  "$(push_prompt_of t1 build "fix login")" \
+  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).'
+case "$(push_prompt_of t1 build "x")" in
+  *git\ push\ origin\ opencode/t1*) check "push-prompt-push-intent" "yes" "yes" ;;
+  *) check "push-prompt-push-intent" "$(push_prompt_of t1 build "x")" "*git push origin opencode/t1*" ;;
+esac
+case "$(push_prompt_of t1 build "x")" in
+  *"--force"*) check "push-prompt-no-force" "yes" "yes" ;;
+  *) check "push-prompt-no-force" "$(push_prompt_of t1 build "x")" "*--force*" ;;
+esac
+case "$(push_prompt_of t1 build "x")" in
+  *"origin HEAD"*) check "push-prompt-never-head" "uses-HEAD" "no-HEAD" ;;
+  *) check "push-prompt-never-head" "yes" "yes" ;;
+esac
+push_refuse_prompt="$(push_prompt_of t1 build "x")"
+case "$push_refuse_prompt" in
+  *dev*main*production*) has_branches=yes ;; *) has_branches=no ;;
+esac
+case "$push_refuse_prompt" in
+  *no\ changes*) has_nochanges=yes ;; *) has_nochanges=no ;;
+esac
+check "push-prompt-refuses-branches-and-empty" "$has_branches+$has_nochanges" "yes+yes"
+set +e
+push_prompt_of t1 audits "x" >/dev/null 2>&1; code=$?
+set -e
+check "push-prompt-non-build-lane-rejected" "$code" "64"
+lane_allows_push build; code=$?
+check "push-allowed-build" "$code" "0"
+set +e
+lane_allows_push build-fallback; code=$?
+set -e
+check "push-allowed-build-fallback" "$code" "0"
+set +e
+lane_allows_push audits >/dev/null 2>&1; code=$?
+set -e
+check "push-denied-audits" "$code" "1"
+set +e
+lane_allows_push architect >/dev/null 2>&1; code=$?
+set -e
+check "push-denied-architect" "$code" "1"
+set +e
+pr_base_check dev >/dev/null 2>&1; code=$?
+set -e
+check "pr-base-dev-allowed" "$code" "0"
+set +e
+pr_base_check production >/dev/null 2>&1; code=$?
+set -e
+check "pr-base-production-refused" "$code" "64"
+check "push-classify-pushed" \
+  "$(classify_push_reply "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01" t1)" \
+  "pushed"
+check "push-classify-no-changes" \
+  "$(classify_push_reply "no changes" t1)" \
+  "no-changes"
+check "push-classify-blocked" \
+  "$(classify_push_reply "BLOCKED wrong branch" t1)" \
+  "blocked"
+check "push-classify-unknown-no-branch" \
+  "$(classify_push_reply "all done, nothing here" t1)" \
+  "unknown"
+check "push-sha-extract" \
+  "$(push_sha_of "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01")" \
+  "abcdef0123456789abcdef0123456789abcdef01"
+# --no-push is accepted at the gate stage (exit 2 = password missing).
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --no-push --model opencode-go/minimax-m3.1-flash -- "do it" 2>&1)"; code=$?
+set -e
+check "run-no-push-flag-accepted" "$code" "2"
+# --no-push suppresses the push session (stubbed run: build prompt only).
+set +e
+run_nopush_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_nopush_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'build-sid-9'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { printf '%s' "$2" >>"$RUN_WT_STATE/prompts.txt"; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'PUSH-SHOULD-NOT-HAPPEN' >>"$RUN_WT_STATE/push-probe"; printf 'no changes'; return 0; }
+  cmd_run "owner/repo" --ticket t1 --no-push --model opencode-go/minimax-m3.1-flash -- "do the thing" >/dev/null 2>&1
+); code=$?
+set -e
+check "run-no-push-exit-zero" "$code" "0"
+if [ -f "$run_nopush_state/push-probe" ]; then
+  check "run-no-push-suppresses-push" "pushed" "suppressed"
+else
+  check "run-no-push-suppresses-push" "suppressed" "suppressed"
+fi
+rm -rf "$run_nopush_state"
+# Build run passes push intent: stubbed push session sees the push prompt.
+set +e
+run_push_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_push_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { printf '%s' "$7" >"$RUN_WT_STATE/reason.txt"; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-%s' "$1" | tr '/' '_'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { printf '%s\n---PROMPT---\n' "$2" >>"$RUN_WT_STATE/prompts.txt"; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() {
+    if grep -q "stage all changes" "$RUN_WT_STATE/prompts.txt" 2>/dev/null; then
+      printf 'branch opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'
+    else
+      printf 'did the work'
+    fi
+  }
+  fetch_diff() { printf ''; }
+  remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }
+  pr_url_for_head() { printf ''; }
+  # stub the real pr-create script via SCRIPT_DIR shim
+  mkdir -p "$RUN_WT_STATE/bin"
+  printf '#!/usr/bin/env bash\nprintf "https://github.com/owner/repo/pull/999"\n' >"$RUN_WT_STATE/bin/pr-create.sh"
+  chmod +x "$RUN_WT_STATE/bin/pr-create.sh"
+  SCRIPT_DIR="$RUN_WT_STATE/bin" cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
+); code=$?
+set -e
+check "run-build-push-exit-zero" "$code" "0"
+case "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" in
+  *git\ push\ origin\ opencode/t1*) check "run-build-push-intent-in-prompt" "yes" "yes" ;;
+  *) check "run-build-push-intent-in-prompt" "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" "*push intent*" ;;
+esac
+case "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" in
+  *"origin HEAD"*) check "run-build-push-never-head" "uses-HEAD" "no-HEAD" ;;
+  *) check "run-build-push-never-head" "yes" "yes" ;;
+esac
+case "$(cat "$run_push_state/out.txt" 2>/dev/null)" in
+  *"abcdef0123456789abcdef0123456789abcdef01"*pull/999*) check "run-build-reports-sha-and-pr" "yes" "yes" ;;
+  *) check "run-build-reports-sha-and-pr" "$(cat "$run_push_state/out.txt" 2>/dev/null)" "*sha*pr*" ;;
+esac
+case "$(cat "$run_push_state/reason.txt" 2>/dev/null)" in
+  *abcdef0123456789abcdef0123456789abcdef01*pull/999*) check "run-build-logs-sha-and-pr" "yes" "yes" ;;
+  *) check "run-build-logs-sha-and-pr" "$(cat "$run_push_state/reason.txt" 2>/dev/null)" "*sha*pr*" ;;
+esac
+rm -rf "$run_push_state"
+# Head unchanged: "no changes" push reply skips PR creation.
+set +e
+run_nc_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_nc_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { printf '%s' "$7" >"$RUN_WT_STATE/reason.txt"; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'no changes'; }
+  pr_url_for_head() { printf 'SHOULD-NOT-CHECK'; return 0; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
+); code=$?
+set -e
+check "run-no-changes-exit-zero" "$code" "0"
+case "$(cat "$run_nc_state/out.txt")" in
+  *"no changes"*) check "run-no-changes-reports-skip" "yes" "yes" ;;
+  *) check "run-no-changes-reports-skip" "$(cat "$run_nc_state/out.txt")" "*no changes*" ;;
+esac
+check "run-no-changes-logs-reason" "$(cat "$run_nc_state/reason.txt")" "no-changes"
+rm -rf "$run_nc_state"
+# Push verification failure prints BLOCKED push and exits nonzero.
+set +e
+(
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'something without the branch token'; }
+  out_tmp="$(mktemp)"
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
+  code=$?
+  out="$(cat "$out_tmp")"
+  rm -f "$out_tmp"
+  case "$out" in
+    *"BLOCKED push"*) check "run-push-failed-blocked-message" "yes" "yes" ;;
+    *) check "run-push-failed-blocked-message" "$out" "*BLOCKED push*" ;;
+  esac
+  check "run-push-failed-nonzero" "$code" "1"
+); set -e
+
+# Round 2: remote-verified push, dev-only PR reuse, wrapper branch
+# enforcement, re-run-safe prep.
+check "push-classify-pushed-then-no-changes" \
+  "$(classify_push_reply "branch opencode/t1 abcdef0123456789abcdef0123456789abcdef01 no changes" t1)" \
+  "pushed"
+check "push-classify-exact-no-changes-trimmed" \
+  "$(classify_push_reply "  No Changes  " t1)" \
+  "no-changes"
+check "push-classify-no-changes-period-not-exact" \
+  "$(classify_push_reply "no changes." t1)" \
+  "unknown"
+# Remote SHA verification: match passes, mismatch/empty fails.
+check "verify-push-sha-match" \
+  "$(remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 && printf ok)" \
+  "ok"
+set +e
+( remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
+set -e
+check "verify-push-sha-mismatch-rejected" "$code" "1"
+check "verify-short-sha-prefix-ok" \
+  "$(remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0 && printf ok)" \
+  "ok"
+set +e
+( remote_sha_of() { printf ''; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
+set -e
+check "verify-push-sha-empty-rejected" "$code" "1"
+# remote_sha_of hits the git ref API path (stubbed gh-agent).
+tmp_ref_state="$(mktemp -d)"
+mkdir -p "$tmp_ref_state/bin"
+printf '#!/usr/bin/env bash\nprintf "%%s" "$*" >"%s/args.txt"\nprintf "abc123"\n' "$tmp_ref_state" >"$tmp_ref_state/bin/gh-agent.sh"
+chmod +x "$tmp_ref_state/bin/gh-agent.sh"
+check "remote-sha-api-shape" \
+  "$(SCRIPT_DIR="$tmp_ref_state/bin" remote_sha_of "owner/repo" "opencode/t1")" \
+  "abc123"
+case "$(cat "$tmp_ref_state/args.txt")" in
+  *"repos/owner/repo/git/ref/heads/opencode/t1"*) check "remote-sha-api-path" "yes" "yes" ;;
+  *) check "remote-sha-api-path" "$(cat "$tmp_ref_state/args.txt")" "*repos/owner/repo/git/ref/heads/opencode/t1*" ;;
+esac
+rm -rf "$tmp_ref_state"
+# Rejected push: reported SHA differs from the remote ref -> BLOCKED, nonzero.
+set +e
+(
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'branch opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'; }
+  remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }
+  out_tmp="$(mktemp)"
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
+  code=$?
+  out="$(cat "$out_tmp")"
+  rm -f "$out_tmp"
+  case "$out" in
+    *"BLOCKED push"*remote\ ref\ mismatch*) check "rejected-push-old-sha-message" "yes" "yes" ;;
+    *) check "rejected-push-old-sha-message" "$out" "*BLOCKED push*remote ref mismatch*" ;;
+  esac
+  check "rejected-push-old-sha-nonzero" "$code" "1"
+); set -e
+# pr_url_for_head passes --base dev so a production-base PR is never reused.
+tmp_prbase_state="$(mktemp -d)"
+mkdir -p "$tmp_prbase_state/bin"
+printf '#!/usr/bin/env bash\nprintf "%%s" "$*" >"%s/args.txt"\nprintf ""\n' "$tmp_prbase_state" >"$tmp_prbase_state/bin/gh-agent.sh"
+chmod +x "$tmp_prbase_state/bin/gh-agent.sh"
+SCRIPT_DIR="$tmp_prbase_state/bin" pr_url_for_head "owner/repo" "opencode/t1" >/dev/null 2>&1 || true
+case "$(cat "$tmp_prbase_state/args.txt")" in
+  *"--base dev"*) check "pr-lookup-uses-dev-base" "yes" "yes" ;;
+  *) check "pr-lookup-uses-dev-base" "$(cat "$tmp_prbase_state/args.txt")" "*--base dev*" ;;
+esac
+case "$(cat "$tmp_prbase_state/args.txt")" in
+  *"--head opencode/t1"*) check "pr-lookup-passes-head" "yes" "yes" ;;
+  *) check "pr-lookup-passes-head" "$(cat "$tmp_prbase_state/args.txt")" "*--head opencode/t1*" ;;
+esac
+rm -rf "$tmp_prbase_state"
+# Wrapper branch-name enforcement: a push reply for the wrong branch is
+# BLOCKED by the wrapper (not just the prompt text), even with a matching
+# remote SHA.
+set +e
+(
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'branch opencode/other\nabcdef0123456789abcdef0123456789abcdef01'; }
+  remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }
+  out_tmp="$(mktemp)"
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
+  code=$?
+  out="$(cat "$out_tmp")"
+  rm -f "$out_tmp"
+  case "$out" in
+    *"BLOCKED push"*wrong\ branch*) check "wrapper-enforces-branch-name" "yes" "yes" ;;
+    *) check "wrapper-enforces-branch-name" "$out" "*BLOCKED push*wrong branch*" ;;
+  esac
+  check "wrapper-enforces-branch-name-nonzero" "$code" "1"
+); set -e
+# Prep re-run: clean branch already on origin with recorded base proceeds.
+case "$(maindir_prompt_of abc123 "")" in
+  *"refs/remotes/origin/opencode/abc123 exists"*proceed\ to\ safe-attach*) check "prep-rerun-allowed-auto" "yes" "yes" ;;
+  *) check "prep-rerun-allowed-auto" "$(maindir_prompt_of abc123 "")" "*refs/remotes/origin/... exists*proceed to safe-attach*" ;;
+esac
+case "$(maindir_prompt_of abc123 "release/1.2")" in
+  *"refs/remotes/origin/opencode/abc123 exists"*proceed\ to\ safe-attach*) check "prep-rerun-allowed-ref" "yes" "yes" ;;
+  *) check "prep-rerun-allowed-ref" "$(maindir_prompt_of abc123 "release/1.2")" "*refs/remotes/origin/... exists*proceed to safe-attach*" ;;
+esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED branch has commits"*) check "prep-rerun-keeps-blocked-commits" "yes" "yes" ;;
+  *) check "prep-rerun-keeps-blocked-commits" "$(maindir_prompt_of abc123 "")" "*BLOCKED branch has commits*" ;;
+esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED dirty"*) _dirty=yes ;; *) _dirty=no ;;
+esac
+case "$(maindir_prompt_of abc123 "")" in
+  *"BLOCKED wrong base"*) _wrongbase=yes ;; *) _wrongbase=no ;;
+esac
+check "prep-rerun-keeps-protections" "$_dirty+$_wrongbase" "yes+yes"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

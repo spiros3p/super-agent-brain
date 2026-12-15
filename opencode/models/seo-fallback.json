@@ -1,5 +1,5 @@
 {
   "agent": "build",
-  "model": "opencode/deepseek-v4.1-flash-free",
+  "model": "nvidia/moonshotai/kimi-k3.1-pro",
   "variant": "high"
 }

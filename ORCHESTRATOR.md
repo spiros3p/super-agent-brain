@@ -33,7 +33,7 @@ No dispatch without the guard. Run before every dispatch:
 0. Classify any intended direct action with `scripts/orchestrator-governor.sh --action <read-only|merge|transport|task|owner-only>` (exit 64 = dispatch, never do directly); record every local launch with `scripts/orchestrator-jobs.sh record --job-id <id> --ticket <short>`. See `docs/ORCHESTRATOR_GUARD.md`.
 1. Resolve lane per `ROUTING.md` (`task-class` -> `lane` -> `opencode/models/<lane>.json`).
 2. Run `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>` plus `--dir <main-dir>` (local) or `--remote --repo <owner/repo> --model <lane-model>` (remote). Block on failure; never bypass.
-3. Remote is build-only; reviews stay local.
+3. Remote allows `build`/`build-fallback` plus read-only `audits`/`architect` lanes (build runs push+PR); `review`/`planning`/`decisions` stay local.
 4. Re-check `scripts/quota-meter.sh` before any flagship dispatch; queue when at/above warning.
 5. Confirm caps: 1 local executor globally, 1 active task per repo, 1 ticket / 1 branch / 1 PR.
 

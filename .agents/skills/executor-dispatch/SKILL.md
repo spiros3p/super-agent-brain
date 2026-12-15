@@ -14,7 +14,7 @@ description: >
 ## Steps
 
 1. **Pick the builder lane** from `ROUTING.md` lane resolution
-   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-spark-1.3-contributor`; fallback 1 `opencode/deepseek-v4.1-flash-free` high; fallback 2 `nvidia/minimaxai/minimax-m3.1-flash` high). Read
+   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free` high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
    `opencode/models/build.json` (or the selected lane file); do not guess.
    Model/agent are lane-derived: local never passes `--model`/`--agent`.
    Narrow exception: remote transport passes the exact lane-file `.model`
@@ -27,9 +27,9 @@ description: >
    `--architect-reason/--flagship-reason "<blocker build cannot solve>"` and
    `--task-class architecture|planning|unknown`; the wrapper rejects it
    without one. Guard is on the resolved model: any `gemini-4-argon` on any
-   lane (including `planning`, which defaults to gemini) needs the same reason.
-   Planning-gemini is sanctioned only with a reason; without one use
-   `decisions`/`audits` or `planning-fallback`. The wrapper rejects a reason
+   lane needs the same reason. Planning defaults to `minimax-m4`, so it needs
+   no reason flag; without one use `decisions`/`audits` or `planning-fallback`.
+   The wrapper rejects a reason
    on non-flagship runs and rejects control characters/newlines. Never use
    architect for build fixes, review fixes, config, vendoring, docs, CI,
    tests, migrations, research, or "this feels important". If quota is
@@ -44,10 +44,15 @@ description: >
     (`run <owner/repo> [ref] --ticket <short> --model
     <lane-file-.model> -- "<brief>"` where `<lane-file-.model>` is the exact
     `.model` value from `opencode/models/<lane>.json`; never invent a model,
-    never pass `--agent`); remote sessions have no global cap, remote is
-    build-only. Every remote run carries a mandatory main-dir prep (fetch,
-    clean check, safe-attach to `opencode/<ticket>`; BLOCKED on dirty |
-    wrong-branch | branch-has-commits).
+    never pass `--agent`); remote sessions have no global cap. Remote allows
+    `build`/`build-fallback` plus the read-only `audits`/`architect` lanes
+    (`audits`/`architect` run with the `plan` agent; `review`/`planning`/
+    `decisions` stay local). Remote `build`/`build-fallback` lanes commit+push
+    `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); the
+    wrapper verifies the pushed SHA. Audits/architect never push. Remote never
+    merges or targets `production`. Every remote run carries a mandatory
+    main-dir prep (fetch, clean check, safe-attach to `opencode/<ticket>`;
+    BLOCKED on dirty | wrong-branch | branch-has-commits).
     Remote review is forbidden: reviews stay local
     (`scripts/opencode-exec.sh --lane review`). Fall back to
     local opencode only on unreachable/auth failure. Never run both as
@@ -109,7 +114,10 @@ description: >
     same gates.
 7. **On delivery**: PR opened against `dev`; branch `opencode/<ticket-short-name>`.
    Use `scripts/pr-create.sh` so the body ends with `## Agents & models`
-   (orchestrator, builder, reviewer, ticket).
+   (orchestrator, builder, reviewer, ticket); the footer is fail-closed and
+   audited by `scripts/check-pr-provenance.sh`. Merge dev PRs with
+   `scripts/pr-merge.sh` (stamps reviewer, refuses `production` base and
+   bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)).
    Send the owner an `ACTION` ticket with the PR URL:
    `scripts/pr-notify.sh <owner/repo> <pr-number> "<context>"`. Context = what
    changed, why, evidence, risk; 2-3 short lines.
@@ -125,7 +133,8 @@ description: >
    before new `build` work. If review is killed, retry the review
    lane/fallback chain, then BLOCKED; do not substitute a builder. CI green required.
 9. **Dev deploy (L2-dev)**: after CI green, all gates in `AUTONOMY.md`, and a
-   `RISK-LOG.md` line, merge the PR to `dev`. Wait for the dev deploy, verify
+   `RISK-LOG.md` line, merge the PR to `dev` with `scripts/pr-merge.sh` (stamps
+   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait for the dev deploy, verify
    the URL or flow, send a `REVIEW` ticket with exact test steps, then release
    the repo lock.
 10. **On failure**: classify passing (network/quota/infra -> retry up to 3
@@ -184,7 +193,7 @@ row. Block on failure; fix via `build`, never direct edit.
   records.
 - Exactly 1 local executor globally; max 1 active task per repo. Remote runner
   is priority when `health` passes after 2 attempts x 5s (no global cap on
-  remote sessions; remote build-only); fallback only on unreachable/auth
+  remote sessions; remote allows build plus read-only audits/architect); fallback only on unreachable/auth
   failure; never both as priority for one ticket. Zero worktrees: executors
   run in the repo main checkout on branch `opencode/<ticket>`. Serial local
   only, no parallel local runs; reviews count as executors;

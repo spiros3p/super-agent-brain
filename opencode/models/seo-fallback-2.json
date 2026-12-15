@@ -1,5 +1,0 @@
-{
-  "agent": "build",
-  "model": "nvidia/minimaxai/minimax-m3.1-flash",
-  "variant": "high"
-}

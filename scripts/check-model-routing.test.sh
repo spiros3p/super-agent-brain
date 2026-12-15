@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/check-model-routing.sh. Builds a temp root holding
+# a copy of ROUTING.md, both model dirs, and the script itself; every mutation
+# happens inside the temp root only. No network, no repo writes.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+
+TMP="$(mktemp -d /tmp/check-model-routing-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "$TMP/opencode/models" "$TMP/dsh/models" "$TMP/scripts"
+reset() {
+  cp "$ROOT/ROUTING.md" "$TMP/ROUTING.md"
+  rm -f "$TMP"/opencode/models/*.json
+  cp "$ROOT"/opencode/models/*.json "$TMP/opencode/models/"
+  cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
+  cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
+  rm -f "$TMP/scripts/workspace.conf"
+}
+reset
+
+PASS=0; FAIL_COUNT=0
+# expect_ok <name> [stdout pattern]: check must pass, stdout must hit pattern.
+expect_ok() {
+  local name="$1" pat="${2:-}"
+  if bash "$TMP/scripts/check-model-routing.sh" >"$TMP/$name.out" 2>"$TMP/$name.err"; then
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" "$TMP/$name.out"; then
+      echo "NOT OK: $name passed but stdout misses: $pat"; cat "$TMP/$name.out"; FAIL_COUNT=$((FAIL_COUNT+1))
+    else
+      echo "ok: $name (passed as expected)"; PASS=$((PASS+1))
+    fi
+  else
+    echo "NOT OK: $name should PASS but failed:"; cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  reset
+}
+# expect_fail <name> <stderr pattern...>: check must fail, stderr must hit all.
+expect_fail() {
+  local name="$1"; shift
+  if bash "$TMP/scripts/check-model-routing.sh" >"$TMP/$name.out" 2>"$TMP/$name.err"; then
+    echo "NOT OK: $name should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+  else
+    local pat missing=0
+    for pat in "$@"; do
+      if ! grep -qF -- "$pat" "$TMP/$name.err"; then
+        echo "NOT OK: $name failed but stderr misses: $pat"; missing=1
+      fi
+    done
+    if [ "$missing" -eq 0 ]; then
+      echo "ok: $name (failed as expected)"; PASS=$((PASS+1))
+    else
+      cat "$TMP/$name.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+    fi
+  fi
+  reset
+}
+
+# 1. positive: unmutated copy passes.
+expect_ok "clean-copy" "model routing OK"
+
+# 2. review-fallback.json variant not thinking on a minimax-m3.1-flash lane.
+jq '.variant = "high"' "$TMP/opencode/models/review-fallback.json" >"$TMP/rf.json"
+mv "$TMP/rf.json" "$TMP/opencode/models/review-fallback.json"
+expect_fail "review-fallback-variant-high" "review-fallback.json" "must be thinking"
+
+# 3. planning.json default model drifted from the table.
+jq '.model = "opencode-go/muse-spark-1.3-contributor"' "$TMP/opencode/models/planning.json" >"$TMP/pl.json"
+mv "$TMP/pl.json" "$TMP/opencode/models/planning.json"
+expect_fail "planning-default-drift" "Hard planning default"
+
+# 4. a lane row removed from the table copy.
+sed -i '/^| Audits |/d' "$TMP/ROUTING.md"
+expect_fail "audits-row-removed" "Audits" "no row in ROUTING.md routing table"
+
+# 5. lane file deleted.
+rm "$TMP/opencode/models/build-fallback.json"
+expect_fail "build-fallback-missing" "build-fallback.json" "lane file missing or invalid JSON"
+
+# 6. lane file corrupted into invalid JSON.
+printf 'not json at all\n' >"$TMP/opencode/models/seo.json"
+expect_fail "seo-invalid-json" "seo.json" "lane file missing or invalid JSON"
+
+# 7. a future dsh-seat row must not fail as an unknown opencode role.
+python3 - "$TMP/ROUTING.md" <<'PY'
+import sys
+
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().splitlines()
+row = "| Headless digest | dsh | `opencode-go/deepseek-v4.1-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` high | queue |"
+head = next(n for n, l in enumerate(lines) if l.strip() == "## Routing table")
+end = next((n for n in range(head + 1, len(lines)) if lines[n].startswith("## ")), len(lines))
+last = max(n for n in range(head + 1, end) if lines[n].startswith("|"))
+lines.insert(last + 1, row)
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+expect_ok "dsh-seat-row" "model routing OK"
+
+# 8. extra column before Default: header-driven lookup still hits the right cells.
+python3 - "$TMP/ROUTING.md" <<'PY'
+import sys
+
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().splitlines()
+head = next(n for n, l in enumerate(lines) if l.strip() == "## Routing table")
+end = next((n for n in range(head + 1, len(lines)) if lines[n].startswith("## ")), len(lines))
+for n in range(head + 1, end):
+    line = lines[n]
+    if not line.startswith("|"):
+        continue
+    c = [x.strip() for x in line.strip().strip("|").split("|")]
+    if c[0] == "Role":
+        c = c[:2] + ["Notes"] + c[2:]
+    else:
+        c = c[:2] + ["-"] + c[2:]
+    lines[n] = "| " + " | ".join(c) + " |"
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+expect_ok "extra-notes-column" "model routing OK"
+
+# 9. custom provider via workspace.conf ALLOWED_PROVIDERS.
+printf '# ALLOWED_PROVIDERS=acme\n' >"$TMP/scripts/workspace.conf"
+printf '{"agent":"build","model":"acme/m1","variant":"high"}\n' >"$TMP/opencode/models/extra-custom.json"
+expect_ok "custom-provider-allowed" "model routing OK"
+printf '# WORKSPACE_SLUG=test\n' >"$TMP/scripts/workspace.conf"
+printf '{"agent":"build","model":"acme/m1","variant":"high"}\n' >"$TMP/opencode/models/extra-custom.json"
+expect_fail "custom-provider-unlisted" "extra-custom.json" "model provider not allowed"
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

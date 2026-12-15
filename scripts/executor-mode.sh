@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local executor mode: opencode-web STOPPED via supervisor, local executor is
 # ephemeral `opencode run`. code-server is not touched by this script
-# (status read only). Remote is build-only.
+# (status read only). Remote allows build plus read-only audits/architect.
 # Never starts opencode-web. Never touches code-server (status read only).
 set -euo pipefail
 

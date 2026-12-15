@@ -1,0 +1,240 @@
+#!/bin/sh
+# Read-only PR footer provenance check.
+# Usage: check-pr-provenance.sh [--last N] <owner/repo> [pr-number]
+# Exit 0 when every checked PR has the footer, a lane-label builder
+# (opencode / <agent> / <model>) or a path-scoped dsh builder
+# (dsh / orchestrator / <model>, valid only when every changed PR file is
+# allowlisted brain markdown; an unfetchable file list is a violation),
+# a ticket matching a dispatch-log.tsv row,
+# and a reviewer that is not "none yet". Otherwise one VIOLATION line per
+# problem and exit 1. Exit 2 on usage/infra errors (gh failure, no log).
+set -eu
+
+_SCRIPT="${BASH_SOURCE:-$0}"
+ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
+# shellcheck disable=SC1091
+. "$ROOT/brain-builder-scope.sh"
+GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
+
+log_file() {
+  printf '%s/dispatch-log.tsv' "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}"
+}
+
+pr_body_of() { # <repo> <pr>
+  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json body --jq .body
+}
+
+list_merged() { # <repo> <n>
+  "$GH_AGENT_BIN" pr list --repo "$1" --state merged --limit "$2" --json number --jq '.[].number'
+}
+
+footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
+  awk -v label="$1" '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && index($0, "- " label ":") == 1 {
+      sub("^- " label ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' || true
+}
+
+pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for renames/copies), one per line
+  # per_page=100 + --paginate fetches ALL pages (API caps at 3000 files).
+  # Newline/CR inside a path is refused BEFORE newline-splitting: jq errors
+  # (non-zero exit) instead of emitting a split-ambiguous list; callers fail
+  # closed on that error.
+  "$GH_AGENT_BIN" api "repos/$1/pulls/$2/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end'
+}
+
+pr_head_sha_of() { # <repo> <pr>: head commit SHA
+  "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
+}
+
+pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | "\(.mode) \(.path)"'
+}
+
+pr_tree_truncated() { # <repo> <sha>: prints "true"/"false"
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
+}
+
+dsh_scope_violation() { # <repo> <pr>: print VIOLATION lines for dsh scope failures, 0 clean / 1 violation
+  _c_repo="$1"; _c_pr="$2"
+  if ! _c_files="$(pr_files_of "$_c_repo" "$_c_pr")"; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: cannot list changed files\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  if [ -z "$_c_files" ]; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: empty file list (fail closed)\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  # CR survives newline-splitting, so refuse it here before scope matching
+  # (newline is already refused inside pr_files_of via the jq error guard).
+  _c_cr="$(printf '\r')"
+  case "$_c_files" in *"$_c_cr"*)
+    printf 'VIOLATION %s#%s brain-scope: CR in path (fail closed)\n' "$_c_repo" "$_c_pr"
+    return 1 ;; esac
+  _c_count="$(printf '%s\n' "$_c_files" | grep -c . || true)"
+  if [ "$_c_count" -ge 3000 ]; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: file list may be truncated (%s files, cap 3000, fail closed)\n' "$_c_repo" "$_c_pr" "$_c_count"
+    return 1
+  fi
+  # brain_scope_offenders always exits 0, so this assignment never trips set -e;
+  # the VIOLATION line below ALWAYS prints when offenders are non-empty.
+  _c_off="$(printf '%s\n' "$_c_files" | brain_scope_offenders)"
+  if [ -n "$_c_off" ]; then
+    printf "VIOLATION %s#%s brain-scope: out-of-scope files: %s\n" "$_c_repo" "$_c_pr" "$(printf '%s' "$_c_off" | tr '\n' ' ')"
+    return 1
+  fi
+  if ! _c_sha="$(pr_head_sha_of "$_c_repo" "$_c_pr")"; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: cannot fetch head SHA\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  if [ -z "$_c_sha" ]; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: empty head SHA (fail closed)\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  if ! _c_trunc="$(pr_tree_truncated "$_c_repo" "$_c_sha")"; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: cannot verify head tree\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  case "$_c_trunc" in true*) printf 'VIOLATION %s#%s brain-scope-unverified: head tree truncated (fail closed)\n' "$_c_repo" "$_c_pr"; return 1;; esac
+  if ! _c_tree="$(pr_tree_of "$_c_repo" "$_c_sha")"; then
+    printf 'VIOLATION %s#%s brain-scope-unverified: cannot list head tree\n' "$_c_repo" "$_c_pr"
+    return 1
+  fi
+  _c_mode_bad="$(printf '%s\n' "$_c_files" | while IFS= read -r _c_f || [ -n "${_c_f:-}" ]; do
+    [ -z "${_c_f:-}" ] && continue
+    _c_hit="$(printf '%s\n' "$_c_tree" | awk -v f="$_c_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    [ -z "${_c_hit:-}" ] && continue
+    brain_mode_allowed "$_c_hit" || printf '%s\n' "$_c_f"
+  done)"
+  if [ -n "$_c_mode_bad" ]; then
+    printf "VIOLATION %s#%s brain-scope: non-regular file modes: %s\n" "$_c_repo" "$_c_pr" "$(printf '%s' "$_c_mode_bad" | tr '\n' ' ')"
+    return 1
+  fi
+  return 0
+}
+
+reviewer_ok() { # <reviewer value>: present and not "none yet"
+  lowered="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  [ -n "$lowered" ] && case "$lowered" in *"none yet"*) return 1 ;; *) return 0 ;; esac
+}
+
+log_has_ticket() { # <ticket>
+  LOG="$(log_file)"
+  [ -f "$LOG" ] || return 1
+  awk -F'\t' -v t="$1" '
+    NR==1 && $1=="ts_epoch" { next }
+    $7==t { found=1 }
+    END { exit !found }
+  ' "$LOG"
+}
+
+check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 infra
+  repo="$1"; pr="$2"
+  if ! BODY="$(pr_body_of "$repo" "$pr")"; then
+    echo "check-pr-provenance: gh view failed for $repo#$pr" >&2
+    printf 'VIOLATION %s#%s gh-view-failed\n' "$repo" "$pr"
+    return 2
+  fi
+  case "$BODY" in
+    *"## Agents & models"*) ;;
+    *) printf 'VIOLATION %s#%s missing-footer\n' "$repo" "$pr"; return 1 ;;
+  esac
+  BAD=0
+  BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
+  if ! builder_ok "$BUILDER"; then
+    printf "VIOLATION %s#%s bad-builder: '%s'\n" "$repo" "$pr" "$BUILDER"
+    BAD=1
+  elif builder_is_dsh "$BUILDER"; then
+    # dsh_scope_violation ALWAYS prints its VIOLATION line before returning 1,
+    # so the message is never swallowed by set -e (brain_scope_offenders exits 0).
+    if ! dsh_scope_violation "$repo" "$pr"; then
+      BAD=1
+    fi
+  fi
+  TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
+  LOG="$(log_file)"
+  if [ ! -f "$LOG" ]; then
+    echo "check-pr-provenance: no log at $LOG" >&2
+    printf 'VIOLATION %s#%s no-log\n' "$repo" "$pr"
+    return 2
+  fi
+  if [ -z "$TICKET" ]; then
+    printf 'VIOLATION %s#%s unknown-ticket: (empty)\n' "$repo" "$pr"
+    BAD=1
+  elif ! log_has_ticket "$TICKET"; then
+    printf "VIOLATION %s#%s unknown-ticket: '%s' not in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
+    BAD=1
+  fi
+  REVIEWER="$(printf '%s' "$BODY" | footer_value_of Reviewer)"
+  if ! reviewer_ok "$REVIEWER"; then
+    printf "VIOLATION %s#%s reviewer-none: '%s'\n" "$repo" "$pr" "$REVIEWER"
+    BAD=1
+  fi
+  return "$BAD"
+}
+
+main_check_provenance() {
+  LAST=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --last) [ $# -ge 2 ] || { echo "check-pr-provenance: --last needs a value" >&2; return 2; }; LAST="$2"; shift 2 ;;
+      -h|--help) echo "usage: check-pr-provenance.sh [--last N] <owner/repo> [pr-number]"; return 0 ;;
+      --*) echo "check-pr-provenance: unknown arg $1" >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  REPO="${1:-}"; PR="${2:-}"
+  if [ -z "$REPO" ]; then
+    echo "check-pr-provenance: usage: check-pr-provenance.sh [--last N] <owner/repo> [pr-number]" >&2
+    return 2
+  fi
+  if [ -n "$LAST" ]; then
+    case "$LAST" in
+      *[!0-9]*|""|"0") echo "check-pr-provenance: --last needs a positive number (got: $LAST)" >&2; return 2 ;;
+    esac
+    if [ -n "$PR" ]; then
+      echo "check-pr-provenance: pr-number not used with --last" >&2
+      return 2
+    fi
+    NUMS="$(list_merged "$REPO" "$LAST")" || return 2
+    if [ -z "$NUMS" ]; then
+      echo "check-pr-provenance: no merged PRs for $REPO" >&2
+      return 0
+    fi
+    BAD=0; INFRA=0
+    for n in $NUMS; do
+      set +e
+      check_one "$REPO" "$n"
+      rc=$?
+      set -e
+      case "$rc" in
+        0) ;;
+        2) INFRA=1 ;;
+        *) BAD=1 ;;
+      esac
+    done
+    if [ "$INFRA" = "1" ]; then
+      return 2
+    fi
+    return "$BAD"
+  fi
+  if [ -z "$PR" ]; then
+    echo "check-pr-provenance: usage: check-pr-provenance.sh [--last N] <owner/repo> [pr-number]" >&2
+    return 2
+  fi
+  case "$PR" in
+    *[!0-9]*|"") echo "check-pr-provenance: pr-number must be numeric (got: $PR)" >&2; return 2 ;;
+  esac
+  check_one "$REPO" "$PR"
+}
+
+# Skip main when sourced (tests source this file for its functions).
+if [ "${BASH_SOURCE-$0}" = "$0" ]; then
+  main_check_provenance "$@"
+fi
