@@ -157,6 +157,11 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     # Platform short-circuit still refuses non-regular modes when a diff is
     # available (merge/audit re-check unconditionally).
     _rsc_pmb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null || true)"
+    if [ -z "$_rsc_pmb" ] && git rev-parse --verify --quiet "HEAD^1" >/dev/null 2>&1; then
+      # Shallow/CI PR checkouts may lack origin/<base>; diff against first
+      # parent (merge commit base) instead - still a real changed-file list.
+      _rsc_pmb="HEAD^1"
+    fi
     if [ -z "$_rsc_pmb" ]; then
       echo "pr-create: role $ROLE refused: platform mode check cannot diff origin/$_rsc_base (fail closed)" >&2
       return 1
