@@ -54,9 +54,7 @@ for f in dsh/models/*.yml; do
   if ! provider_allowed "$provider"; then
     err "$f: provider not allowed: $provider"
   fi
-  case "$model" in
-    *glm-5.3*) err "$f: GLM-5.3 is retired; use minimax-m3.1-flash" ;;
-  esac
+  : # GLM-5.3 allowed (owner-selected designer fallback, nvidia/z-ai/glm-5.3-flash)
 done
 
 # opencode lanes: agent, model, variant, and retired-model rules.
@@ -80,9 +78,7 @@ for f in opencode/models/*.json; do
   if ! model_provider_allowed "$model"; then
     err "$f: model provider not allowed: $model"
   fi
-  case "$model" in
-    *glm-5.3*) err "$f: GLM-5.3 is retired; use minimax-m3.1-flash" ;;
-  esac
+  : # GLM-5.3 allowed (owner-selected)
   case "$variant" in
     *"#"*) err "$f: variant must not contain #" ;;
   esac

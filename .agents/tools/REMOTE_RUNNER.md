@@ -13,9 +13,9 @@ network or behind a TLS/reverse-proxy tunnel.
 
 ```sh
 scripts/remote-opencode-exec.sh health
-scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-ember-1.1-free [--variant high]
-scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1-free [--variant high] [--no-push] --prompt "<task>"
-scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1-free -- "<task>"
+scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-ember-1.1 [--variant high]
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 [--variant high] [--no-push] --prompt "<task>"
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 -- "<task>"
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```
 
@@ -110,7 +110,7 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   `opencode/deepseek-v4.1-flash-free` only; paid `opencode/*` and `glm-5.3`
   rejected, exit 64). No runner default: every session gets an explicit
   model. Examples: build `run acme/app --model
-  opencode-go/muse-ember-1.1-free -- "do the thing"`; review/planning/decisions
+  opencode-go/muse-ember-1.1 -- "do the thing"`; review/planning/decisions
   stay local
   with `opencode-exec.sh --lane review --ticket <short> --dir <main-dir> --task-class review -- "review the change"`. `GET /api/model`
   lists available models for manual lookup.

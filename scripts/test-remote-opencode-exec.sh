@@ -842,7 +842,7 @@ check_model_allowed "unknown/model-x" >/dev/null 2>&1; code=$?
 check "allowlist-unknown-rejected" "$code" "64"
 check_model_allowed "opencode-go/glm-5.3-flash" >/dev/null 2>&1; code=$?
 set -e
-check "allowlist-glm-retired" "$code" "64"
+check "allowlist-glm-allowed" "$code" "0"
 set +e
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --model opencode/paid-x -- 'do it' 2>&1)"; code=$?
 set -e

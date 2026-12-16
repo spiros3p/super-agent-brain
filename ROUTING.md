@@ -22,10 +22,10 @@
 | Orchestrator loop | dsh | `opencode-go/deepseek-v4.1-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` high | queue |
 | Hard planning | opencode `plan` | `opencode-go/minimax-m4` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 | Structured decisions | opencode `plan` | `opencode-go/step-5` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
-| Audits | opencode `plan` | `opencode-go/muse-ember-1.1-free` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
-| Build | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
-| Designer | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
-| Tester | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
+| Audits | opencode `plan` | `opencode-go/muse-ember-1.1` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
+| Build | opencode `build` | `opencode-go/muse-ember-1.1` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
+| Designer | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/z-ai/glm-5.3-flash` high | queue |
+| Tester | opencode `build` | `opencode-go/muse-ember-1.1` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | Architect | opencode `build` | `opencode-go/minimax-m4` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 | Review | opencode `plan` | `opencode-go/claude-haiku-5-5` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |

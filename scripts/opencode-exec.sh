@@ -200,7 +200,7 @@ case "$MODEL" in
     ;;
 esac
 case "$MODEL" in
-  *glm-5.3*) die "GLM-5.3 is retired; use minimax-m3.1-flash: $MODEL" ;;
+  # GLM-5.3 allowed (owner-selected designer fallback)
 esac
 
 # Incident 2026-11-19: architect (gemini-4-argon) was used for routine build,

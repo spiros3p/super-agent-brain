@@ -1,1 +1,1 @@
-{"agent": "build", "model": "nvidia/stepfun-ai/step-5-preview", "variant": "high"}
+{"agent": "build", "model": "nvidia/z-ai/glm-5.3-flash", "variant": "high"}

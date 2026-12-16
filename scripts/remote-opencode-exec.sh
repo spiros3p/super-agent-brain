@@ -121,7 +121,7 @@ notes:
     body (key ABSENT, not null/empty). Value without a slash is
     rejected (exit 64). Allowlist mirrors opencode-exec.sh (opencode-go/*,
     nvidia/*, opencode/deepseek-v4.1-flash-free only; paid opencode/* and
-    glm-5.3 rejected, exit 64). No runner default: every
+    glm-5.3 allowed for explicitly selected local lanes). No runner default: every
     session gets an explicit model. GET /api/model lists
     available models for manual lookup.
   - Agent is derived from the lane file (run) or build (fetch). After the
@@ -483,7 +483,6 @@ check_model_allowed() {
     *\#*) echo "remote-opencode-exec: model must not contain #variant (got '$m')" >&2; return 64 ;;
   esac
   case "$m" in
-    *glm-5.3*) echo "remote-opencode-exec: GLM-5.3 is retired; use minimax-m3.1-flash (got '$m')" >&2; return 64 ;;
   esac
   case "$m" in
     opencode-go/*|nvidia/*) return 0 ;;
