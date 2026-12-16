@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/claude-haiku-5-5",
+  "model": "opencode-go/glm-5.3-flash",
   "variant": "high"
 }

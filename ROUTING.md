@@ -27,7 +27,7 @@
 | Designer | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/z-ai/glm-5.3-flash` high | queue |
 | Tester | opencode `build` | `opencode-go/muse-ember-1.1` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | Architect | opencode `build` | `opencode-go/minimax-m4` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
-| Review | opencode `plan` | `opencode-go/claude-haiku-5-5` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
+| Review | opencode `plan` | `opencode-go/glm-5.3-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 
 **Smoke lane**: `opencode/models/smoke.json` is a zero-cost free-Zen `plan` lane (`opencode/deepseek-v4.1-flash-free`, high) used by setup/boot checks. New scope runs `smoke` first, then the batch with `--batch`.

@@ -51,7 +51,7 @@ Follow this script phase by phase.
        - `designer` (exclusive `design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/z-ai/glm-5.3-flash` (high)
        - `tester` (exclusive `test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `architect`: `opencode-go/minimax-m4` (high, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
-       - `review` (cross-family read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `review` (cross-family read-only `plan` agent): `opencode-go/glm-5.3-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `seo`: `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `smoke`: `opencode/deepseek-v4.1-flash-free` (high)
    - Ask the user:

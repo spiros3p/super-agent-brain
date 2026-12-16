@@ -40,7 +40,7 @@ Follow `SETUP.md` end-to-end:
      - Designer (`design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/z-ai/glm-5.3-flash` (high)
      - Tester (`test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
      - Architect (always reason-gated): `opencode-go/minimax-m4` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
-     - Review (cross-family, read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+     - Review (cross-family, read-only `plan` agent): `opencode-go/glm-5.3-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
      - SEO / business: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
      - Smoke: `opencode/deepseek-v4.1-flash-free` (high)
    - Ask the user whether to keep the default setup or customize any harness, provider, or lane model.
