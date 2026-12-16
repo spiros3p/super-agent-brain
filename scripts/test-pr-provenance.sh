@@ -1783,6 +1783,39 @@ set +e
 out="$(main_pr_merge o/r 150 2>&1)"; code=$?
 set -e
 check "merge-empty-baseoid-refused" "$code" "1"
+
+# 22af. provenance: backslash-named designer symlink caught by mode check (no awk -v escape skip).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-153"
+printf 'design/x\\ty.md\n' >"$FAKE_DIR/files-153"
+printf 'shap153\n' >"$FAKE_DIR/sha-153"
+printf '120000 design/x\\ty.md\n' >"$FAKE_DIR/tree-shap153"
+printf 'false\n' >"$FAKE_DIR/trunc-shap153"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 153 2>&1)"; code=$?
+set -e
+check "provenance-backslash-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-backslash-symlink-line" "yes" "yes" ;; *) check "provenance-backslash-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ag. provenance: symlinked ancestor (design -> ../src) caught for design/x.md.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-154"
+printf 'design/x.md\n' >"$FAKE_DIR/files-154"
+printf 'shap154\n' >"$FAKE_DIR/sha-154"
+printf '120000 design\n' >"$FAKE_DIR/tree-shap154"
+printf 'false\n' >"$FAKE_DIR/trunc-shap154"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 154 2>&1)"; code=$?
+set -e
+check "provenance-ancestor-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-ancestor-symlink-line" "yes" "yes" ;; *) check "provenance-ancestor-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ah. provenance: bootstrap with >=3000 files is not exempt (truncation guard).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-155"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-155"
+awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"; print ".opencode-scope.json"; print "src/evil.ts"}' >"$FAKE_DIR/files-155"
+set +e
+out="$(main_check_provenance o/r 155 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-truncated-fail" "$code" "1"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

@@ -157,9 +157,26 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
       echo "pr-create: role $ROLE refused: platform mode check cannot diff origin/$_rsc_base (fail closed)" >&2
       return 1
     fi
+    _rsc_ptmp="$(mktemp)" || { echo "pr-create: role $ROLE refused: platform mode check diff failed (fail closed)" >&2; return 1; }
+    if ! git diff --name-only -z "$_rsc_pmb" HEAD >"$_rsc_ptmp" 2>/dev/null; then
+      rm -f "$_rsc_ptmp"
+      echo "pr-create: role $ROLE refused: platform mode check diff failed (fail closed)" >&2; return 1
+    fi
+    _rsc_pcr="$(tr -cd '\r' <"$_rsc_ptmp" | wc -c)"; _rsc_pcr="$(printf '%s' "$_rsc_pcr" | tr -d ' ')"
+    if [ "$_rsc_pcr" -gt 0 ]; then
+      rm -f "$_rsc_ptmp"
+      echo "pr-create: role $ROLE refused: CR in path (fail closed)" >&2; return 1
+    fi
+    _rsc_pnul="$(tr -cd '\0' <"$_rsc_ptmp" | wc -c)"; _rsc_pnul="$(printf '%s' "$_rsc_pnul" | tr -d ' ')"
+    _rsc_pfiles="$(tr '\0' '\n' <"$_rsc_ptmp")"
+    rm -f "$_rsc_ptmp"
+    if [ -n "$_rsc_pfiles" ]; then
+      _rsc_pnl="$(printf '%s\n' "$_rsc_pfiles" | tr -cd '\n' | wc -c)"; _rsc_pnl="$(printf '%s' "$_rsc_pnl" | tr -d ' ')"
+      if [ "$_rsc_pnl" -gt "$_rsc_pnul" ]; then
+        echo "pr-create: role $ROLE refused: newline in path (fail closed)" >&2; return 1
+      fi
+    fi
     if true; then
-      _rsc_pfiles="$(git diff --name-only -z "$_rsc_pmb" HEAD 2>/dev/null | tr '\0' '\n')" || {
-        echo "pr-create: role $ROLE refused: platform mode check diff failed (fail closed)" >&2; return 1; }
       _rsc_pbad="$(printf '%s\n' "$_rsc_pfiles" | while IFS= read -r _rsc_pf || [ -n "${_rsc_pf:-}" ]; do
         [ -z "${_rsc_pf:-}" ] && continue
         _rsc_pentry="$(git ls-tree HEAD -- "$_rsc_pf" 2>/dev/null || true)"

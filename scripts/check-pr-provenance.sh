@@ -119,7 +119,7 @@ dsh_scope_violation() { # <repo> <pr>: print VIOLATION lines for dsh scope failu
   fi
   _c_mode_bad="$(printf '%s\n' "$_c_files" | while IFS= read -r _c_f || [ -n "${_c_f:-}" ]; do
     [ -z "${_c_f:-}" ] && continue
-    _c_hit="$(printf '%s\n' "$_c_tree" | awk -v f="$_c_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _c_hit="$(tree_entry_mode "$_c_tree" "$_c_f")"
     [ -z "${_c_hit:-}" ] && continue
     brain_mode_allowed "$_c_hit" || printf '%s\n' "$_c_f"
   done)"
@@ -187,7 +187,7 @@ role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION l
   fi
   _rs_mode_bad="$(printf '%s\n' "$_rs_files" | while IFS= read -r _rs_f || [ -n "${_rs_f:-}" ]; do
     [ -z "${_rs_f:-}" ] && continue
-    _rs_hit="$(printf '%s\n' "$_rs_tree" | awk -v f="$_rs_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _rs_hit="$(tree_entry_mode "$_rs_tree" "$_rs_f")"
     [ -z "${_rs_hit:-}" ] && continue
     brain_mode_allowed "$_rs_hit" || printf '%s\n' "$_rs_f"
   done)"
@@ -214,7 +214,9 @@ bootstrap_pr() { # <repo> <pr> <baseoid>: 0 = gate-introducing PR, 2 = infra (no
   if ! _bp_files="$(pr_files_of "$_bp_repo" "$_bp_pr")"; then
     return 2
   fi
-  printf '%s\n' "$_bp_files" | grep -qx '.opencode-scope.json' || return 1
+  _bp_count="$(printf '%s\n' "$_bp_files" | grep -c . || true)"
+  [ "$_bp_count" -lt 3000 ] || return 1
+  printf '%s\n' "$_bp_files" | grep -Fxq '.opencode-scope.json' || return 1
   _bp_out="$(printf '%s\n' "$_bp_files" | while IFS= read -r _bp_f || [ -n "${_bp_f:-}" ]; do
     [ -z "${_bp_f:-}" ] && continue
     [ "$_bp_f" = ".opencode-scope.json" ] && continue
@@ -233,7 +235,7 @@ bootstrap_pr() { # <repo> <pr> <baseoid>: 0 = gate-introducing PR, 2 = infra (no
   fi
   _bp_mode_bad="$(printf '%s\n' "$_bp_files" | while IFS= read -r _bp_f || [ -n "${_bp_f:-}" ]; do
     [ -z "${_bp_f:-}" ] && continue
-    _bp_hit="$(printf '%s\n' "$_bp_tree" | awk -v f="$_bp_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _bp_hit="$(tree_entry_mode "$_bp_tree" "$_bp_f")"
     [ -z "${_bp_hit:-}" ] && continue
     brain_mode_allowed "$_bp_hit" || printf '%s\n' "$_bp_f"
   done)"

@@ -19,7 +19,8 @@
 # Every role FAILS CLOSED when .opencode-scope.json is missing or invalid.
 # A config with an empty build_forbidden list grants build unrestricted scope
 # ONLY when it explicitly declares "platform": true (template repo exception).
-# .opencode-scope.json itself is always forbidden in every PR diff.
+# .opencode-scope.json itself is forbidden in every PR diff, except the
+# narrow audit-time bootstrap exemption (no base config; diff adds it).
 #
 # Verdict ledger: <state>/verdicts.tsv with tab-separated columns
 #   ts_epoch | ticket | verdict | audit_ref | path | note
@@ -217,6 +218,26 @@ role_designer_path_denied() { # <path>: 0 when NOT an allowlisted designer asset
     md|txt|json|yaml|yml|toml|csv|png|jpg|jpeg|gif|webp|avif|ico|pdf|woff|woff2|ttf|otf|mp4|webm)
       return 1 ;;
   esac
+  return 0
+}
+
+tree_entry_mode() { # <tree-lines> <path>: exact entry mode; else an ancestor
+  # symlink/gitlink mode (120000/160000); else empty. Shell string compares
+  # only - never awk -v, whose escape processing would mangle backslash paths.
+  _tem_tree="$1"; _tem_path="$2"; _tem_exact=""; _tem_anc=""
+  printf '%s\n' "$_tem_tree" | while IFS= read -r _tem_line || [ -n "${_tem_line:-}" ]; do
+    _tem_mode="${_tem_line%% *}"
+    _tem_p="${_tem_line#* }"
+    if [ "$_tem_p" = "$_tem_path" ]; then
+      printf '%s\n' "$_tem_mode"
+      return 0
+    fi
+    case "$_tem_path" in
+      "$_tem_p"/*)
+        case "$_tem_mode" in 120000|160000) printf '%s\n' "$_tem_mode"; return 0 ;; esac
+        ;;
+    esac
+  done
   return 0
 }
 

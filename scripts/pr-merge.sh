@@ -115,7 +115,7 @@ dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is a
   # submodule 160000 are refused.
   _m_mode_bad="$(printf '%s\n' "$_m_files" | while IFS= read -r _m_f || [ -n "${_m_f:-}" ]; do
     [ -z "${_m_f:-}" ] && continue
-    _m_hit="$(printf '%s\n' "$_m_tree" | awk -v f="$_m_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _m_hit="$(tree_entry_mode "$_m_tree" "$_m_f")"
     [ -z "${_m_hit:-}" ] && continue
     brain_mode_allowed "$_m_hit" || printf '%s\n' "$_m_f"
   done)"
@@ -184,7 +184,7 @@ role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violat
   fi
   _ra_mode_bad="$(printf '%s\n' "$_ra_files" | while IFS= read -r _ra_f || [ -n "${_ra_f:-}" ]; do
     [ -z "${_ra_f:-}" ] && continue
-    _ra_hit="$(printf '%s\n' "$_ra_tree" | awk -v f="$_ra_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _ra_hit="$(tree_entry_mode "$_ra_tree" "$_ra_f")"
     [ -z "${_ra_hit:-}" ] && continue
     brain_mode_allowed "$_ra_hit" || printf '%s\n' "$_ra_f"
   done)"
