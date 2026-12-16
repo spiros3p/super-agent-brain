@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Validate model routing files for both seats. Fails on stale effort values,
-# retired models, illegal lanes, or a same-family default reviewer.
+# illegal lanes, or a same-family default reviewer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -57,7 +57,7 @@ for f in dsh/models/*.yml; do
   : # GLM-5.3 allowed (owner-selected designer fallback, nvidia/z-ai/glm-5.3-flash)
 done
 
-# opencode lanes: agent, model, variant, and retired-model rules.
+# opencode lanes: agent, model, and variant rules.
 for f in opencode/models/*.json; do
   [ -e "$f" ] || continue
   if ! jq -e . "$f" >/dev/null 2>&1; then
