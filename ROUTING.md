@@ -9,8 +9,9 @@
   - Fallback loop model: `nvidia/minimaxai/minimax-m3.1-flash` (`reasoningEffort: high`) via `scripts/dsh-orchestrator.sh --fallback`; then queue.
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
 - **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung is a JSON lane file in `opencode/models/<lane>.json`.
-  - Build lanes use the built-in `build` agent (file edits + bash enabled).
+  - Build, designer, and tester lanes use the built-in `build` agent (file edits + bash enabled).
   - Review, planning, decision, and audit lanes use the built-in `plan` agent (edit and bash denied).
+  - Designer and tester are editing roles with exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask your setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` to verify provider rules, reviewer-builder family diversity, and that this table matches the lane files.
 
@@ -23,6 +24,8 @@
 | Structured decisions | opencode `plan` | `opencode-go/step-5` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | Audits | opencode `plan` | `opencode-go/muse-ember-1.1-free` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 | Build | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
+| Designer | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
+| Tester | opencode `build` | `opencode-go/muse-ember-1.1-free` high | `nvidia/stepfun-ai/step-5-preview` high | queue |
 | Architect | opencode `build` | `opencode-go/minimax-m4` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 | Review | opencode `plan` | `opencode-go/claude-haiku-5-5` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
@@ -39,15 +42,18 @@ Task-class decides the lane; the lane file decides the agent and model:
 `task-class` -> `lane` -> `opencode/models/<lane>.json` (`agent` + `model` + optional `variant`) -> fallback chain.
 
 - Map:
-  - `build|fix|config|vendor|docs|ci|test|platform` -> `build`
+  - `build|fix|config|vendor|docs|ci|platform` -> `build`
+  - `design` -> `designer` (exclusive: `designer`/`designer-fallback` lane only; other lanes reject the class and the designer lane rejects other classes)
+  - `test` -> `tester` (exclusive: `tester`/`tester-fallback` lane only; build no longer accepts `test`)
   - `research` -> `audits`
   - `review` -> `review`
   - `architecture|planning` -> try `build` / `decisions` first; escalate to `architect` / `planning` only with `--flagship-reason "<named build blocker>"`
   - `unknown` -> cheapest fit, default `build`
+- Designer and tester are editing roles: designer writes only design blueprints/tokens/mockup notes under the repo's designer paths and zero code/HTML; tester is the only role that creates/edits/deletes tests, test config, fixtures, and snapshots. Both are gated by the committed `.opencode-scope.json` (designer/tester PRs fail closed without it) and the `- Role:` PR footer line. The pipeline is build -> tester -> review -> merge.
 - Preflight every dispatch with `scripts/dispatch-guard.sh`.
 - **Architect** always requires `--architect-reason/--flagship-reason` naming the blocker a normal build cannot solve (regardless of which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires the same reason.
 - **Planning** defaults to `opencode-go/minimax-m4`, so it needs no reason flag. If it ever resolves to `gemini-4-argon`, the gemini reason guard applies.
-- **Remote transport**: `build`/`build-fallback` plus the read-only `audits`/`architect` lanes (`audits`/`audits-fallback`, `architect`/`architect-fallback` run with the `plan` agent; `seo`/`smoke` for setup). Remote `build`/`build-fallback` lanes commit and push `opencode/<ticket>`, then the local wrapper verifies the pushed SHA and opens (or reuses) the dev PR via `scripts/pr-create.sh`. `--no-push` suppresses push+PR. Audits and architect lanes stay read-only and never push. `review`/`planning`/`decisions` stay local. Remote never merges, never tags, never targets `production`.
+- **Remote transport**: `build`/`build-fallback` plus the read-only `audits`/`architect` lanes (`audits`/`audits-fallback`, `architect`/`architect-fallback` run with the `plan` agent). Remote `build`/`build-fallback` lanes commit and push `opencode/<ticket>`, then the local wrapper verifies the pushed SHA and opens (or reuses) the dev PR via `scripts/pr-create.sh`. `--no-push` suppresses push+PR. Audits and architect lanes stay read-only and never push. `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Remote never merges, never tags, never targets `production`. `scripts/dispatch-guard.sh` and `scripts/remote-opencode-exec.sh` enforce the same remote lane allowlist (fail closed).
 
 ## Effort notation
 

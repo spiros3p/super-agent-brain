@@ -125,6 +125,8 @@ LANES = {
     "Structured decisions": ("decisions.json", "decisions-fallback.json"),
     "Audits": ("audits.json", "audits-fallback.json"),
     "Build": ("build.json", "build-fallback.json"),
+    "Designer": ("designer.json", "designer-fallback.json"),
+    "Tester": ("tester.json", "tester-fallback.json"),
     "Architect": ("architect.json", "architect-fallback.json"),
     "Review": ("review.json", "review-fallback.json"),
     "SEO / business": ("seo.json", "seo-fallback.json"),

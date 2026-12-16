@@ -20,10 +20,11 @@
 | `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons; optional PR provenance check with `--repos` / `PROVENANCE_REPOS` |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
 | `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
-| `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer (path-scoped `--builder-dsh` for brain-only PRs) |
-| `pr-merge.sh` | Merge a dev PR after review: stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
+| `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer including `- Role: build|designer|tester` (`--role`); enforces role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
+| `pr-merge.sh` | Merge a dev PR after review: enforces role scope, stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
+| `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
 | `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
-| `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path scope |
+| `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path/role scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
 | `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
 | `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.md` |
@@ -33,10 +34,19 @@
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
+| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network) |
+| `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
+| `check-adr-refs.test.sh` | Offline test: fails on stale ADR-0xx refs and verifies referenced ADR files exist |
 
 ## Running the offline test suite
 
-Every core guard and queue script ships with an offline unit test suite:
+Every core guard and queue script ships with an offline unit test suite. Run all of it with:
+
+```sh
+bash scripts/run-tests.sh
+```
+
+Or run each suite directly:
 
 ```sh
 bash scripts/check-model-routing.sh
@@ -52,6 +62,8 @@ bash scripts/test-remote-opencode-exec.sh
 bash scripts/auto-merge-deps.test.sh
 bash scripts/autoclose-info-tickets.test.sh
 bash scripts/check-model-routing.test.sh
+bash scripts/role-scope.test.sh
+bash scripts/check-adr-refs.test.sh
 bash scripts/test-pr-provenance.sh
 bash scripts/ticket-lib.test.sh
 bash scripts/tests/test-opencode-exec-lock.sh

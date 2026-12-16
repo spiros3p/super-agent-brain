@@ -30,6 +30,18 @@ EOF
 cat >"$TMP/opencode/models/architect-fallback.json" <<'EOF'
 {"agent": "build", "model": "nvidia/moonshotai/kimi-k3.1-pro", "variant": "high"}
 EOF
+cat >"$TMP/opencode/models/designer.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/tester.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/designer-fallback.json" <<'EOF'
+{"agent": "build", "model": "nvidia/stepfun-ai/step-5-preview", "variant": "high"}
+EOF
+cat >"$TMP/opencode/models/seo.json" <<'EOF'
+{"agent": "build", "model": "opencode-go/deepseek-v4.1-flash", "variant": "high"}
+EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
 
@@ -100,6 +112,16 @@ expect_fail "review-lane-class" "without --task-class review" --lane review --ti
 expect_fail "review-class-lane" "non-review lane" --lane build --ticket abc-123 --task-class review --dir "$REPO"
 # 7. review lane + review class passes
 expect_pass "review-ok" --lane review --ticket abc-123 --task-class review --dir "$REPO"
+# designer/tester exclusive lane-class gates both directions
+expect_pass "designer-ok" --lane designer --ticket abc-123 --task-class design --dir "$REPO"
+expect_fail "designer-needs-design-class" "designer lane without --task-class design" --lane designer --ticket abc-123 --task-class build --dir "$REPO"
+expect_fail "design-class-needs-designer-lane" "non-designer lane" --lane build --ticket abc-123 --task-class design --dir "$REPO"
+expect_pass "tester-ok" --lane tester --ticket abc-123 --task-class test --dir "$REPO"
+expect_fail "tester-needs-test-class" "tester lane without --task-class test" --lane tester --ticket abc-123 --task-class build --dir "$REPO"
+expect_fail "test-class-needs-tester-lane" "non-tester lane" --lane build --ticket abc-123 --task-class test --dir "$REPO"
+expect_fail "remote-designer-local-only" "refusing remote designer" --lane designer --ticket abc-123 --task-class design --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
+expect_fail "remote-tester-local-only" "refusing remote tester" --lane tester --ticket abc-123 --task-class test --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
+expect_fail "remote-seo-local-only" "refusing remote seo" --lane seo --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/deepseek-v4.1-flash
 # 8. architect without reason fails
 expect_fail "architect-no-reason" "without --architect-reason" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO"
 # 9. architect with reason passes
@@ -113,8 +135,8 @@ expect_pass "architect-fallback-ok" --lane architect-fallback --ticket abc-123 -
 expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
 # 12. remote review forbidden
 expect_fail "remote-review" "refusing remote review dispatch" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
-# 13. remote with --worktree fails (flag removed by ADR-018)
-expect_fail "remote-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
+# 13. remote with --worktree fails (flag removed by ADR-009)
+expect_fail "remote-worktree-removed" "removed by ADR-009" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
 # 14. remote without repo fails
 expect_fail "remote-no-repo" "--repo" --lane build --ticket abc-123 --task-class build --remote --model opencode-go/muse-spark-1.3-contributor
 # 15. remote with dir fails
@@ -159,8 +181,8 @@ expect_fail "ticket-space" "dots allowed for versions" --lane build --ticket "a 
 expect_fail "ticket-leading-hyphen" "dots allowed for versions" --lane build --ticket "-foo" --task-class build --dir "$REPO"
 # 35. newline in ticket fails
 expect_fail "ticket-newline" "dots allowed for versions" --lane build --ticket "$(printf 'a\nb')" --task-class build --dir "$REPO"
-# 36. local --worktree flag fails (removed by ADR-018)
-expect_fail "local-worktree-removed" "removed by ADR-018" --lane build --ticket abc-123 --task-class build --dir "$REPO" --worktree
+# 36. local --worktree flag fails (removed by ADR-009)
+expect_fail "local-worktree-removed" "removed by ADR-009" --lane build --ticket abc-123 --task-class build --dir "$REPO" --worktree
 # 37. dirty main dir fails
 printf 'dirty\n' >>"$REPO/file.txt"
 expect_fail "dirty-main-dir" "dirty tree" --lane build --ticket abc-123 --task-class build --dir "$REPO"

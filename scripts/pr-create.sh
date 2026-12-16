@@ -1,7 +1,8 @@
 #!/bin/sh
 # Create a PR and append the agents/models provenance footer.
 # Usage: pr-create.sh --repo owner/repo --base dev --head opencode/x \
-#   --title "..." --body "..." [--reviewer "..."] [--builder-dsh "<model>"]
+#   --title "..." --body "..." [--reviewer "..."] [--role build|designer|tester]
+#   [--builder-dsh "<model>"]
 # Builder is "opencode / <agent> / <model>" from OPENCODE_AGENT/OPENCODE_MODEL,
 # or --builder-dsh/DSH_BUILDER_MODEL for brain-only PRs ("dsh / orchestrator /
 # <model>"), which additionally requires every file changed on HEAD vs
@@ -16,7 +17,10 @@ set -eu
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/brain-builder-scope.sh"
+# shellcheck disable=SC1091
+. "$ROOT/role-scope.sh"
 REPO=""; BASE=""; HEAD=""; TITLE=""; BODY=""; REVIEWER="${PR_REVIEWER:-none yet}"; DSH_MODEL=""; DSH_REQ=0
+ROLE="${OPENCODE_ROLE:-build}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || { echo "pr-create: --repo needs a value" >&2; exit 64; }; REPO="$2"; shift 2 ;;
@@ -26,6 +30,7 @@ while [ "$#" -gt 0 ]; do
     --body) [ $# -ge 2 ] || { echo "pr-create: --body needs a value" >&2; exit 64; }; BODY="$2"; shift 2 ;;
     --reviewer) [ $# -ge 2 ] || { echo "pr-create: --reviewer needs a value" >&2; exit 64; }; REVIEWER="$2"; shift 2 ;;
     --builder-dsh) [ $# -ge 2 ] || { echo "pr-create: --builder-dsh needs a value" >&2; exit 64; }; DSH_MODEL="$2"; DSH_REQ=1; shift 2 ;;
+    --role) [ $# -ge 2 ] || { echo "pr-create: --role needs a value" >&2; exit 64; }; ROLE="$2"; shift 2 ;;
     *) echo "pr-create: unknown arg $1" >&2; exit 64 ;;
   esac
 done
@@ -117,6 +122,54 @@ dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are
   return 0
 }
 
+role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/build_forbidden)
+  _rsc_base="$1"
+  _rsc_cfg="${ROLE_SCOPE_CONFIG:-$PWD/.opencode-scope.json}"
+  # Build with no build_forbidden patterns configured is unrestricted: skip the
+  # git diff (keeps config-less repos and offline tests light). Designer/tester
+  # always need the file list and fail closed when the config is missing.
+  if [ "$ROLE" = "build" ] && [ -z "$(role_patterns "$_rsc_cfg" build_forbidden)" ]; then
+    return 0
+  fi
+  _rsc_mb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null)" || {
+    echo "pr-create: role $ROLE: no merge-base for origin/$_rsc_base and HEAD (fetch first?)" >&2; return 1; }
+  _rsc_tmp="$(mktemp)" || { echo "pr-create: role $ROLE: git diff failed" >&2; return 1; }
+  if ! git diff --name-only -z "$_rsc_mb" HEAD >"$_rsc_tmp" 2>/dev/null; then
+    rm -f "$_rsc_tmp"
+    echo "pr-create: role $ROLE: git diff failed" >&2; return 1
+  fi
+  _rsc_cr="$(tr -cd '\r' <"$_rsc_tmp" | wc -c)"; _rsc_cr="$(printf '%s' "$_rsc_cr" | tr -d ' ')"
+  if [ "$_rsc_cr" -gt 0 ]; then
+    rm -f "$_rsc_tmp"
+    echo "pr-create: role $ROLE refused: CR in path (fail closed)" >&2; return 1
+  fi
+  _rsc_nul="$(tr -cd '\0' <"$_rsc_tmp" | wc -c)"; _rsc_nul="$(printf '%s' "$_rsc_nul" | tr -d ' ')"
+  _rsc_files="$(tr '\0' '\n' <"$_rsc_tmp")"
+  rm -f "$_rsc_tmp"
+  if [ -n "$_rsc_files" ]; then
+    _rsc_nl="$(printf '%s\n' "$_rsc_files" | tr -cd '\n' | wc -c)"; _rsc_nl="$(printf '%s' "$_rsc_nl" | tr -d ' ')"
+    if [ "$_rsc_nl" -gt "$_rsc_nul" ]; then
+      echo "pr-create: role $ROLE refused: newline in path (fail closed)" >&2; return 1
+    fi
+  fi
+  _rsc_status="$(git diff --name-status "$_rsc_mb" HEAD 2>/dev/null)" || {
+    echo "pr-create: role $ROLE: git diff failed" >&2; return 1; }
+  _rsc_olds="$(printf '%s\n' "$_rsc_status" | awk '$1 ~ /^R|^C/ {print $2}' || true)"
+  _rsc_all="$(printf '%s\n%s' "$_rsc_files" "$_rsc_olds" | grep -v '^$' || true)"
+  if [ -z "$_rsc_all" ]; then
+    echo "pr-create: role $ROLE refused: empty file list (fail closed)" >&2; return 1
+  fi
+  _rsc_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}")"
+  _rsc_bad="$(printf '%s\n' "$_rsc_all" | role_scope_offenders "$_rsc_cfg" "$ROLE" "$TICKET" "$_rsc_verdicts")"
+  if [ -n "$_rsc_bad" ]; then
+    echo "pr-create: role $ROLE refused: out-of-scope files: $(printf '%s' "$_rsc_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  return 0
+}
+
+role_name_ok "$ROLE" || { echo "pr-create: --role must be build|designer|tester (got: '$ROLE')" >&2; exit 64; }
+
 if [ "$DSH_REQ" = "1" ]; then
   # Empty (or whitespace-only) model is refused, never treated as set-and-valid.
   if [ -z "${DSH_MODEL:-}" ] || [ -z "$(printf '%s' "$DSH_MODEL" | tr -d '[:space:]')" ]; then
@@ -136,6 +189,7 @@ else
   fi
   BUILDER="opencode / ${OPENCODE_AGENT} / ${OPENCODE_MODEL}"
 fi
+role_scope_check "$BASE" || exit 1
 
 footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
   awk -v label="$1" '
@@ -158,12 +212,14 @@ FOOTER="
 
 - Orchestrator: dsh / ${ORCH_MODEL} (${ORCH_VARIANT})
 - Builder: ${BUILDER}
+- Role: ${ROLE}
 - Reviewer: ${REVIEWER}
 - Ticket: ${TICKET}
 "
 case "$BODY" in
   *"## Agents & models"*)
     EXIST_BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
+    EXIST_ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
     EXIST_TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
     if ! builder_ok "$EXIST_BUILDER"; then
       echo "pr-create: existing footer has bad Builder: '$EXIST_BUILDER' (want 'opencode / <agent> / <model>' or brain-only 'dsh / orchestrator / <model>')" >&2
@@ -171,6 +227,11 @@ case "$BODY" in
     fi
     if builder_is_dsh "$EXIST_BUILDER"; then
       dsh_scope_check "$BASE" || exit 1
+    fi
+    [ -n "$EXIST_ROLE" ] || EXIST_ROLE="build"
+    if [ "$EXIST_ROLE" != "$ROLE" ]; then
+      echo "pr-create: existing footer Role '$EXIST_ROLE' does not match requested role '$ROLE'" >&2
+      exit 1
     fi
     if [ "$EXIST_TICKET" != "$TICKET" ]; then
       echo "pr-create: existing footer Ticket '$EXIST_TICKET' does not match OPENCODE_TICKET '$TICKET'" >&2

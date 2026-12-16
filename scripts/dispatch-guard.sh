@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pre-dispatch gate for orchestrator dispatches. Fail-closed: any unknown
-# state fails before any executor starts. Zero-worktree rule (ADR-018):
+# state fails before any executor starts. Zero-worktree rule (ADR-009):
 # executors run in the repo main checkout (or the platform root for brain
 # tickets), never in a persistent worktree.
 # Usage:
@@ -58,7 +58,7 @@ while [ "$#" -gt 0 ]; do
     --dir) DIR="${2:?--dir needs a value}"; shift 2 ;;
     --remote) REMOTE=1; shift ;;
     --repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
-    --worktree) fail "refusing --worktree: removed by ADR-018; local uses --dir <main-dir>, remote needs only --repo + --model" ;;
+    --worktree) fail "refusing --worktree: removed by ADR-009; local uses --dir <main-dir>, remote needs only --repo + --model" ;;
     --batch) BATCH=1; shift ;;
     --architect-reason) ARCHITECT_REASON="${2:?--architect-reason needs a value}"; shift 2 ;;
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
@@ -136,8 +136,8 @@ if [ "$REMOTE" = "1" ]; then
 fi
 
 case "$TASK_CLASS" in
-  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown) ;;
-  *) fail "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown: $TASK_CLASS" ;;
+  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
+  *) fail "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $TASK_CLASS" ;;
 esac
 
 # Review protocol both directions (matches opencode-exec.sh).
@@ -149,6 +149,28 @@ if [ "$TASK_CLASS" = "review" ]; then
   case "$LANE" in
     review|review-*) ;;
     *) fail "refusing --task-class review on non-review lane (lane=$LANE): use --lane review (or review-fallback) with --task-class review" ;;
+  esac
+fi
+
+# Designer and tester lanes are exclusive both directions (matches
+# opencode-exec.sh): designer runs carry --task-class design, tester runs
+# carry --task-class test, and no other lane may claim those classes.
+case "$LANE" in
+  designer|designer-*)
+    [ "$TASK_CLASS" = "design" ] || fail "refusing designer lane without --task-class design (lane=$LANE task_class=$TASK_CLASS)" ;;
+  tester|tester-*)
+    [ "$TASK_CLASS" = "test" ] || fail "refusing tester lane without --task-class test (lane=$LANE task_class=$TASK_CLASS)" ;;
+esac
+if [ "$TASK_CLASS" = "design" ]; then
+  case "$LANE" in
+    designer|designer-*) ;;
+    *) fail "refusing --task-class design on non-designer lane (lane=$LANE): use --lane designer with --task-class design" ;;
+  esac
+fi
+if [ "$TASK_CLASS" = "test" ]; then
+  case "$LANE" in
+    tester|tester-*) ;;
+    *) fail "refusing --task-class test on non-tester lane (lane=$LANE): use --lane tester with --task-class test" ;;
   esac
 fi
 
@@ -182,16 +204,15 @@ if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
   fail "refusing --architect-reason/--flagship-reason on non-flagship run (lane=$LANE model=$MODEL): reason only for architect lane or gemini-4-argon model"
 fi
 
-# Remote review forbidden: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions stay local.
+# Remote review forbidden: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local. Fail-closed parity with remote-opencode-exec.sh.
 if [ "$REMOTE" = "1" ]; then
   case "$LANE" in
-    review|review-*|planning|planning-*|decisions|decisions-*)
-      fail "refusing remote $LANE dispatch: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions stay local (scripts/opencode-exec.sh --lane review)" ;;
+    review|review-*|planning|planning-*|decisions|decisions-*|designer|designer-*|tester|tester-*|seo|seo-*|smoke)
+      fail "refusing remote $LANE dispatch: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local (scripts/opencode-exec.sh --lane review)" ;;
   esac
   case "$LANE" in
-    build|build-fallback|audits|audits-fallback|architect|architect-fallback|seo|seo-fallback|smoke) ;;
-    fetch|worktree) ;;
-    *) fail "refusing remote lane $LANE: remote allows build/build-fallback plus the read-only audits/architect lanes (seo/smoke allowed for setup); review/planning/decisions stay local" ;;
+    build|build-fallback|audits|audits-fallback|architect|architect-fallback) ;;
+    *) fail "refusing remote lane $LANE: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local" ;;
   esac
 fi
 

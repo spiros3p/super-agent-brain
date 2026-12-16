@@ -3,7 +3,10 @@
 # Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
 # line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
-# the brain-markdown allowlist (or its file list cannot be fetched), or the
+# the brain-markdown allowlist (or its file list cannot be fetched), the
+# Role line is unknown or the PR touches files outside the role scope
+# (.opencode-scope.json; designer/tester fail closed without it; build needs
+# an audit-confirmed test-bug verdict to touch build_forbidden paths), or the
 # base is production or not in PR_MERGE_ALLOWED_BASES (default dev). Records the reviewer
 # (default from opencode/models/review.json) via gh pr edit, then merges with
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
@@ -13,6 +16,9 @@ _SCRIPT="${BASH_SOURCE:-$0}"
 ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/brain-builder-scope.sh"
+# shellcheck disable=SC1091
+. "$ROOT/role-scope.sh"
+ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
 
@@ -114,6 +120,40 @@ dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted 
   return 0
 }
 
+role_api_scope_check() { # <repo> <pr> <role> <ticket>: 0 clean, 1 violation
+  _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"
+  _ra_cfg="${ROLE_SCOPE_CONFIG:-$ROOT_REPO/.opencode-scope.json}"
+  if [ "$_ra_role" = "build" ]; then
+    if [ -z "$(role_patterns "$_ra_cfg" build_forbidden)" ]; then
+      return 0
+    fi
+  fi
+  if ! _ra_files="$(pr_files_of "$_ra_repo" "$_ra_pr")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list changed files, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ -z "$_ra_files" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: empty file list, refusing (fail closed)" >&2
+    return 1
+  fi
+  _ra_cr="$(printf '\r')"
+  case "$_ra_files" in *"$_ra_cr"*)
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: CR in path, refusing (fail closed)" >&2
+    return 1 ;; esac
+  _ra_count="$(printf '%s\n' "$_ra_files" | grep -c . || true)"
+  if [ "$_ra_count" -ge 3000 ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: file list may be truncated (cap 3000), refusing (fail closed)" >&2
+    return 1
+  fi
+  _ra_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}")"
+  _ra_off="$(printf '%s\n' "$_ra_files" | role_scope_offenders "$_ra_cfg" "$_ra_role" "$_ra_ticket" "$_ra_verdicts")"
+  if [ -n "$_ra_off" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: out-of-scope files: $(printf '%s' "$_ra_off" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  return 0
+}
+
 replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line (stdin -> stdout)
   awk -v r="$1" '
     !done && $0 ~ /^- Reviewer:/ { print "- Reviewer: " r; done=1; next }
@@ -198,6 +238,13 @@ main_pr_merge() {
     dsh_api_scope_check "$REPO" "$PR" || return 1
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
+  ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
+  [ -n "$ROLE" ] || ROLE="build"
+  if ! role_name_ok "$ROLE"; then
+    echo "pr-merge: $REPO#$PR has unknown Role line: '$ROLE'" >&2
+    return 1
+  fi
+  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" || return 1
 
   EXPLICIT=0
   if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then

@@ -8,7 +8,7 @@ A project-agnostic, plug-and-play **multi-repository platform orchestrator works
 
 1. **The Brain (Markdown)** — The platform knowledge base (`AGENTS.md`, `INIT.md`, `ORCHESTRATOR.md`, `ROUTING.md`, `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `ACCESS.md`, `COMMS.md`, `RISK-LOG.md`, `ATTENTION.md`, `DECISIONS/`, `RUNBOOKS/`). It outlives any individual model or coding harness.
 2. **Swappable Seats (Harnesses & Models)** — By default, **dsh** (DeepSeek Harness) runs the orchestrator seat and **opencode** runs isolated per-ticket executor sessions (`build` agent for code edits, read-only `plan` agent for reviews, audits, and decisions). During `SETUP.md`, the agent suggests our default harness and model table (model slugs are not live-probed; treat them as a starting point) and lets you customize any harness, provider, or per-lane model.
-3. **Deterministic Guardrails (`scripts/`)** — Shell and Python scripts enforce single-local execution locks, per-repo review-first queues, pre-dispatch validation (`dispatch-guard.sh`), orchestrator action classification (`orchestrator-governor.sh`), cross-family reviewer diversity and table/lane parity (`check-model-routing.sh`), secret scanning (`check-brief-secrets.sh`), fail-closed PR provenance and merge-time reviewer records (`pr-create.sh`, `pr-merge.sh`, `check-pr-provenance.sh`), and release gates (`release-guard.sh`).
+3. **Deterministic Guardrails (`scripts/`)** — Shell and Python scripts enforce single-local execution locks, per-repo review-first queues, pre-dispatch validation (`dispatch-guard.sh`), orchestrator action classification (`orchestrator-governor.sh`), cross-family reviewer diversity and table/lane parity (`check-model-routing.sh`), secret scanning (`check-brief-secrets.sh`), fail-closed PR provenance with per-role path scope (`pr-create.sh`, `pr-merge.sh`, `check-pr-provenance.sh`, `role-scope.sh`), and release gates (`release-guard.sh`).
 4. **Zero Worktrees, Main-Checkout Queued Execution** — Every associated platform repository lives as a plain git clone inside the workspace root (ignored by the workspace's `.gitignore`). Executors attach branch `opencode/<ticket>` directly in each repo's main checkout, serialized per repo via `scripts/repo-queue.sh`.
 
 ---
@@ -66,6 +66,8 @@ During `SETUP.md`, the setup agent proposes this default configuration. You can 
 | **Structured decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/step-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
+| **Designer (`designer`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
+| **Tester (`tester`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
 | **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Review (`review`)** | `opencode` (`plan` read-only) | `opencode-go/claude-haiku-5-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **SEO / Growth (`seo`)** | `opencode` (`build` agent) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
@@ -73,7 +75,8 @@ During `SETUP.md`, the setup agent proposes this default configuration. You can 
 
 - **Cross-family reviewer rule (`ADR-005`)**: The `review` lane must use a different model family than the `build` lane and runs under the read-only `plan` agent (edit and bash denied). Validated by `scripts/check-model-routing.sh`.
 - **Flagship discipline (`ADR-003`)**: The `architect` lane always requires `--architect-reason/--flagship-reason "<named build blocker>"` enforced by `scripts/dispatch-guard.sh`. `planning` defaults to `minimax-m4` (no reason needed); any lane resolving to `gemini-4-argon` needs the same reason.
-- **Remote lanes**: `build`/`build-fallback` plus read-only `audits`/`architect` lanes when a runner is configured; `review`/`planning`/`decisions` stay local. Build runs push `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); remote never merges or targets production.
+- **Role classes**: `--task-class design` maps only to `designer`/`designer-fallback`; `--task-class test` maps only to `tester`/`tester-fallback` (removed from build). Both directions are gated by `dispatch-guard.sh` and `opencode-exec.sh`. Designer writes only `design/**`/approved asset briefs (zero code/HTML); tester is the only role that edits tests, test config, fixtures, snapshots. Pipeline: build -> tester -> review -> merge.
+- **Remote lanes**: `build`/`build-fallback` plus read-only `audits`/`architect` lanes when a runner is configured; `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Build runs push `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); remote never merges or targets production.
 
 ---
 
@@ -94,6 +97,11 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `caveman` | High-density technical communication and documentation style: answer first, fluff gone, every fact kept |
 | `project-skill-picker` | Recommend skills for any child repository from `~/.agents/SKILL_DIRECTORY.md` |
 | `project-agent-skills-onboard` | Materialize chosen skills into a child repository and generate its managed `AGENTS.md` section |
+| `project-lifecycle` | Website fork stages, gates, fork init, and versioning (owner-approved demand spec + stage roadmap first; current stage only; preview + approval evidence) |
+| `frontend-design` | Vendored (Anthropic, Apache-2.0): distinctive intentional UI direction, typography, and non-templated aesthetics |
+| `webapp-testing` | Vendored (Anthropic, Apache-2.0), narrowed to Playwright e2e for the tester lane |
+| `qa-only` | Vendored (gstack, MIT), adapted: report-only QA with evidence; never edits code or tests |
+| `i18n-localization` | Vendored (clarezarezvani/claude-skills, MIT): translation sync, plurals, hardcoded strings, pseudo-locales |
 
 ---
 
@@ -120,11 +128,16 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `RISK-LOG.md` | Audit ledger of authoritative `R1/R2/R3` actions and rollback commands |
 | `ATTENTION.md` | Human decision queue |
 | `TICKETS.example.md` | Format template for gitignored operational `TICKETS.md` |
-| `DECISIONS/` | Architecture Decision Records (`ADR-001` through `ADR-009`) |
-| `RUNBOOKS/` | Idempotent operational runbooks (`RB-001` through `RB-005`, `QUEUE_PUMP_CRON.md`) |
+| `DECISIONS/` | Architecture Decision Records (`ADR-001` through `ADR-011`) |
+| `RUNBOOKS/` | Idempotent operational runbooks (`RB-001` through `RB-006`, `QUEUE_PUMP_CRON.md`) |
 | `docs/ORCHESTRATOR_GUARD.md` | 3-step governor/dispatch/ledger loop preventing direct orchestrator task edits |
-| `.agents/skills/` | 12 bundled skills for setup, orchestration, review, interviews, and child-repo onboarding |
+| `docs/OPS_PACK.md` | Website fork ops: backups/restore drills, quota watches, update cadence, rollback per layer, incident steps, prod credential custody |
+| `templates/` | Website fork templates: demand spec, stage roadmap, design blueprint, handover checklist, fork ADR-lite, scope JSON |
+| `scripts/run-tests.sh` | Offline suite runner (all deterministic guard/role/queue tests, zero keys or network) |
+| `.github/workflows/offline-suite.yml` | CI workflow running `scripts/run-tests.sh` on PRs and pushes |
+| `.agents/skills/` | 17 bundled/vendored skills for setup, orchestration, lifecycle, design, testing, i18n, review, interviews, and child-repo onboarding |
 | `.agents/tools/` | Optional integration guides (`REMOTE_RUNNER.md`, `SEARXNG.md`, `GSC.md`) |
+| `.agents/SKILL_SOURCES.md` | Provenance table for vendored skills (upstream URL, pinned commit, verified license, adaptation) |
 | `dsh/models/` | `dsh` orchestrator model patches (`orchestrator.yml`, `orchestrator-fallback.yml`, `digest.yml`) |
 | `opencode/models/` | Per-lane `opencode` model configs (`build`, `review`, `audits`, `decisions`, `architect`, `planning`, `seo`, `smoke`) |
 | `scripts/` | Deterministic wrappers, preflight guards, per-repo queue, release guard, and offline test suites |
@@ -134,6 +147,12 @@ All skills needed to initialize, operate, review, and continuously improve the w
 ## Verifying the Workspace (Offline Test Suite)
 
 Run all deterministic guard and queue tests locally (zero API keys or network calls required):
+
+```sh
+bash scripts/run-tests.sh
+```
+
+Or run each suite directly:
 
 ```sh
 bash scripts/check-model-routing.sh
@@ -149,6 +168,8 @@ bash scripts/test-executor-mode.sh
 bash scripts/test-remote-opencode-exec.sh
 bash scripts/auto-merge-deps.test.sh
 bash scripts/autoclose-info-tickets.test.sh
+bash scripts/role-scope.test.sh
+bash scripts/check-adr-refs.test.sh
 bash scripts/test-pr-provenance.sh
 bash scripts/ticket-lib.test.sh
 bash scripts/tests/test-opencode-exec-lock.sh
@@ -156,6 +177,17 @@ bash scripts/tests/test-orchestrator-guard.sh
 ```
 
 ---
+
+## Website Product Line
+
+The template also supports a website product line: small client sites built in forked repos. Full decisions: `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md`.
+
+- **Stack defaults**: Astro (Next.js fallback); Cloudflare Pages one project per client (Workers Static Assets fallback); Sveltia CMS + Additions under binding conditions (Strapi fleet fallback: `RUNBOOKS/RB-006-strapi-fleet.md`); v1 has no backend/auth (zero-cost runway) with Neon/Supabase/Better Auth gated by a spike when a stage needs data; Resend email, self-hosted Umami analytics, Turnstile; Workers stateless only with R2/D1/DO/KV/Queues/Hyperdrive role map.
+- **Roles**: `designer` (`design/**`, zero code/HTML) -> `build` (implements design, production code) -> `tester` (owns tests/config/fixtures/snapshots) -> `review` (cross-family) -> merge. Scope is enforced mechanically at PR create, provenance audit, and merge via `.opencode-scope.json` and `scripts/role-scope.sh`; first layer is briefs + review-lane diff check.
+- **Lifecycle gates**: no scaffold before owner-approved demand spec + stage roadmap; scaffold current stage only; stage ends with preview deploy + approval evidence on its ticket; new stage/version starts only on owner explicit say-so. Templates live in `templates/`.
+- **Fork repo model**: `production` = Pages production branch (owner-only promotion from `dev`); `dev` = default/integration/preview/CMS publish branch during dev, flips to production at launch as a recorded delegated content exception. Forks freeze at the template version for v1 (template commit SHA stamped in fork ADR-lite).
+- **Governance**: owner holds prod gates; agent prod access is read-only and scoped in orchestrator-only custody; build/designer/tester get zero production credentials. Fork SETUP offers CHECKS `U1,U5,U6,U8,U12,U13` all disabled.
+- **Ops**: `docs/OPS_PACK.md` (backups + restore drills, quota watches, update cadence + auto-merge-deps, per-layer rollback, incident first steps).
 
 ## Governing Principles
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cron entrypoint that drains scripts/repo-queue.sh, one ticket at a time.
-# Zero-worktree rule (ADR-018): executors run in the repo main checkout on
+# Zero-worktree rule (ADR-009): executors run in the repo main checkout on
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
 # safe-attaches before exec. Per ready repo, in order: repo-queue start,
 # dispatch-guard re-run, executor-mode ensure-local, orchestrator-jobs record,

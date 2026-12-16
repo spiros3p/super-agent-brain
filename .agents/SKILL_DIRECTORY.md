@@ -16,6 +16,7 @@ https://github.com/DietrichGebert/ponytail, ponytail-review, Quality review of a
 https://github.com/JuliusBrussee/caveman, caveman, Terse caveman voice answer first fluff gone every technical fact kept, .agents/skills/caveman
 local, project-skill-picker, Pick skills for a child repository from the skill index grouped as a flow, .agents/skills/project-skill-picker
 local, project-agent-skills-onboard, Materialize chosen skills into a target repository and generate managed AGENTS.md section, .agents/skills/project-agent-skills-onboard
+local, project-lifecycle, Website fork stage gates fork init role rules preview evidence and versioning, .agents/skills/project-lifecycle
 https://github.com/addyosmani/agent-skills, api-and-interface-design, Design stable APIs and module interfaces before implementation, https://github.com/addyosmani/agent-skills/tree/main/skills/api-and-interface-design
 https://github.com/addyosmani/agent-skills, frontend-ui-engineering, Build accessible responsive frontend interfaces with solid component boundaries, https://github.com/addyosmani/agent-skills/tree/main/skills/frontend-ui-engineering
 https://github.com/addyosmani/agent-skills, browser-testing-with-devtools, Drive Chrome DevTools to test and debug web apps, https://github.com/addyosmani/agent-skills/tree/main/skills/browser-testing-with-devtools
@@ -27,3 +28,7 @@ https://github.com/JuliusBrussee/caveman, migration, Implement reversible compat
 https://github.com/JuliusBrussee/caveman, verify-and-stop, Prove existing work meets acceptance conditions without expanding scope, https://github.com/JuliusBrussee/caveman/tree/main/skills/verify-and-stop
 https://github.com/mattpocock/skills, implement, Implement a piece of work based on a spec or set of tickets, https://github.com/mattpocock/skills/tree/main/skills/engineering/implement
 https://github.com/mattpocock/skills, tdd, Test-driven development red green refactor workflow, https://github.com/mattpocock/skills/tree/main/skills/engineering/tdd
+https://github.com/anthropics/skills, frontend-design, Distinctive intentional visual design direction typography and non-templated UI aesthetics, .agents/skills/frontend-design
+https://github.com/anthropics/skills, webapp-testing, Playwright end-to-end testing for critical journeys forms language switching and SEO assertions, .agents/skills/webapp-testing
+https://github.com/garrytan/gstack, qa-only, Report-only QA that documents reproducible bugs with evidence and never edits code or tests, .agents/skills/qa-only
+https://github.com/alirezarezvani/claude-skills, i18n-localization, Check translation sync plurals placeholders hardcoded strings and pseudo locales, .agents/skills/i18n-localization

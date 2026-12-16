@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Per-repo dispatch queue. Zero-worktree rule (ADR-018): at most one running
+# Per-repo dispatch queue. Zero-worktree rule (ADR-009): at most one running
 # ticket per repo; exactly one local executor globally (enforced by
 # opencode-exec.sh flock + orchestrator-jobs.sh). This file is the waiting
 # room, not the lock: `start` refuses when the repo already has a running row.
@@ -72,8 +72,8 @@ check_lane() {
 
 check_task_class() {
   case "${1:-}" in
-    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown) ;;
-    *) fail "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown: ${1:-<empty>}" ;;
+    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
+    *) fail "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: ${1:-<empty>}" ;;
   esac
 }
 

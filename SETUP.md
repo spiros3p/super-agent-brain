@@ -11,6 +11,8 @@ Follow this script phase by phase.
 
 ## Phase 1 - Move & Discover Platform Repositories
 
+**Fork-first path for website work**: if the user is starting a website product line / client site, fork this template to the client site repo first (do not move an existing service repo as the site). Fork init: register the fork in `scripts/workspace.conf` and `.gitignore`; stamp the template commit SHA in the fork ADR-lite (`templates/fork-adr.md`); decide the WordPress exception at fork init (criteria text only); scaffold stage one only after the owner-approved demand spec + stage roadmap exist (`templates/demand-spec.md`, `templates/stage-roadmap.md`, `.agents/skills/project-lifecycle/SKILL.md`); copy `templates/opencode-scope.json` to `.opencode-scope.json` and extend `build_forbidden`. Forks freeze at the template version for v1. Park the account-ownership decision: decide it in fork build (client-owned recommended, recorded in `templates/handover-checklist.md`). Branch model: `production` = Pages production branch owner-only; `dev` = default/integration/preview/CMS publish branch during dev.
+
 1. **Workspace slug**:
    - Propose a kebab-case `WORKSPACE_SLUG` based on the workspace directory name or platform name (e.g. `my-platform`).
    - This slug namespaces local credentials (`~/.config/<workspace-slug>/`) and digest state (`~/.local/state/<workspace-slug>/`) via `# WORKSPACE_SLUG=<slug>` at the top of `scripts/workspace.conf`.
@@ -46,6 +48,8 @@ Follow this script phase by phase.
        - `decisions`: `opencode-go/step-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `audits`: `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `build`: `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
+       - `designer` (exclusive `design` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
+       - `tester` (exclusive `test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1-free` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
        - `architect`: `opencode-go/minimax-m4` (high, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `review` (cross-family read-only `plan` agent): `opencode-go/claude-haiku-5-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `seo`: `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
@@ -78,6 +82,7 @@ Follow this script phase by phase.
 9. **Check catalog (`CHECKS.md`)**:
    - Present the upkeep (`U1–U13`) and proactive (`P1–P8`) check groups.
    - Recommend enabling zero-token governance checks `U10` (lane dispatch audit), `U11` (review provenance audit), and `U13` (per-repo queue pump) while leaving the rest `disabled` until needed. Ask which checks to enable now.
+   - For website forks, present the recommended checks subset `U1`, `U5`, `U6`, `U8`, `U12`, `U13` - all `disabled` by default. Record the choice in the fork.
 10. **Optional integrations**:
     - Ask if the user wants to enable any optional integrations:
       - Outbound notifications (`COMMS.md` / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` + `NOTIFY_TOKEN` in `~/.config/<workspace-slug>/agent.env`, or Windmill via the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env`)
@@ -96,6 +101,7 @@ Follow this script phase by phase.
     - Initialize `TICKETS.md` from `TICKETS.example.md` (verify `git check-ignore TICKETS.md` succeeds).
 12. **Child repository skill onboarding (optional, recommended)**:
     - If `~/.agents/SKILL_DIRECTORY.md` is present, offer to run `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md` on each child repository that lacks an `AGENTS.md` managed skills section.
+    - For website forks: copy `templates/` docs into the fork, run `.agents/skills/project-lifecycle/SKILL.md` stage-start checklist, and record the template commit SHA. Vendored skills (`frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`) are listed in `.agents/SKILL_DIRECTORY.md` with sources in `.agents/SKILL_SOURCES.md`.
 13. **Commit, smoke-test, and hand off to `FIRST_BOOT.md`**:
     - Commit the configured brain files to the workspace repository with a clear commit message (a clean working tree is required before running `scripts/opencode-exec.sh`).
     - If `opencode` is installed and authenticated, run a quick smoke test on the clean tree:
