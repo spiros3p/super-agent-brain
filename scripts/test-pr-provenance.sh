@@ -153,11 +153,28 @@ FAKEC
 chmod +x "$Tworking/fake-create.sh"
 export CAPTURE_BODY="$Tworking/created-body.txt"
 printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}\n' >"$Tworking/platform-scope.json"
+# Fixture repo with origin/main so the platform mode diff does not depend on
+# the host checkout's refs (shallow CI checkouts lack origin/<base>).
+HERE_ABS="$(cd "$HERE" && pwd)"
+Tgate="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Tgate"
+git -C "$Tgate" config user.email "t@t.t"
+git -C "$Tgate" config user.name "t"
+git -C "$Tgate" config commit.gpgsign false
+printf 'base\n' >"$Tgate/README.md"
+git -C "$Tgate" add -A
+git -C "$Tgate" commit -qm base
+git -C "$Tgate" update-ref refs/remotes/origin/main HEAD
+git -C "$Tgate" checkout -q -b opencode/t1
+printf 'more\n' >>"$Tgate/README.md"
+git -C "$Tgate" add -A
+git -C "$Tgate" commit -qm change
 set +e
-out="$(env ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
-  bash "$HERE/pr-create.sh" --repo o/r --base main --head opencode/t1 --title x --body y 2>&1)"; code=$?
+out="$(cd "$Tgate" && env ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
+  bash "$HERE_ABS/pr-create.sh" --repo o/r --base main --head opencode/t1 --title x --body y 2>&1)"; code=$?
 set -e
 check "pr-create-gate-passes" "$code" "0"
+rm -rf "$Tgate"
 case "$(cat "$Tworking/created-body.txt")" in
   *"Builder: opencode / build / opencode-go/muse-spark-1.3-contributor"*) check "pr-create-builder-lane-label" "yes" "yes" ;;
   *) check "pr-create-builder-lane-label" "$(cat "$Tworking/created-body.txt")" "*Builder: opencode / build / ...*" ;;
