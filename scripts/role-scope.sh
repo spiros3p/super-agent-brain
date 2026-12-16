@@ -59,6 +59,34 @@ role_lane_matches() { # <lane> <role>: 0 when the lane belongs to the role
   return 1
 }
 
+log_has_ticket_row() { # <log> <ticket>: 0 when log has any dispatch row for ticket
+  _lht_log="${1:-}"; _lht_ticket="${2:-}"
+  [ -f "$_lht_log" ] && [ -n "$_lht_ticket" ] || return 1
+  awk -F'\t' -v t="$_lht_ticket" '
+    NR==1 && $1=="ts_epoch" { next }
+    $7==t { found=1 }
+    END { exit !found }
+  ' "$_lht_log"
+}
+
+log_latest_role_lane_ok() { # <log> <ticket> <role>: 0 when the most recent builder-lane
+  # (build/designer/tester) dispatch for the ticket belongs to <role>. Review/audit
+  # rows after it (pipeline order) do not change the builder identity.
+  _llr_log="${1:-}"; _llr_ticket="${2:-}"; _llr_role="${3:-}"
+  [ -f "$_llr_log" ] && [ -n "$_llr_ticket" ] || return 1
+  case "$_llr_role" in build|designer|tester) ;; *) return 1 ;; esac
+  awk -F'\t' -v t="$_llr_ticket" -v r="$_llr_role" '
+    NR==1 && $1=="ts_epoch" { next }
+    {
+      if ($7 != t) next
+      if ($3 ~ /^designer(-|$)/) last="designer"
+      else if ($3 ~ /^tester(-|$)/) last="tester"
+      else if ($3=="build" || $3=="build-fallback") last="build"
+    }
+    END { exit !(last==r) }
+  ' "$_llr_log"
+}
+
 log_has_role_lane() { # <log> <ticket> <role>: 0 when log has a lane dispatch for the role+ticket
   _lhr_log="${1:-}"; _lhr_ticket="${2:-}"; _lhr_role="${3:-}"
   [ -f "$_lhr_log" ] && [ -n "$_lhr_ticket" ] || return 1
@@ -137,12 +165,15 @@ PY
 
 # glob_to_regex <pattern>: print an anchored ERE for grep -E.
 glob_to_regex() {
+  # "**/" matches zero or more directories; trailing "/**" handled by @@DOUBLE@@.
   printf '%s' "$1" \
     | sed -e 's/[][\\.^$+(){}|]/\\&/g' \
+          -e 's~\*\*/~@@DS@@~g' \
           -e 's/\*\*/@@DOUBLE@@/g' \
           -e 's/\*/[^\/]*/g' \
+          -e 's/?/./g' \
           -e 's/@@DOUBLE@@/.*/g' \
-          -e 's/?/./g'
+          -e 's~@@DS@@~(.*/)?~g'
 }
 
 role_path_allowed() { # <file> <role> <path>
@@ -162,13 +193,14 @@ EOF
 }
 
 role_designer_path_denied() { # <path>: 0 when the path is code/HTML (zero code/HTML rule)
-  _rdp_lower="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
-  case "$_rdp_lower" in
+  _rdp_base="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
+  _rdp_base="${_rdp_base##*/}"
+  case "$_rdp_base" in
     *.*) ;;
     *) return 1 ;;
   esac
-  case "${_rdp_lower##*.}" in
-    html|htm|xhtml|js|mjs|cjs|jsx|ts|tsx|astro|svelte|vue|css|scss|sass|less|py|sh|php|rb|go|rs|java|kt|swift|sql|graphql)
+  case "${_rdp_base##*.}" in
+    html|htm|xhtml|xml|svg|js|mjs|cjs|jsx|ts|tsx|mts|cts|astro|svelte|vue|css|scss|sass|less|mdx|liquid|njk|hbs|ejs|pug|erb|py|sh|php|rb|go|rs|java|kt|swift|sql|graphql)
       return 0 ;;
   esac
   return 1

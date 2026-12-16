@@ -214,7 +214,10 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
-  BASE="$(pr_base_of "$repo" "$pr" 2>/dev/null || printf 'dev')"
+  if ! BASE="$(pr_base_of "$repo" "$pr" 2>/dev/null)"; then
+    printf 'VIOLATION %s#%s base-unverified: cannot fetch baseRefName\n' "$repo" "$pr"
+    return 2
+  fi
   if [ -z "$ROLE" ]; then
     printf "VIOLATION %s#%s bad-role: '(missing)'\n" "$repo" "$pr"
     BAD=1
@@ -236,8 +239,8 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   elif ! log_has_ticket "$TICKET"; then
     printf "VIOLATION %s#%s unknown-ticket: '%s' not in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
     BAD=1
-  elif { [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; } && ! log_has_role_lane "$LOG" "$TICKET" "$ROLE"; then
-    printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' has no %s-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$ROLE" "$TICKET"
+  elif { [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; } && ! log_latest_role_lane_ok "$LOG" "$TICKET" "$ROLE"; then
+    printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' is not the latest builder-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$TICKET"
     BAD=1
   fi
   REVIEWER="$(printf '%s' "$BODY" | footer_value_of Reviewer)"

@@ -141,8 +141,9 @@ printf 'https://github.com/o/r/pull/1\n'
 FAKEC
 chmod +x "$Tworking/fake-create.sh"
 export CAPTURE_BODY="$Tworking/created-body.txt"
+printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}\n' >"$Tworking/platform-scope.json"
 set +e
-out="$(env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
+out="$(env ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
   bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t1 --title x --body y 2>&1)"; code=$?
 set -e
 check "pr-create-gate-passes" "$code" "0"
@@ -552,7 +553,7 @@ NOEVID='body
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
 - Role: build
 - Reviewer: none yet
-- Ticket: t-no-review
+- Ticket: tdes1
 '
 printf '%s' "$NOEVID" >"$FAKE_DIR/body-18"
 printf 'dev' >"$FAKE_DIR/base-18"
@@ -1291,7 +1292,7 @@ DESIGNER_BODY='body
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
 - Role: designer
 - Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
-- Ticket: t1
+- Ticket: tdes1
 '
 TESTER_BODY='body
 
@@ -1413,7 +1414,7 @@ git -C "$Trole" add -A
 git -C "$Trole" commit -qm design
 export CAPTURE_BODY="$Trole-designer.txt"
 set +e
-out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
   GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
   --role designer --title x --body y 2>&1)"; code=$?
 set -e
@@ -1430,7 +1431,7 @@ printf 'x\n' >"$Trole/src/App.astro"
 git -C "$Trole" add -A
 git -C "$Trole" commit -qm design-bad
 set +e
-out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
   GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design-bad \
   --role designer --title x --body y 2>&1)"; code=$?
 set -e
@@ -1438,7 +1439,7 @@ check "pr-create-role-designer-out-of-scope" "$code" "1"
 case "$out" in *"out-of-scope"*) check "pr-create-role-designer-out-of-scope-line" "yes" "yes" ;; *) check "pr-create-role-designer-out-of-scope-line" "$out" "*out-of-scope*" ;; esac
 # designer missing config fails closed
 set +e
-out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
   ROLE_SCOPE_CONFIG="$Tworking/no-such-scope.json" \
   GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
   --role designer --title x --body y 2>&1)"; code=$?
@@ -1452,7 +1453,7 @@ printf 'test\n' >"$Trole/tests/e2e/a.spec.ts"
 git -C "$Trole" add -A
 git -C "$Trole" commit -qm test
 set +e
-out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+out="$(cd "$Trole" && OPENCODE_LANE=tester OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
   GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
   --role tester --title x --body y 2>&1)"; code=$?
 set -e
@@ -1460,7 +1461,7 @@ check "pr-create-role-tester-pass" "$code" "0"
 # tester touching source fails
 git -C "$Trole" checkout -q work-design-bad
 set +e
-out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+out="$(cd "$Trole" && OPENCODE_LANE=tester OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
   GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design-bad \
   --role tester --title x --body y 2>&1)"; code=$?
 set -e
@@ -1597,6 +1598,34 @@ set -e
 check "pr-create-build-missing-config-refused" "$code" "1"
 case "$out" in *"missing-or-invalid-.opencode-scope.json"*) check "pr-create-build-missing-config-line" "yes" "yes" ;; *) check "pr-create-build-missing-config-line" "$out" "*missing-or-invalid*" ;; esac
 
+
+# 22s. pr-create fails closed when base ref has no scope config (no head fallback).
+git -C "$Trole" checkout -q work-test
+set +e
+out="$(cd "$Trole" && env -u ROLE_SCOPE_CONFIG -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base nosuchbase --head work-test \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-base-config-missing-refused" "$code" "1"
+case "$out" in *"no .opencode-scope.json on origin/nosuchbase"*) check "pr-create-base-config-missing-line" "yes" "yes" ;; *) check "pr-create-base-config-missing-line" "$out" "*no .opencode-scope.json on origin/nosuchbase*" ;; esac
+
+# 22t. --role tester without OPENCODE_LANE is refused (no unlaned spoof).
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role tester --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-tester-unlaned-refused" "$code" "64"
+case "$out" in *"without OPENCODE_LANE"*) check "pr-create-tester-unlaned-msg" "yes" "yes" ;; *) check "pr-create-tester-unlaned-msg" "$out" "*without OPENCODE_LANE*" ;; esac
+
+# 22u. merge refuses a footer Ticket absent from dispatch-log.tsv.
+printf '%s' "${GOOD_BODY/Ticket: t1/Ticket: ghost-404}" >"$FAKE_DIR/body-137"
+printf 'dev' >"$FAKE_DIR/base-137"
+set +e
+out="$(main_pr_merge o/r 137 2>&1)"; code=$?
+set -e
+check "merge-unknown-ticket-refused" "$code" "1"
+case "$out" in *"not in dispatch-log.tsv"*) check "merge-unknown-ticket-line" "yes" "yes" ;; *) check "merge-unknown-ticket-line" "$out" "*not in dispatch-log*" ;; esac
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

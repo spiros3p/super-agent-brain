@@ -133,16 +133,16 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
   if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
     _rsc_cfg="$ROLE_SCOPE_CONFIG"
   else
-    # Base-ref config (origin/<base>), never the PR head: a PR cannot weaken
-    # its own gate. Fall back to the working-tree config only when the base
-    # ref/file is unavailable locally (offline tests, bootstrap); the diff
-    # check below still forbids touching .opencode-scope.json itself.
+    # Base-ref config (origin/<base>) ONLY, never the PR head/working tree:
+    # a PR cannot weaken its own gate. Missing base config fails closed
+    # (first gate-introducing PR is owner-merged; see ADR-011).
     _rsc_tmpcfg="$(mktemp)" || { echo "pr-create: role $ROLE: cannot resolve base config (fail closed)" >&2; return 1; }
     if git show "origin/$_rsc_base:.opencode-scope.json" >"$_rsc_tmpcfg" 2>/dev/null && [ -s "$_rsc_tmpcfg" ]; then
       _rsc_cfg="$_rsc_tmpcfg"
     else
       rm -f "$_rsc_tmpcfg"; _rsc_tmpcfg=""
-      _rsc_cfg="$PWD/.opencode-scope.json"
+      echo "pr-create: role $ROLE refused: no .opencode-scope.json on origin/$_rsc_base (fail closed; fetch first or land the config)" >&2
+      return 1
     fi
   fi
   # Template platform exception only: a VALID config with empty
@@ -200,6 +200,11 @@ if [ -n "${OPENCODE_LANE:-}" ]; then
     exit 64
   fi
   ROLE="$_derived_role"
+elif [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
+  # Editing roles are lane-bound: never stamp designer/tester from a bare
+  # --role in an unlaned (e.g. build) environment.
+  echo "pr-create: refusing --role $ROLE without OPENCODE_LANE (designer/tester PRs must come from their lane; got lane unset)" >&2
+  exit 64
 fi
 role_name_ok "$ROLE" || { echo "pr-create: --role must be build|designer|tester (got: '$ROLE')" >&2; exit 64; }
 

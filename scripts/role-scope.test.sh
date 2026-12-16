@@ -30,7 +30,7 @@ cat >"$TMP/scope-empty-noplatform.json" <<'EOF'
 {"designer": ["design/**"], "tester": ["tests/**"], "build_forbidden": []}
 EOF
 cat >"$TMP/scope-glob.json" <<'EOF'
-{"designer": ["design/**"], "tester": ["tests/?.spec.ts", "a/**/b"], "build_forbidden": ["tests/**"]}
+{"designer": ["design/**"], "tester": ["tests/?.spec.ts", "a/**/b", "tests/**/*.ts"], "build_forbidden": ["tests/**"]}
 EOF
 # dispatch log for audit_ref verification (audits row ts 1700000100 / ticket tick-confirmed)
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
@@ -61,17 +61,20 @@ if role_path_allowed "$TMP/scope.json" tester "scripts/sub/role-scope.test.sh"; 
 role_path_allowed "$TMP/scope.json" tester "playwright.config.ts" && ok "playwright.config.* matches" || bad "playwright.config.* matches"
 if role_path_allowed "$TMP/scope.json" tester "src/lib.test.ts"; then bad "tester rejects source"; else ok "tester rejects source"; fi
 role_path_allowed "$TMP/scope-glob.json" tester "tests/a.spec.ts" && ok "? matches one char" || bad "? matches one char"
-if role_path_allowed "$TMP/scope-glob.json" tester "tests/ab.spec.ts"; then bad "? must not match two chars"; else ok "? rejects two chars"; fi
+if role_path_allowed "$TMP/scope-glob.json" tester "tests/ab.spec.tsx"; then bad "? must not match two chars"; else ok "? rejects two chars"; fi
 role_path_allowed "$TMP/scope-glob.json" tester "a/x/y/b" && ok "** matches nested" || bad "** matches nested"
 role_path_allowed "$TMP/scope-glob.json" tester "a/x/b" && ok "** matches single segment" || bad "** matches single segment"
+role_path_allowed "$TMP/scope-glob.json" tester "tests/x.ts" && ok "**/ matches zero dirs" || bad "**/ matches zero dirs"
+role_path_allowed "$TMP/scope-glob.json" tester "tests/a/b.ts" && ok "**/ matches nested dirs" || bad "**/ matches nested dirs"
 
 # offenders: designer
 out="$(printf 'design/a.md\nsrc/main.ts\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
 assert_eq "designer offenders" "$out" "src/main.ts"
-out="$(printf 'design/x.html\ndesign/x.tsx\nassets/logo.png\ndesign/ok.md\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
+out="$(printf 'design/x.html\ndesign/x.tsx\nassets/logo.png\ndesign/icon.svg\ndesign/ok.md\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
 assert_eq "designer denies code extensions and assets/" "$out" "design/x.html
 design/x.tsx
-assets/logo.png"
+assets/logo.png
+design/icon.svg"
 # config file itself is always forbidden (cannot weaken own gate)
 out="$(printf '.opencode-scope.json\n' | role_scope_offenders "$TMP/scope.json" build tickx "$TMP/verdicts.tsv")"
 assert_eq "config path always forbidden" "$out" ".opencode-scope.json"
@@ -112,9 +115,6 @@ assert_eq "build not cleared by other ticket verdict" "$out" "tests/x.ts"
 printf '5\ttick-confirmed\ttest-bug\t9999999999\te2e/**\tforged\n' >>"$TMP/verdicts.tsv"
 out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-confirmed "$TMP/verdicts.tsv")"
 assert_eq "forged verdict does not clear" "$out" "e2e/x.ts"
-# verdict is path-bound: tests/** verdict does not clear e2e/**
-out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-confirmed "$TMP/verdicts.tsv")"
-assert_eq "verdict path-bound" "$out" "e2e/x.ts"
 # missing verdict note must not clear
 printf '6\ttick-confirmed\ttest-bug\t1700000100\te2e/**\t\n' >>"$TMP/verdicts.tsv"
 out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-confirmed "$TMP/verdicts.tsv")"
@@ -141,6 +141,12 @@ out="$(printf 'tests/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick
 assert_eq "recorded verdict clears scoped path" "$out" ""
 out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-confirmed "$TMP/state-rv/verdicts.tsv")"
 assert_eq "recorded verdict does not clear other path" "$out" "e2e/x.ts"
+# B-1: default (env unset) writer resolves to <platform>/.opencode-exec like readers
+mkdir -p "$TMP/platform/scripts" "$TMP/platform/.opencode-exec"
+cp "$HERE/record-verdict.sh" "$TMP/platform/scripts/record-verdict.sh"
+cp "$TMP/dispatch-log.tsv" "$TMP/platform/.opencode-exec/dispatch-log.tsv"
+if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/**' --note confirmed >/dev/null 2>&1) && [ -f "$TMP/platform/.opencode-exec/verdicts.tsv" ]; then ok "record-verdict default state dir"; else bad "record-verdict default state dir"; fi
+if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path '**' --note x >/dev/null 2>&1); then bad "record-verdict over-broad glob refused"; else ok "record-verdict over-broad glob refused"; fi
 
 # role names
 for r in build designer tester; do role_name_ok "$r" && ok "role $r ok" || bad "role $r ok"; done

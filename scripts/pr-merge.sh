@@ -59,8 +59,8 @@ pr_tree_truncated() { # <repo> <sha>: prints "true"/"false" (fail closed when tr
   "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
 }
 
-dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted brain markdown + regular file
-  _m_repo="$1"; _m_pr="$2"
+dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is allowlisted brain markdown + regular file
+  _m_repo="$1"; _m_pr="$2"; _m_given_sha="${3:-}"
   if ! _m_files="$(pr_files_of "$_m_repo" "$_m_pr")"; then
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list changed files, refusing (fail closed)" >&2
     return 1
@@ -87,7 +87,9 @@ dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted 
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: out-of-scope files: $(printf '%s' "$_m_off" | tr '\n' ' ')" >&2
     return 1
   fi
-  if ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
+  if [ -n "$_m_given_sha" ]; then
+    _m_sha="$_m_given_sha"
+  elif ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot fetch head SHA, refusing (fail closed)" >&2
     return 1
   fi
@@ -246,7 +248,7 @@ main_pr_merge() {
     return 1
   fi
   if builder_is_dsh "$BUILDER"; then
-    dsh_api_scope_check "$REPO" "$PR" || return 1
+    dsh_api_scope_check "$REPO" "$PR" "$HEAD_SHA" || return 1
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
@@ -258,9 +260,13 @@ main_pr_merge() {
     echo "pr-merge: $REPO#$PR has unknown Role line: '$ROLE'" >&2
     return 1
   fi
+  if ! log_has_ticket_row "$(merge_log_file)" "$TICKET"; then
+    echo "pr-merge: $REPO#$PR Ticket '$TICKET' not in dispatch-log.tsv, refusing (fail closed)" >&2
+    return 1
+  fi
   if [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
-    if ! log_has_role_lane "$(merge_log_file)" "$TICKET" "$ROLE"; then
-      echo "pr-merge: $REPO#$PR Role '$ROLE' has no matching $ROLE-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
+    if ! log_latest_role_lane_ok "$(merge_log_file)" "$TICKET" "$ROLE"; then
+      echo "pr-merge: $REPO#$PR Role '$ROLE' is not the latest builder-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
       return 1
     fi
   fi
