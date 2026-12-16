@@ -49,12 +49,12 @@ Stage sequence (default; fork may rename stages, never skip the gate):
 4. Branch model: `production` = Pages production branch (owner-only promotion from `dev`); `dev` = repo default/integration/preview/CMS publish branch during dev. At launch, flips to `production` as a recorded delegated content exception.
 5. Scaffold stage one only after the owner-approved demand spec + stage roadmap exist (`templates/demand-spec.md`, `templates/stage-roadmap.md`).
 6. Fork `SETUP.md` offers the recommended CHECKS subset: `U1`, `U5`, `U6`, `U8`, `U12`, `U13` - all disabled by default until the owner enables each.
-7. Decide at fork init: WordPress exception (criteria text only, only if owner demands WP). Decide at fork build: account ownership (client-owned recommended, recorded in checklist).
+7. Decide at fork init: WordPress exception (criteria in `templates/handover-checklist.md`, only if owner demands WP). Decide at fork build: account ownership (client-owned recommended, recorded in checklist).
 8. Write the fork's EU gap register from `templates/handover-checklist.md` (processors, data categories, storage/processing locations, known gaps: Resend US storage, Cloudflare global processing on self-serve, unpinned Sveltia DO, GitHub.com).
 
 ## Role rules wired here
 
-- `designer` lane (`--task-class design`, exclusive): writes only `design/**` + approved asset briefs. No code/HTML. Blueprint fields: purpose, SEO per locale, sections/components, content slots with translation keys, images + alt + licensing, form fields + destinations, responsive/state notes; JSON tokens; mockups when tooling allows.
+- `designer` lane (`--task-class design`, exclusive): writes only `design/**` (asset briefs under `design/`). No code/HTML (extensions denied even under `design/**`). Blueprint fields: purpose, SEO per locale, sections/components, content slots with translation keys, images + alt + licensing, form fields + destinations, responsive/state notes; JSON tokens; mockups when tooling allows.
 - `build` lane: implements designer output; copies tokens to source; never touches `build_forbidden` test paths without an audit-confirmed test-bug verdict.
 - `tester` lane (`--task-class test`, exclusive): only role that creates/edits/deletes tests, test config, fixtures, snapshots. Pipeline: build -> tester -> review -> merge.
 - Test bug vs code bug: code bug -> build fixes code, test untouched. Suspected test bug -> tester writes evidence packet; orchestrator spawns audits-lane second opinion; only audit-confirmed test bugs are edited by tester and recorded on ticket/PR.

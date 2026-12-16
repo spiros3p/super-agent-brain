@@ -120,33 +120,44 @@ dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted 
   return 0
 }
 
-role_api_scope_check() { # <repo> <pr> <role> <ticket>: 0 clean, 1 violation
-  _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"
-  _ra_cfg="${ROLE_SCOPE_CONFIG:-$ROOT_REPO/.opencode-scope.json}"
-  if [ "$_ra_role" = "build" ]; then
-    if [ -z "$(role_patterns "$_ra_cfg" build_forbidden)" ]; then
-      return 0
+role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violation
+  _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"; _ra_base="${5:-}"
+  _ra_cfg=""; _ra_tmpcfg=""
+  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+    _ra_cfg="$ROLE_SCOPE_CONFIG"
+  else
+    # Per-repo BASE-ref config (never platform root, never PR head), so a
+    # fork gate cannot be bypassed by the template's platform config.
+    _ra_tmpcfg="$(mktemp)" || {
+      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot resolve base config, refusing (fail closed)" >&2; return 1; }
+    if [ -n "$_ra_base" ] && role_config_from_api "$GH_AGENT_BIN" "$_ra_repo" "$_ra_base" "$_ra_tmpcfg"; then
+      _ra_cfg="$_ra_tmpcfg"
+    else
+      rm -f "$_ra_tmpcfg"
+      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch base .opencode-scope.json (ref=$_ra_base), refusing (fail closed)" >&2
+      return 1
     fi
   fi
   if ! _ra_files="$(pr_files_of "$_ra_repo" "$_ra_pr")"; then
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list changed files, refusing (fail closed)" >&2
-    return 1
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
   fi
   if [ -z "$_ra_files" ]; then
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: empty file list, refusing (fail closed)" >&2
-    return 1
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
   fi
   _ra_cr="$(printf '\r')"
   case "$_ra_files" in *"$_ra_cr"*)
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: CR in path, refusing (fail closed)" >&2
-    return 1 ;; esac
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1 ;; esac
   _ra_count="$(printf '%s\n' "$_ra_files" | grep -c . || true)"
   if [ "$_ra_count" -ge 3000 ]; then
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: file list may be truncated (cap 3000), refusing (fail closed)" >&2
-    return 1
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
   fi
   _ra_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}")"
   _ra_off="$(printf '%s\n' "$_ra_files" | role_scope_offenders "$_ra_cfg" "$_ra_role" "$_ra_ticket" "$_ra_verdicts")"
+  [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"
   if [ -n "$_ra_off" ]; then
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: out-of-scope files: $(printf '%s' "$_ra_off" | tr '\n' ' ')" >&2
     return 1
@@ -239,12 +250,21 @@ main_pr_merge() {
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
-  [ -n "$ROLE" ] || ROLE="build"
+  if [ -z "$ROLE" ]; then
+    echo "pr-merge: $REPO#$PR lacks a Role line, refusing (fail closed; PRs created after the gate must stamp '- Role:')" >&2
+    return 1
+  fi
   if ! role_name_ok "$ROLE"; then
     echo "pr-merge: $REPO#$PR has unknown Role line: '$ROLE'" >&2
     return 1
   fi
-  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" || return 1
+  if [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
+    if ! log_has_role_lane "$(merge_log_file)" "$TICKET" "$ROLE"; then
+      echo "pr-merge: $REPO#$PR Role '$ROLE' has no matching $ROLE-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
+      return 1
+    fi
+  fi
+  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASE" || return 1
 
   EXPLICIT=0
   if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then

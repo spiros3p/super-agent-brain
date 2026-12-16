@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline deterministic test suite: zero API keys, zero network calls.
 # Runs the model-routing checker plus every guard/role/queue test.
+# Note: set -u without -e is intentional: every suite runs and failures are collected.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

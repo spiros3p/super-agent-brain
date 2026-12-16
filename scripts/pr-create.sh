@@ -20,7 +20,8 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/role-scope.sh"
 REPO=""; BASE=""; HEAD=""; TITLE=""; BODY=""; REVIEWER="${PR_REVIEWER:-none yet}"; DSH_MODEL=""; DSH_REQ=0
-ROLE="${OPENCODE_ROLE:-build}"
+ROLE="${OPENCODE_ROLE:-build}"; ROLE_SET=0
+[ -n "${OPENCODE_ROLE:-}" ] && ROLE_SET=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || { echo "pr-create: --repo needs a value" >&2; exit 64; }; REPO="$2"; shift 2 ;;
@@ -30,7 +31,7 @@ while [ "$#" -gt 0 ]; do
     --body) [ $# -ge 2 ] || { echo "pr-create: --body needs a value" >&2; exit 64; }; BODY="$2"; shift 2 ;;
     --reviewer) [ $# -ge 2 ] || { echo "pr-create: --reviewer needs a value" >&2; exit 64; }; REVIEWER="$2"; shift 2 ;;
     --builder-dsh) [ $# -ge 2 ] || { echo "pr-create: --builder-dsh needs a value" >&2; exit 64; }; DSH_MODEL="$2"; DSH_REQ=1; shift 2 ;;
-    --role) [ $# -ge 2 ] || { echo "pr-create: --role needs a value" >&2; exit 64; }; ROLE="$2"; shift 2 ;;
+    --role) [ $# -ge 2 ] || { echo "pr-create: --role needs a value" >&2; exit 64; }; ROLE="$2"; ROLE_SET=1; shift 2 ;;
     *) echo "pr-create: unknown arg $1" >&2; exit 64 ;;
   esac
 done
@@ -90,11 +91,9 @@ dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are
     fi
   fi
   # Renames/copies: old paths must be scope-checked too (git --name-only lists the new name).
-  _dsc_status="$(git diff --name-status "$_dsc_mb" HEAD 2>/dev/null)" || {
-    echo "pr-create: dsh builder: git diff failed" >&2; return 1; }
-  case "$_dsc_status" in *'"'*)
-    echo "pr-create: dsh builder refused: quoted/special path (fail closed)" >&2; return 1 ;; esac
-  _dsc_olds="$(printf '%s\n' "$_dsc_status" | awk '$1 ~ /^R|^C/ {print $2}' || true)"
+  # -z parsing: quoted non-ASCII/special names never hide an old path.
+  _dsc_olds="$(git_old_paths "$_dsc_mb" HEAD)" || {
+    echo "pr-create: dsh builder refused: malformed rename output (fail closed)" >&2; return 1; }
   _dsc_all="$(printf '%s\n%s' "$_dsc_files" "$_dsc_olds" | grep -v '^$' || true)"
   if [ -z "$_dsc_all" ]; then
     echo "pr-create: dsh builder refused: empty file list (fail closed)" >&2
@@ -123,12 +122,34 @@ dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are
 }
 
 role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/build_forbidden)
+  # Brain-only (dsh) PRs are dominated by dsh_scope_check (markdown allowlist);
+  # the role gate still applies at merge/audit against the base-ref config.
+  if [ "$DSH_REQ" = "1" ]; then
+    return 0
+  fi
   _rsc_base="$1"
-  _rsc_cfg="${ROLE_SCOPE_CONFIG:-$PWD/.opencode-scope.json}"
-  # Build with no build_forbidden patterns configured is unrestricted: skip the
-  # git diff (keeps config-less repos and offline tests light). Designer/tester
-  # always need the file list and fail closed when the config is missing.
-  if [ "$ROLE" = "build" ] && [ -z "$(role_patterns "$_rsc_cfg" build_forbidden)" ]; then
+  _rsc_cfg=""
+  _rsc_tmpcfg=""
+  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+    _rsc_cfg="$ROLE_SCOPE_CONFIG"
+  else
+    # Base-ref config (origin/<base>), never the PR head: a PR cannot weaken
+    # its own gate. Fall back to the working-tree config only when the base
+    # ref/file is unavailable locally (offline tests, bootstrap); the diff
+    # check below still forbids touching .opencode-scope.json itself.
+    _rsc_tmpcfg="$(mktemp)" || { echo "pr-create: role $ROLE: cannot resolve base config (fail closed)" >&2; return 1; }
+    if git show "origin/$_rsc_base:.opencode-scope.json" >"$_rsc_tmpcfg" 2>/dev/null && [ -s "$_rsc_tmpcfg" ]; then
+      _rsc_cfg="$_rsc_tmpcfg"
+    else
+      rm -f "$_rsc_tmpcfg"; _rsc_tmpcfg=""
+      _rsc_cfg="$PWD/.opencode-scope.json"
+    fi
+  fi
+  # Template platform exception only: a VALID config with empty
+  # build_forbidden (requires "platform": true) leaves build unrestricted;
+  # skip the diff. Missing/invalid config fails closed via offenders below.
+  if [ "$ROLE" = "build" ] && role_scope_config_ok "$_rsc_cfg" && [ -z "$(role_patterns "$_rsc_cfg" build_forbidden)" ]; then
+    [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"
     return 0
   fi
   _rsc_mb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null)" || {
@@ -152,15 +173,17 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
       echo "pr-create: role $ROLE refused: newline in path (fail closed)" >&2; return 1
     fi
   fi
-  _rsc_status="$(git diff --name-status "$_rsc_mb" HEAD 2>/dev/null)" || {
-    echo "pr-create: role $ROLE: git diff failed" >&2; return 1; }
-  _rsc_olds="$(printf '%s\n' "$_rsc_status" | awk '$1 ~ /^R|^C/ {print $2}' || true)"
+  _rsc_olds="$(git_old_paths "$_rsc_mb" HEAD)" || {
+    echo "pr-create: role $ROLE refused: malformed rename output (fail closed)" >&2
+    [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"; return 1; }
   _rsc_all="$(printf '%s\n%s' "$_rsc_files" "$_rsc_olds" | grep -v '^$' || true)"
   if [ -z "$_rsc_all" ]; then
-    echo "pr-create: role $ROLE refused: empty file list (fail closed)" >&2; return 1
+    echo "pr-create: role $ROLE refused: empty file list (fail closed)" >&2
+    [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"; return 1
   fi
   _rsc_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}")"
   _rsc_bad="$(printf '%s\n' "$_rsc_all" | role_scope_offenders "$_rsc_cfg" "$ROLE" "$TICKET" "$_rsc_verdicts")"
+  [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"
   if [ -n "$_rsc_bad" ]; then
     echo "pr-create: role $ROLE refused: out-of-scope files: $(printf '%s' "$_rsc_bad" | tr '\n' ' ')" >&2
     return 1
@@ -168,6 +191,16 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
   return 0
 }
 
+# Role is lane-derived: OPENCODE_LANE wins; an explicit --role/OPENCODE_ROLE
+# that disagrees with the lane is refused (no silent designer-as-build).
+if [ -n "${OPENCODE_LANE:-}" ]; then
+  _derived_role="$(role_lane_to_role "$OPENCODE_LANE")"
+  if [ "$ROLE_SET" = "1" ] && [ "$ROLE" != "$_derived_role" ]; then
+    echo "pr-create: --role '$ROLE' disagrees with OPENCODE_LANE '$OPENCODE_LANE' (derived role '$_derived_role'); unset --role or fix the lane" >&2
+    exit 64
+  fi
+  ROLE="$_derived_role"
+fi
 role_name_ok "$ROLE" || { echo "pr-create: --role must be build|designer|tester (got: '$ROLE')" >&2; exit 64; }
 
 if [ "$DSH_REQ" = "1" ]; then
@@ -228,7 +261,10 @@ case "$BODY" in
     if builder_is_dsh "$EXIST_BUILDER"; then
       dsh_scope_check "$BASE" || exit 1
     fi
-    [ -n "$EXIST_ROLE" ] || EXIST_ROLE="build"
+    if [ -z "$EXIST_ROLE" ]; then
+      echo "pr-create: existing footer lacks a Role line (fail closed; add '- Role: $ROLE')" >&2
+      exit 1
+    fi
     if [ "$EXIST_ROLE" != "$ROLE" ]; then
       echo "pr-create: existing footer Role '$EXIST_ROLE' does not match requested role '$ROLE'" >&2
       exit 1

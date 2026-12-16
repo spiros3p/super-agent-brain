@@ -2,33 +2,38 @@
 # role-scope.sh - mechanical diff-scope gate for builder/designer/tester PRs.
 # Sourced by pr-create.sh, pr-merge.sh, and check-pr-provenance.sh.
 #
-# Role identity is stamped in the PR footer ("- Role: <role>"). This library
-# turns that identity into a path check against the committed repo config
-# .opencode-scope.json:
+# Role identity is derived from the dispatch lane / stamped in the PR footer
+# ("- Role: <role>"). This library turns that identity into a path check
+# against the committed repo config .opencode-scope.json read from the BASE
+# ref (never the PR head, so a PR cannot weaken its own gate):
 #   {
-#     "designer":       ["design/**", "assets/**"],
+#     "designer":       ["design/**"],
 #     "tester":         ["tests/**", "e2e/**", "playwright.config.*"],
 #     "build_forbidden":["tests/**", "e2e/**", "playwright.config.*"]
 #   }
-#   * designer: may only touch designer paths; no source code or HTML.
+#   * designer: may only touch designer paths; code/HTML extensions are denied
+#               even under design/** (zero code/HTML).
 #   * tester:   may only touch tester paths (test config/fixtures/snapshots).
 #   * build:    may not touch build_forbidden paths unless the ticket has an
-#               audit-confirmed test-bug verdict (test bug, not code bug).
-# Designer/tester PRs FAIL CLOSED when .opencode-scope.json is missing or
-# invalid: the role cannot prove its boundary without it. Build with no
-# config has no forbidden paths (unrestricted).
+#               audit-confirmed test-bug verdict for that path.
+# Every role FAILS CLOSED when .opencode-scope.json is missing or invalid.
+# A config with an empty build_forbidden list grants build unrestricted scope
+# ONLY when it explicitly declares "platform": true (template repo exception).
+# .opencode-scope.json itself is always forbidden in every PR diff.
 #
 # Verdict ledger: <state>/verdicts.tsv with tab-separated columns
-#   ts_epoch | ticket | verdict | audit_ref | note
-# A build PR is cleared to touch build_forbidden paths only when a row exists
-# for the ticket with verdict=test-bug and a non-empty audit_ref (the audits
-# lane dispatch that confirmed the test itself was wrong).
+#   ts_epoch | ticket | verdict | audit_ref | path | note
+# A build PR is cleared to touch one build_forbidden path only when a row
+# exists for the ticket with verdict=test-bug, a non-empty note, a matching
+# path glob, and an audit_ref matching an audits/research dispatch row for
+# the same ticket in <state>/dispatch-log.tsv. scripts/record-verdict.sh is
+# the writer for this ledger.
 #
 # Glob syntax: "*" any run without "/", "**" any run including "/", "?" one
 # character. Patterns match the full repo-relative path.
 #
 # Config path: callers pass an explicit file. Tests may override with
-# ROLE_SCOPE_CONFIG; product callers use <repo-root>/.opencode-scope.json.
+# ROLE_SCOPE_CONFIG; product callers use the target repo's base-ref config.
 
 role_name_ok() { # <role>
   case "${1:-}" in
@@ -37,8 +42,40 @@ role_name_ok() { # <role>
   esac
 }
 
+role_lane_to_role() { # <lane>: designer*/tester* map to their editing role; else build
+  case "${1:-}" in
+    designer|designer-*) printf 'designer\n' ;;
+    tester|tester-*) printf 'tester\n' ;;
+    *) printf 'build\n' ;;
+  esac
+}
+
+role_lane_matches() { # <lane> <role>: 0 when the lane belongs to the role
+  case "${2:-}" in
+    designer) case "${1:-}" in designer|designer-*) return 0 ;; esac ;;
+    tester) case "${1:-}" in tester|tester-*) return 0 ;; esac ;;
+    build) case "${1:-}" in build|build-fallback) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+log_has_role_lane() { # <log> <ticket> <role>: 0 when log has a lane dispatch for the role+ticket
+  _lhr_log="${1:-}"; _lhr_ticket="${2:-}"; _lhr_role="${3:-}"
+  [ -f "$_lhr_log" ] && [ -n "$_lhr_ticket" ] || return 1
+  case "$_lhr_role" in build|designer|tester) ;; *) return 1 ;; esac
+  awk -F'\t' -v t="$_lhr_ticket" -v r="$_lhr_role" '
+    NR==1 && $1=="ts_epoch" { next }
+    $7 != t { next }
+    (r=="designer" && $3 ~ /^designer(-|$)/) ||
+    (r=="tester" && $3 ~ /^tester(-|$)/) ||
+    (r=="build" && ($3=="build" || $3=="build-fallback")) { found=1 }
+    END { exit !found }
+  ' "$_lhr_log"
+}
+
 # role_scope_config_ok <file>: 0 when valid JSON object with at least one
 # recognized role list and every item a safe non-empty one-line string.
+# Empty/absent build_forbidden requires "platform": true (template only).
 role_scope_config_ok() {
   [ -f "${1:-}" ] || return 1
   python3 - "$1" <<'PY' >/dev/null 2>&1
@@ -66,6 +103,13 @@ for r in roles:
             raise SystemExit(1)
 if not found:
     raise SystemExit(1)
+platform = data.get("platform", False)
+if not isinstance(platform, bool):
+    raise SystemExit(1)
+bf = data.get("build_forbidden")
+if not isinstance(bf, list) or len(bf) == 0:
+    if platform is not True:
+        raise SystemExit(1)
 raise SystemExit(0)
 PY
 }
@@ -117,46 +161,88 @@ EOF
   return 1
 }
 
+role_designer_path_denied() { # <path>: 0 when the path is code/HTML (zero code/HTML rule)
+  _rdp_lower="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
+  case "$_rdp_lower" in
+    *.*) ;;
+    *) return 1 ;;
+  esac
+  case "${_rdp_lower##*.}" in
+    html|htm|xhtml|js|mjs|cjs|jsx|ts|tsx|astro|svelte|vue|css|scss|sass|less|py|sh|php|rb|go|rs|java|kt|swift|sql|graphql)
+      return 0 ;;
+  esac
+  return 1
+}
+
 verdict_file_default() { # <state-dir>
   printf '%s/verdicts.tsv' "${1:-.opencode-exec}"
 }
 
-# role_verdict_ok <ticket> <verdict-file>: 0 when an audit-confirmed
-# test-bug verdict exists for the ticket.
-role_verdict_ok() {
-  _vv_ticket="${1:-}"
-  _vv_log="${2:-}"
-  [ -n "$_vv_ticket" ] || return 1
-  [ -f "$_vv_log" ] || return 1
-  awk -F'\t' -v t="$_vv_ticket" '
+role_audit_ref_ok() { # <ticket> <audit_ref> <dispatch-log>: 0 when audit row matches
+  _var_ticket="${1:-}"; _var_ref="${2:-}"; _var_log="${3:-}"
+  [ -n "$_var_ticket" ] && [ -n "$_var_ref" ] && [ -f "$_var_log" ] || return 1
+  awk -F'\t' -v t="$_var_ticket" -v r="$_var_ref" '
     NR==1 && $1=="ts_epoch" { next }
-    $2==t && $3=="test-bug" && $4!="" && $4!="-" { found=1 }
+    ($3=="audits" || $3=="audits-fallback" || $3=="research" || $3=="research-fallback") && $7==t && ($1==r || $2==r) { found=1 }
     END { exit !found }
-  ' "$_vv_log"
+  ' "$_var_log"
+}
+
+# role_verdict_ok <ticket> <verdict-file> <path>: 0 when a valid
+# audit-confirmed test-bug verdict row clears this exact path glob.
+role_verdict_ok() {
+  _vv_ticket="${1:-}"; _vv_file="${2:-}"; _vv_path="${3:-}"
+  [ -n "$_vv_ticket" ] && [ -n "$_vv_path" ] && [ -f "$_vv_file" ] || return 1
+  _vv_log="$(dirname "$_vv_file")/dispatch-log.tsv"
+  _vv_tab="$(printf '\t')"
+  while IFS="$_vv_tab" read -r _vv_ts _vv_t _vv_verdict _vv_ref _vv_vpath _vv_note || [ -n "${_vv_ts:-}" ]; do
+    [ "${_vv_ts:-}" = "ts_epoch" ] && continue
+    [ "${_vv_t:-}" = "$_vv_ticket" ] || continue
+    [ "${_vv_verdict:-}" = "test-bug" ] || continue
+    [ -n "${_vv_ref:-}" ] && [ "$_vv_ref" != "-" ] || continue
+    [ -n "${_vv_vpath:-}" ] && [ "$_vv_vpath" != "-" ] || continue
+    [ -n "${_vv_note:-}" ] || continue
+    [ -n "${_vv_log:-}" ] && [ -f "$_vv_log" ] || continue
+    role_audit_ref_ok "$_vv_ticket" "$_vv_ref" "$_vv_log" || continue
+    _vv_re="$(glob_to_regex "$_vv_vpath")"
+    if printf '%s\n' "$_vv_path" | grep -qE "^${_vv_re}$"; then
+      return 0
+    fi
+  done <"$_vv_file"
+  return 1
 }
 
 # role_scope_offenders <file> <role> <ticket> <verdict-file>: read paths on
-# stdin, print the offending paths. For designer/tester a missing or invalid
-# config fails closed: every path is printed plus a marker line.
+# stdin, print the offending paths. Missing/invalid config fails closed for
+# every role: every path is printed plus a marker line.
 role_scope_offenders() {
   _so_file="${1:-}"; _so_role="${2:-}"; _so_ticket="${3:-}"; _so_verdicts="${4:-}"
-  _so_missing=0
-  case "$_so_role" in
-    designer|tester) role_scope_config_ok "$_so_file" || _so_missing=1 ;;
-  esac
+  _so_cfg_ok=1
+  role_scope_config_ok "$_so_file" || _so_cfg_ok=0
   while IFS= read -r _so_path || [ -n "${_so_path:-}" ]; do
     [ -n "${_so_path:-}" ] || continue
-    if [ "$_so_missing" = "1" ]; then
+    if [ "$_so_cfg_ok" = "0" ]; then
+      printf '%s\n' "$_so_path"
+      continue
+    fi
+    if [ "$_so_path" = ".opencode-scope.json" ]; then
       printf '%s\n' "$_so_path"
       continue
     fi
     case "$_so_role" in
-      designer|tester)
-        role_path_allowed "$_so_file" "$_so_role" "$_so_path" || printf '%s\n' "$_so_path"
+      designer)
+        if role_path_allowed "$_so_file" designer "$_so_path" && ! role_designer_path_denied "$_so_path"; then
+          :
+        else
+          printf '%s\n' "$_so_path"
+        fi
+        ;;
+      tester)
+        role_path_allowed "$_so_file" tester "$_so_path" || printf '%s\n' "$_so_path"
         ;;
       build)
         if role_path_allowed "$_so_file" build_forbidden "$_so_path"; then
-          if ! role_verdict_ok "$_so_ticket" "$_so_verdicts"; then
+          if ! role_verdict_ok "$_so_ticket" "$_so_verdicts" "$_so_path"; then
             printf '%s\n' "$_so_path"
           fi
         fi
@@ -164,8 +250,60 @@ role_scope_offenders() {
       *) printf '%s\n' "$_so_path" ;;
     esac
   done
-  if [ "$_so_missing" = "1" ]; then
+  if [ "$_so_cfg_ok" = "0" ]; then
     printf 'missing-or-invalid-.opencode-scope.json\n'
   fi
   return 0
+}
+
+# old_paths_from_name_status_z: read NUL-separated `git diff --name-status -z`
+# on stdin and print old paths of renames/copies, one per line. Exits 1 on
+# malformed input or CR/newline in a path (callers fail closed).
+old_paths_from_name_status_z() {
+  python3 -c 'import sys
+data = sys.stdin.buffer.read().split(b"\0")
+out = []
+i = 0
+while i < len(data):
+    st = data[i]; i += 1
+    if st == b"":
+        break
+    code = st[:1]
+    if code in (b"R", b"C"):
+        if i + 1 >= len(data):
+            sys.exit(1)
+        p = data[i]; i += 2
+    else:
+        if i >= len(data):
+            sys.exit(1)
+        i += 1
+        continue
+    if b"\n" in p or b"\r" in p:
+        sys.exit(1)
+    out.append(p)
+sys.stdout.buffer.write(b"\n".join(out) + (b"\n" if out else b""))'
+}
+
+# role_config_from_api <gh-bin> <repo> <base> <out>: fetch the BASE-ref
+# .opencode-scope.json (never the PR head) decoded to <out>; 1 on failure.
+role_config_from_api() {
+  _rca_b64="$("$1" api "repos/$2/contents/.opencode-scope.json?ref=$3" --jq .content 2>/dev/null)" || return 1
+  [ -n "$_rca_b64" ] || return 1
+  printf '%s' "$_rca_b64" | python3 -c 'import sys, base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' >"$4" 2>/dev/null || return 1
+  [ -s "$4" ]
+}
+
+# git_old_paths <base> <head>: print old paths for renames/copies; fail closed.
+git_old_paths() {
+  _gop_tmp="$(mktemp)" || return 1
+  if ! git diff --name-status -z "$1" "$2" >"$_gop_tmp" 2>/dev/null; then
+    rm -f "$_gop_tmp"
+    return 1
+  fi
+  if ! _gop_out="$(old_paths_from_name_status_z <"$_gop_tmp")"; then
+    rm -f "$_gop_tmp"
+    return 1
+  fi
+  rm -f "$_gop_tmp"
+  printf '%s' "$_gop_out"
 }

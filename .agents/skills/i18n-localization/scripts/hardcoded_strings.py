@@ -436,7 +436,8 @@ def main(argv=None):
         for rel, body in SAMPLE.items():
             p = os.path.join(tmp, rel)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            open(p, 'w', encoding='utf-8').write(body)
+            with open(p, 'w', encoding='utf-8') as fh:
+                fh.write(body)
         a.paths = [os.path.join(tmp, 'src')]
     allow = load_allow(a.allow_file)
     try:

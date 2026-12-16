@@ -415,6 +415,11 @@ export OPENCODE_DISABLE_AUTOUPDATE=1
 TITLE="${TITLE:-$WORKSPACE_SLUG $LANE $TICKET}"
 
 export OPENCODE_LANE="$LANE"
+case "$LANE" in
+  designer|designer-*) export OPENCODE_ROLE="designer" ;;
+  tester|tester-*) export OPENCODE_ROLE="tester" ;;
+  *) export OPENCODE_ROLE="build" ;;
+esac
 export OPENCODE_AGENT="$AGENT"
 export OPENCODE_MODEL="$MODEL"
 export OPENCODE_VARIANT="${VARIANT:--}"

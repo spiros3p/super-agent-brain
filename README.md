@@ -101,7 +101,7 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `frontend-design` | Vendored (Anthropic, Apache-2.0): distinctive intentional UI direction, typography, and non-templated aesthetics |
 | `webapp-testing` | Vendored (Anthropic, Apache-2.0), narrowed to Playwright e2e for the tester lane |
 | `qa-only` | Vendored (gstack, MIT), adapted: report-only QA with evidence; never edits code or tests |
-| `i18n-localization` | Vendored (clarezarezvani/claude-skills, MIT): translation sync, plurals, hardcoded strings, pseudo-locales |
+| `i18n-localization` | Vendored (alirezarezvani/claude-skills, MIT): translation sync, plurals, hardcoded strings, pseudo-locales |
 
 ---
 

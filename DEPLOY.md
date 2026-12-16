@@ -16,7 +16,7 @@ Repos without a live dev deploy stay at `L1` (propose PRs only; human merges).
 
 - `production` = Pages production branch. Promotion from `dev` is owner-only (owner merges the PR).
 - `dev` = repo default and integration branch: agent pipeline merges, Pages previews (noindex), CMS publish branch during development. At launch it flips to `production` as a recorded delegated content exception.
-- PRs target `dev`; `scripts/pr-merge.sh` refuses `production` base unless explicitly allowed by the owner flow.
+- PRs target `dev`; `scripts/pr-merge.sh` always refuses `production` base (owner merges production PRs directly).
 - Pipeline: build -> tester -> review -> merge. Designer/tester roles are local-only; `scripts/pr-create.sh --role designer|tester|build` stamps `- Role:` and enforces `.opencode-scope.json` scope. Previews stay noindex.
 - Forks are frozen at the template commit for v1 (stamped in fork ADR-lite). Ops details: `docs/OPS_PACK.md`. Remaining docs: `templates/`.
 

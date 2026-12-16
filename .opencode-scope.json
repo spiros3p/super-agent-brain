@@ -1,5 +1,6 @@
 {
-  "designer": ["design/**", "assets/**"],
+  "designer": ["design/**"],
   "tester": ["tests/**", "scripts/tests/**", "scripts/*.test.sh", "scripts/test-*.sh", "e2e/**", "playwright.config.*"],
-  "build_forbidden": []
+  "build_forbidden": [],
+  "platform": true
 }

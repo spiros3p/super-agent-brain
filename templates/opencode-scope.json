@@ -1,5 +1,5 @@
 {
-  "designer": ["design/**", "assets/**"],
-  "tester": ["tests/**", "e2e/**", "playwright.config.*", "test-results/**", "tests/fixtures/**", "tests/snapshots/**"],
+  "designer": ["design/**"],
+  "tester": ["tests/**", "e2e/**", "playwright.config.*", "tests/fixtures/**", "tests/snapshots/**"],
   "build_forbidden": ["tests/**", "e2e/**", "playwright.config.*", "test-results/**", "tests/fixtures/**", "tests/snapshots/**"]
 }

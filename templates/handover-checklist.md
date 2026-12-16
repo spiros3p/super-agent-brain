@@ -9,7 +9,17 @@ Used at fork init and at every stage approval/handover. Keep current; no secrets
 - [ ] GitHub repo owner + collaborators:
 - [ ] Cloudflare account owner:
 - [ ] CMS editor accounts (pen-name accounts; approved no-2FA/SSO acceptance on file):
-- [ ] WP exception decided at fork init: not applicable | recorded decision link
+- [ ] WP exception decided at fork init: not applicable | recorded decision link (criteria below)
+
+### WordPress exception criteria (fork init only)
+
+WordPress is an exception path, never the default. Approve only when at least one holds and the owner records it in the fork ADR-lite:
+
+- Client/owner mandates WordPress (existing WP content, editors, or plugins that cannot move to Sveltia).
+- Required WP-only capability with no Sveltia/Workers equivalent (named plugin/feature, costed).
+- Migration risk from WP is demonstrably higher than WP running cost (recorded estimate).
+
+If approved: WP stack, hosting, update/backup duties, and EU gap entries are recorded in the fork ADR-lite before scaffold. No WP stack is built in the template.
 
 ## Processors and data map
 

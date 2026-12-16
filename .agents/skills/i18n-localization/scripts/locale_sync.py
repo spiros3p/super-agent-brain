@@ -261,7 +261,7 @@ def read_po(path):
                 kw = m.group(1)
                 if kw in ('msgctxt', 'msgid') and any(k.startswith('msgstr') for k in cur):
                     flush()
-                    cur, fuzzy = {}, fuzzy if kw == 'msgid' and False else False
+                    cur, fuzzy = {}, False
                 if kw in ('msgctxt', 'msgid') and not cur:
                     start = no
                 field = kw

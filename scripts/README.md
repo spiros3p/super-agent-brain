@@ -23,6 +23,7 @@
 | `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer including `- Role: build|designer|tester` (`--role`); enforces role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
 | `pr-merge.sh` | Merge a dev PR after review: enforces role scope, stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
 | `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
+| `record-verdict.sh` | Single writer for audit-confirmed test-bug verdicts (`<state>/verdicts.tsv`); refuses unless `--audit-ref` matches an `audits`/`research` dispatch row for the ticket |
 | `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
 | `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path/role scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |

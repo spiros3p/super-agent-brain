@@ -14,7 +14,8 @@ description: >
 ## Steps
 
 1. **Pick the builder lane** from `ROUTING.md` lane resolution
-   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free` high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
+   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free`
+   high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
    `opencode/models/build.json` (or the selected lane file); do not guess.
    Model/agent are lane-derived: local never passes `--model`/`--agent`.
    Narrow exception: remote transport passes the exact lane-file `.model`
@@ -31,7 +32,8 @@ description: >
    -> evidence packet -> orchestrator spawns audits-lane second opinion -> only
    audit-confirmed test bugs are edited by `tester` and recorded on ticket/PR.
    Verify the role matches the task-class in `scripts/dispatch-guard.sh` (it
-   enforces designer/design and tester/test exclusivity both directions). `architect` (gemini) is only for unresolved architecture or a
+   enforces designer/design and tester/test exclusivity both directions). `architect` (gemini) is only
+   for unresolved architecture or a
    build that is actually blocked after a real build attempt. It requires
    `--architect-reason/--flagship-reason "<blocker build cannot solve>"` and
    `--task-class architecture|planning|unknown`; the wrapper rejects it
@@ -56,7 +58,8 @@ description: >
     never pass `--agent`); remote sessions have no global cap. Remote allows
     `build`/`build-fallback` plus the read-only `audits`/`architect` lanes
     (`audits`/`architect` run with the `plan` agent; `review`/`planning`/
-    `decisions`/`designer`/`tester`/`seo`/`smoke` stay local). Remote `build`/`build-fallback` lanes commit+push
+    `decisions`/`designer`/`tester`/`seo`/`smoke` stay local). Remote `build`/`build-fallback` lanes
+    commit+push
     `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); the
     wrapper verifies the pushed SHA. Audits/architect never push. Remote never
     merges or targets `production`. Every remote run carries a mandatory
@@ -147,7 +150,8 @@ description: >
    lane/fallback chain, then BLOCKED; do not substitute a builder. CI green required.
 9. **Dev deploy (L2-dev)**: after CI green, all gates in `AUTONOMY.md`, and a
    `RISK-LOG.md` line, merge the PR to `dev` with `scripts/pr-merge.sh` (stamps
-   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait for the dev deploy, verify
+   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait
+   for the dev deploy, verify
    the URL or flow, send a `REVIEW` ticket with exact test steps, then release
    the repo lock.
 10. **On failure**: classify passing (network/quota/infra -> retry up to 3
@@ -206,7 +210,8 @@ row. Block on failure; fix via `build`, never direct edit.
   records.
 - Exactly 1 local executor globally; max 1 active task per repo. Remote runner
   is priority when `health` passes after 2 attempts x 5s (no global cap on
-  remote sessions; remote allows build plus read-only audits/architect); fallback only on unreachable/auth
+  remote sessions; remote allows build plus read-only audits/architect); fallback only on
+  unreachable/auth
   failure; never both as priority for one ticket. Website forks: designer/
   tester lanes are local-only; one ticket per stage; scaffold current stage
   only after owner-approved demand spec + stage roadmap; stage ends with

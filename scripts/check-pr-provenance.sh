@@ -5,9 +5,9 @@
 # (opencode / <agent> / <model>) or a path-scoped dsh builder
 # (dsh / orchestrator / <model>, valid only when every changed PR file is
 # allowlisted brain markdown; an unfetchable file list is a violation),
-# a role line (build|designer|tester, default build when absent) whose
-# path scope check passes against the repo's .opencode-scope.json
-# (designer/tester fail closed without it; build needs an audit-confirmed
+# a role line (build|designer|tester, absent is a violation) whose
+# path scope check passes against the repo's BASE-ref .opencode-scope.json
+# (every role fails closed without it; build needs an audit-confirmed
 # test-bug verdict to touch build_forbidden paths),
 # a ticket matching a dispatch-log.tsv row,
 # and a reviewer that is not "none yet". Otherwise one VIOLATION line per
@@ -29,6 +29,10 @@ log_file() {
 
 pr_body_of() { # <repo> <pr>
   "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json body --jq .body
+}
+
+pr_base_of() { # <repo> <pr>
+  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefName --jq .baseRefName
 }
 
 list_merged() { # <repo> <n>
@@ -126,35 +130,43 @@ dsh_scope_violation() { # <repo> <pr>: print VIOLATION lines for dsh scope failu
   return 0
 }
 
-role_scope_violation() { # <repo> <pr> <role> <ticket>: print VIOLATION lines, 0 clean / 1 violation
-  _rs_repo="$1"; _rs_pr="$2"; _rs_role="$3"; _rs_ticket="$4"
-  _rs_cfg="${ROLE_SCOPE_CONFIG:-$ROOT_REPO/.opencode-scope.json}"
-  if [ "$_rs_role" = "build" ]; then
-    # No build_forbidden patterns configured: build scope is unrestricted,
-    # skip the file-list fetch (keeps offline tests and config-less repos light).
-    if [ -z "$(role_patterns "$_rs_cfg" build_forbidden)" ]; then
-      return 0
+role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION lines, 0 clean / 1 violation
+  _rs_repo="$1"; _rs_pr="$2"; _rs_role="$3"; _rs_ticket="$4"; _rs_base="${5:-}"
+  _rs_cfg=""; _rs_tmpcfg=""
+  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+    _rs_cfg="$ROLE_SCOPE_CONFIG"
+  else
+    # Per-repo BASE-ref config (never platform root, never PR head).
+    _rs_tmpcfg="$(mktemp)" || {
+      printf 'VIOLATION %s#%s role-scope-unverified: cannot resolve base config\n' "$_rs_repo" "$_rs_pr"; return 1; }
+    if [ -n "$_rs_base" ] && role_config_from_api "$GH_AGENT_BIN" "$_rs_repo" "$_rs_base" "$_rs_tmpcfg"; then
+      _rs_cfg="$_rs_tmpcfg"
+    else
+      rm -f "$_rs_tmpcfg"
+      printf 'VIOLATION %s#%s role-scope-unverified: cannot fetch base .opencode-scope.json (ref=%s)\n' "$_rs_repo" "$_rs_pr" "$_rs_base"
+      return 1
     fi
   fi
   if ! _rs_files="$(pr_files_of "$_rs_repo" "$_rs_pr")"; then
     printf 'VIOLATION %s#%s role-scope-unverified: cannot list changed files\n' "$_rs_repo" "$_rs_pr"
-    return 1
+    [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"; return 1
   fi
   if [ -z "$_rs_files" ]; then
     printf 'VIOLATION %s#%s role-scope-unverified: empty file list (fail closed)\n' "$_rs_repo" "$_rs_pr"
-    return 1
+    [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"; return 1
   fi
   _rs_cr="$(printf '\r')"
   case "$_rs_files" in *"$_rs_cr"*)
     printf 'VIOLATION %s#%s role-scope: CR in path (fail closed)\n' "$_rs_repo" "$_rs_pr"
-    return 1 ;; esac
+    [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"; return 1 ;; esac
   _rs_count="$(printf '%s\n' "$_rs_files" | grep -c . || true)"
   if [ "$_rs_count" -ge 3000 ]; then
     printf 'VIOLATION %s#%s role-scope-unverified: file list may be truncated (%s files, cap 3000, fail closed)\n' "$_rs_repo" "$_rs_pr" "$_rs_count"
-    return 1
+    [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"; return 1
   fi
   _rs_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}")"
   _rs_off="$(printf '%s\n' "$_rs_files" | role_scope_offenders "$_rs_cfg" "$_rs_role" "$_rs_ticket" "$_rs_verdicts")"
+  [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"
   if [ -n "$_rs_off" ]; then
     printf "VIOLATION %s#%s role-scope: out-of-scope files: %s\n" "$_rs_repo" "$_rs_pr" "$(printf '%s' "$_rs_off" | tr '\n' ' ')"
     return 1
@@ -202,11 +214,14 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
-  [ -n "$ROLE" ] || ROLE="build"
-  if ! role_name_ok "$ROLE"; then
+  BASE="$(pr_base_of "$repo" "$pr" 2>/dev/null || printf 'dev')"
+  if [ -z "$ROLE" ]; then
+    printf "VIOLATION %s#%s bad-role: '(missing)'\n" "$repo" "$pr"
+    BAD=1
+  elif ! role_name_ok "$ROLE"; then
     printf "VIOLATION %s#%s bad-role: '%s'\n" "$repo" "$pr" "$ROLE"
     BAD=1
-  elif ! role_scope_violation "$repo" "$pr" "$ROLE" "$TICKET"; then
+  elif ! role_scope_violation "$repo" "$pr" "$ROLE" "$TICKET" "$BASE"; then
     BAD=1
   fi
   LOG="$(log_file)"
@@ -220,6 +235,9 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
     BAD=1
   elif ! log_has_ticket "$TICKET"; then
     printf "VIOLATION %s#%s unknown-ticket: '%s' not in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
+    BAD=1
+  elif { [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; } && ! log_has_role_lane "$LOG" "$TICKET" "$ROLE"; then
+    printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' has no %s-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$ROLE" "$TICKET"
     BAD=1
   fi
   REVIEWER="$(printf '%s' "$BODY" | footer_value_of Reviewer)"

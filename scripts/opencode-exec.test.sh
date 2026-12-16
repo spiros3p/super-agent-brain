@@ -41,6 +41,7 @@ printf 'svc-a|git@example.com:org/svc-a.git\nsvc-missing|git@example.com:org/svc
 cat >"$TMP/stub-opencode.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+printf 'env lane=%s role=%s agent=%s\n' "${OPENCODE_LANE:-}" "${OPENCODE_ROLE:-}" "${OPENCODE_AGENT:-}" >>"${STUB_LOG:?missing STUB_LOG}"
 exit 0
 EOF
 chmod +x "$TMP/stub-opencode.sh" "$TMP/scripts/"*.sh
@@ -318,6 +319,16 @@ run_exec_fail "designer-needs-design-class" "designer lane without --task-class 
 run_exec_fail "design-class-needs-designer-lane" "non-designer lane" --lane build --ticket t-role-b --dir "$SVC" --task-class design -- "x"
 run_exec_fail "tester-needs-test-class" "tester lane without --task-class test" --lane tester --ticket t-role-c --dir "$SVC" --task-class build -- "x"
 run_exec_fail "test-class-needs-tester-lane" "non-tester lane" --lane build --ticket t-role-d --dir "$SVC" --task-class test -- "x"
+
+# (k) positive designer/tester runs reach the executor with OPENCODE_ROLE set.
+: >"$STUB_LOG"
+run_exec "designer-positive" --lane designer --ticket t-role-ok-d --dir "$SVC" --task-class design -- "design ok"
+grep -qF -- "env lane=designer role=designer" "$STUB_LOG" || { echo "NOT OK: designer run missing OPENCODE_ROLE=designer"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: designer-positive-role-env"; PASS=$((PASS+1))
+: >"$STUB_LOG"
+run_exec "tester-positive" --lane tester --ticket t-role-ok-t --dir "$SVC" --task-class test -- "test ok"
+grep -qF -- "env lane=tester role=tester" "$STUB_LOG" || { echo "NOT OK: tester run missing OPENCODE_ROLE=tester"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: tester-positive-role-env"; PASS=$((PASS+1))
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
