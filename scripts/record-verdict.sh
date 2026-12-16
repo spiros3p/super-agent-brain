@@ -38,9 +38,13 @@ while [ "$#" -gt 0 ]; do
       case "$_p" in
         '**'|'**/*'|'*'|'**/**') die "--path '$_p' is too broad (bind the verdict to a scoped glob)" ;;
       esac
-      _rv_first="${_p%%/*}"
-      case "$_rv_first" in
-        *'*'*|*'?'*) die "--path '$_p' is too broad: first segment must be a literal directory (bind the verdict to a scoped glob)" ;;
+      case "$_p" in
+        */*)
+          _rv_first="${_p%%/*}"
+          case "$_rv_first" in
+            *'*'*|*'?'*) die "--path '$_p' is too broad: first segment must be a literal directory (bind the verdict to a scoped glob)" ;;
+          esac
+          ;;
       esac
       if [ -z "$PATHS_TMP" ]; then
         PATHS_TMP="$(mktemp)" || die "cannot create temp file"

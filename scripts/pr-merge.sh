@@ -252,8 +252,11 @@ main_pr_merge() {
 
   BODY="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json body --jq .body)" || return $?
   BASE="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName)" || return $?
-  BASEOID="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefOid --jq .baseRefOid)" || return $?
-  [ -n "$BASEOID" ] || BASEOID="$BASE"
+  BASEOID="$(pr_base_oid_of "$REPO" "$PR")" || return $?
+  if [ -z "$BASEOID" ]; then
+    echo "pr-merge: $REPO#$PR cannot resolve baseRefOid, refusing (fail closed)" >&2
+    return 1
+  fi
   HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2

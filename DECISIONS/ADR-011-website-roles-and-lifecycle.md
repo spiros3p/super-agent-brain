@@ -41,6 +41,6 @@
    - Readable knowledge stays current in each fork: what / where / why / fallback / processor notes.
 6. **Review**: external `review` lane, different model family (ADR-005); PR footer `## Agents & models` fail-closed; platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to build as fix work, then orchestrator merges `dev`.
 
-**Consequences**: Designer and tester cannot silently widen scope; test ownership is mechanical, not convention; stage advancement is owner-gated and evidenced; production credentials never reach editing executors.
+**Consequences**: Designer and tester cannot silently widen scope; test ownership is mechanically gated at create/merge/audit except the verdict ledger, which lives in executor-writable state and is therefore policy-level until state moves outside executor-writable roots (recorded residual); stage advancement is owner-gated and evidenced; production credentials never reach editing executors.
 
 **Fallbacks**: if Sveltia/CMS fallback fires, role/scope rules still apply (CMS config is build-owned unless a stage spec says otherwise). If a fork needs a different role split, it records a fork ADR-lite and updates `.opencode-scope.json` in a reviewed PR.

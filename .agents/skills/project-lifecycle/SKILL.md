@@ -43,7 +43,7 @@ Stage sequence (default; fork may rename stages, never skip the gate):
 
 ## Fork init (new client site repo)
 
-1. Create the client site repo from this template. Copy `templates/` docs and `templates/opencode-scope.json` to `<fork>/.opencode-scope.json` (extend `build_forbidden` to the fork's test paths).
+1. Create the client site repo from this template. Copy `templates/` docs and `templates/opencode-scope.json` to `<fork>/.opencode-scope.json` (extend `build_forbidden` to the fork's test paths). Never add `"platform": true` in a fork (template-root only); that silently un-restricts build.
 2. Register the fork in `scripts/workspace.conf` (`<dir>|<git-remote>`) and add the directory to `.gitignore`.
 3. Stamp the template commit SHA in the fork's first ADR-lite record (`templates/fork-adr.md`).
 4. Branch model: `production` = Pages production branch (owner-only promotion from `dev`); `dev` = repo default/integration/preview/CMS publish branch during dev. At launch, flips to `production` as a recorded delegated content exception.

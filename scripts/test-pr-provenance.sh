@@ -29,7 +29,7 @@ case "$op1 $op2" in
     case "$field" in
       body) cat "$FAKE_DIR/body-$pr" ;;
       baseRefName) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'dev\n'; fi ;;
-      baseRefOid) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
+      baseRefOid) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/oid-$pr" ]; then cat "$FAKE_DIR/oid-$pr"; elif [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
       mergeCommit) printf '%s\n' "${FAKE_SHA:-deadbeef}" ;;
       headRefOid) if [ -f "$FAKE_DIR/sha-$pr" ]; then cat "$FAKE_DIR/sha-$pr"; else printf '%s\n' "${FAKE_SHA:-deadbeef}"; fi ;;
     esac
@@ -45,6 +45,7 @@ case "$op1 $op2" in
     case "$ep" in
       repos/*/contents/.opencode-scope.json*)
         cref="${ep##*ref=}"; cref="${cref%%\&*}"
+        if [ "$cref" = "nocfgsha" ]; then echo "fake-gh: no config at ref" >&2; exit 22; fi
         if [ -f "$FAKE_DIR/scope-$cref" ]; then scf="$FAKE_DIR/scope-$cref";
         elif [ -f "$FAKE_DIR/scope" ]; then scf="$FAKE_DIR/scope";
         else printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}' >"$FAKE_DIR/scope-default-tmp"; scf="$FAKE_DIR/scope-default-tmp"; fi
@@ -1651,13 +1652,22 @@ out="$(main_check_provenance o/r 139 2>&1)"; code=$?
 set -e
 check "provenance-base-fail-infra" "$code" "2"
 
-# 22x. provenance: bootstrap-exception marker skips role scope (gate-introducing PR).
-{ printf '%s' "$BUILD_ROLE_BODY"; printf '\nBootstrap exception: gate introduction recorded per ADR-011.\n'; } >"$FAKE_DIR/body-141"
+# 22x. provenance: bootstrap skip only when base has no config AND diff adds it.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-141"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-141"
 printf 'AGENTS.md\n.opencode-scope.json\ntests/x.ts\n' >"$FAKE_DIR/files-141"
 set +e
-out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 141 2>&1)"; code=$?
+out="$(main_check_provenance o/r 141 2>&1)"; code=$?
 set -e
-check "provenance-bootstrap-marker-pass" "$code" "0"
+check "provenance-bootstrap-real-pass" "$code" "0"
+# 22x2. body marker alone does NOT skip scope (base has config here).
+{ printf '%s' "$BUILD_ROLE_BODY"; printf '\nBootstrap exception: gate introduction recorded per ADR-011.\n'; } >"$FAKE_DIR/body-143"
+printf 'dev' >"$FAKE_DIR/base-143"
+printf 'tests/x.ts\n' >"$FAKE_DIR/files-143"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 143 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-marker-only-fail" "$code" "1"
 
 # 22y. provenance: designer PR with a symlink under design/ is refused (non-regular mode).
 printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-142"
@@ -1684,6 +1694,41 @@ out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT
 set -e
 check "pr-create-designer-symlink-refused" "$code" "1"
 case "$out" in *"non-regular"*) check "pr-create-designer-symlink-line" "yes" "yes" ;; *) check "pr-create-designer-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22aa. pr-create: ROLE_SCOPE_CONFIG ignored without ROLE_SCOPE_ALLOW_TESTS (base config governs).
+git -C "$Trole" checkout -q work-test
+set +e
+out="$(cd "$Trole" && env -u ROLE_SCOPE_ALLOW_TESTS -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-config-override-ignored" "$code" "1"
+case "$out" in *"out-of-scope"*) check "pr-create-config-override-ignored-line" "yes" "yes" ;; *) check "pr-create-config-override-ignored-line" "$out" "*out-of-scope*" ;; esac
+
+# 22ab. provenance: ROLE_SCOPE_CONFIG ignored without the test flag (scope-<baseoid> governs).
+cp "$ROLE_CFG" "$FAKE_DIR/scope-dev"
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-144"
+printf 'dev' >"$FAKE_DIR/base-144"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-144"
+set +e
+out="$({ unset ROLE_SCOPE_ALLOW_TESTS; ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" main_check_provenance o/r 144; } 2>&1)"; code=$?
+set -e
+check "provenance-config-override-ignored" "$code" "1"
+rm -f "$FAKE_DIR/scope-dev"
+
+# 22ac. provenance: config fetched at baseRefOid SHA, not branch name.
+cp "$ROLE_CFG" "$FAKE_DIR/scope-abc123sha"
+printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}' >"$FAKE_DIR/scope-dev"
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-145"
+printf 'dev' >"$FAKE_DIR/base-145"
+printf 'abc123sha\n' >"$FAKE_DIR/oid-145"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-145"
+set +e
+out="$(main_check_provenance o/r 145 2>&1)"; code=$?
+set -e
+check "provenance-config-at-baseoid" "$code" "1"
+case "$out" in *"role-scope"*"tests/e2e/checkout.spec.ts"*) check "provenance-config-at-baseoid-line" "yes" "yes" ;; *) check "provenance-config-at-baseoid-line" "$out" "*role-scope*" ;; esac
+rm -f "$FAKE_DIR/scope-abc123sha" "$FAKE_DIR/scope-dev"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

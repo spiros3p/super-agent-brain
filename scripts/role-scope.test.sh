@@ -149,6 +149,7 @@ cp "$HERE/record-verdict.sh" "$TMP/platform/scripts/record-verdict.sh"
 cp "$TMP/dispatch-log.tsv" "$TMP/platform/.opencode-exec/dispatch-log.tsv"
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/**' --note confirmed >/dev/null 2>&1) && [ -f "$TMP/platform/.opencode-exec/verdicts.tsv" ]; then ok "record-verdict default state dir"; else bad "record-verdict default state dir"; fi
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path '**' --note x >/dev/null 2>&1); then bad "record-verdict over-broad glob refused"; else ok "record-verdict over-broad glob refused"; fi
+if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'playwright.config.*' --note rootglob 2>/dev/null; then ok "record-verdict root glob allowed"; else bad "record-verdict root glob allowed"; fi
 for _broad in '**/*.ts' '*/**' '**/*.*' 't?sts/**'; do
   if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path "$_broad" --note x >/dev/null 2>&1; then bad "record-verdict broad glob refused ($_broad)"; else ok "record-verdict broad glob refused ($_broad)"; fi
 done

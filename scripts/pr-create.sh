@@ -150,6 +150,23 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
   # skip the diff. Missing/invalid config fails closed via offenders below.
   if [ "$ROLE" = "build" ] && role_scope_config_ok "$_rsc_cfg" && [ -z "$(role_patterns "$_rsc_cfg" build_forbidden)" ]; then
     [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"
+    # Platform short-circuit still refuses non-regular modes when a diff is
+    # available (merge/audit re-check unconditionally).
+    _rsc_pmb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null || true)"
+    if [ -n "$_rsc_pmb" ]; then
+      _rsc_pfiles="$(git diff --name-only -z "$_rsc_pmb" HEAD 2>/dev/null | tr '\0' '\n' || true)"
+      _rsc_pbad="$(printf '%s\n' "$_rsc_pfiles" | while IFS= read -r _rsc_pf || [ -n "${_rsc_pf:-}" ]; do
+        [ -z "${_rsc_pf:-}" ] && continue
+        _rsc_pentry="$(git ls-tree HEAD -- "$_rsc_pf" 2>/dev/null || true)"
+        [ -z "$_rsc_pentry" ] && continue
+        _rsc_pmode="$(printf '%s' "$_rsc_pentry" | awk '{print $1}')"
+        brain_mode_allowed "$_rsc_pmode" || printf '%s\n' "$_rsc_pf"
+      done)"
+      if [ -n "$_rsc_pbad" ]; then
+        echo "pr-create: role $ROLE refused: non-regular file modes: $(printf '%s' "$_rsc_pbad" | tr '\n' ' ')" >&2
+        return 1
+      fi
+    fi
     return 0
   fi
   _rsc_mb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null)" || {

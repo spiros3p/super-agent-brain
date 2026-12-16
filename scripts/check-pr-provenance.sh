@@ -198,6 +198,20 @@ role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION l
   return 0
 }
 
+bootstrap_pr() { # <repo> <pr> <baseoid>: 0 only when base has no config AND diff adds .opencode-scope.json
+  _bp_repo="$1"; _bp_pr="$2"; _bp_base="$3"
+  _bp_tmp="$(mktemp)" || return 1
+  if role_config_from_api "$GH_AGENT_BIN" "$_bp_repo" "$_bp_base" "$_bp_tmp"; then
+    rm -f "$_bp_tmp"
+    return 1
+  fi
+  rm -f "$_bp_tmp"
+  if ! _bp_files="$(pr_files_of "$_bp_repo" "$_bp_pr")"; then
+    return 1
+  fi
+  printf '%s\n' "$_bp_files" | grep -qx '.opencode-scope.json'
+}
+
 reviewer_ok() { # <reviewer value>: present and not "none yet"
   lowered="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
   [ -n "$lowered" ] && case "$lowered" in *"none yet"*) return 1 ;; *) return 0 ;; esac
@@ -238,8 +252,8 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
-  if ! BASE="$(pr_base_of "$repo" "$pr" 2>/dev/null)"; then
-    printf 'VIOLATION %s#%s base-unverified: cannot fetch baseRefName\n' "$repo" "$pr"
+  if ! BASE="$(pr_base_of "$repo" "$pr" 2>/dev/null)" || [ -z "$BASE" ]; then
+    printf 'VIOLATION %s#%s base-unverified: cannot fetch baseRefOid\n' "$repo" "$pr"
     return 2
   fi
   if [ -z "$ROLE" ]; then
@@ -248,8 +262,8 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   elif ! role_name_ok "$ROLE"; then
     printf "VIOLATION %s#%s bad-role: '%s'\n" "$repo" "$pr" "$ROLE"
     BAD=1
-  elif printf '%s' "$BODY" | grep -qi 'bootstrap exception'; then
-    : # Owner-recorded gate-introducing PR (ADR-011): scope check skipped.
+  elif bootstrap_pr "$repo" "$pr" "$BASE"; then
+    : # Gate-introducing PR (ADR-011): base had no config and diff adds it.
   elif ! role_scope_violation "$repo" "$pr" "$ROLE" "$TICKET" "$BASE"; then
     BAD=1
   fi
