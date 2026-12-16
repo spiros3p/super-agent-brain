@@ -64,14 +64,16 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-planning-fallback-rejected" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane decisions --ticket t1 --model opencode-go/muse-spark-1.3-contributor -- 'do it' 2>&1)"; code=$?
 check "lane-decisions-rejected" "$code" "64"
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane designer -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane designer --ticket t1 --model opencode-go/deepseek-v4.1-flash -- 'do it' 2>&1)"; code=$?
 check "lane-designer-rejected" "$code" "64"
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane designer-fallback -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane designer-fallback --ticket t1 --model nvidia/z-ai/glm-5.3-flash -- 'do it' 2>&1)"; code=$?
 check "lane-designer-fallback-rejected" "$code" "64"
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane tester -- 'do it' 2>&1)"; code=$?
+case "$out" in *"remote allows build/build-fallback"*) check "lane-designer-fallback-msg" "yes" "yes" ;; *) check "lane-designer-fallback-msg" "$out" "*remote allows build/build-fallback*" ;; esac
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane tester --ticket t1 --model opencode-go/muse-ember-1.1 -- 'do it' 2>&1)"; code=$?
 check "lane-tester-rejected" "$code" "64"
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane tester-fallback -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane tester-fallback --ticket t1 --model nvidia/minimaxai/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
 check "lane-tester-fallback-rejected" "$code" "64"
+case "$out" in *"remote allows build/build-fallback"*) check "lane-tester-fallback-msg" "yes" "yes" ;; *) check "lane-tester-fallback-msg" "$out" "*remote allows build/build-fallback*" ;; esac
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane seo -- 'do it' 2>&1)"; code=$?
 check "lane-seo-rejected" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane smoke -- 'do it' 2>&1)"; code=$?

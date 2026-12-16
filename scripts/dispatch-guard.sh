@@ -124,7 +124,6 @@ case "$MODEL" in
     esac
     ;;
 esac
-: # GLM-5.3 allowed (owner-selected designer fallback)
 
 # Remote transport passes the exact lane-file model; local never passes --model.
 # Missing or mismatched remote --model is a policy violation (exit 64).

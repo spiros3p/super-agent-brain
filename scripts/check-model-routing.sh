@@ -54,7 +54,6 @@ for f in dsh/models/*.yml; do
   if ! provider_allowed "$provider"; then
     err "$f: provider not allowed: $provider"
   fi
-  : # GLM-5.3 allowed (owner-selected designer fallback, nvidia/z-ai/glm-5.3-flash)
 done
 
 # opencode lanes: agent, model, and variant rules.
@@ -78,7 +77,6 @@ for f in opencode/models/*.json; do
   if ! model_provider_allowed "$model"; then
     err "$f: model provider not allowed: $model"
   fi
-  : # GLM-5.3 allowed (owner-selected)
   case "$variant" in
     *"#"*) err "$f: variant must not contain #" ;;
   esac

@@ -199,10 +199,6 @@ case "$MODEL" in
     esac
     ;;
 esac
-case "$MODEL" in
-  # GLM-5.3 allowed (owner-selected designer fallback)
-esac
-
 # Incident 2026-11-19: architect (gemini-4-argon) was used for routine build,
 # config, research, and review-fix work. Guard the RESOLVED model, not just
 # the lane: --lane architect OR any resolved model containing gemini-4-argon
