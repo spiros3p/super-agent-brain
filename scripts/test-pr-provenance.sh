@@ -1894,15 +1894,29 @@ set +e
 out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 158 2>&1)"; code=$?
 set -e
 check "provenance-tree-newline-guard-fail" "$code" "1"
-case "$out" in *"cannot list head tree"*|*"newline-or-cr-in-tree-path"*) check "provenance-tree-newline-guard-line" "yes" "yes" ;; *) check "provenance-tree-newline-guard-line" "$out" "*cannot list head tree*" ;; esac
+case "$out" in *"newline-or-cr-in-tree-path"*) check "provenance-tree-newline-guard-line" "yes" "yes" ;; *) check "provenance-tree-newline-guard-line" "$out" "*newline-or-cr-in-tree-path*" ;; esac
 
 # 22am. merge: newline-injected tree entry refused (tree guard, merge side).
 printf 'dev' >"$FAKE_DIR/base-158"
+printf 'abc158sha\n' >"$FAKE_DIR/oid-158"
 set +e
 out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 158 2>&1)"; code=$?
 set -e
 check "merge-tree-newline-guard-refused" "$code" "1"
-case "$out" in *"cannot list head tree"*|*"newline-or-cr-in-tree-path"*) check "merge-tree-newline-guard-line" "yes" "yes" ;; *) check "merge-tree-newline-guard-line" "$out" "*cannot list head tree*" ;; esac
+case "$out" in *"newline-or-cr-in-tree-path"*) check "merge-tree-newline-guard-line" "yes" "yes" ;; *) check "merge-tree-newline-guard-line" "$out" "*newline-or-cr-in-tree-path*" ;; esac
+
+# 22an. clean-tree positive control: regular-mode tree passes provenance (fake runs production jq cleanly).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-159"
+printf 'design/x.md\n' >"$FAKE_DIR/files-159"
+printf 'shap159\n' >"$FAKE_DIR/sha-159"
+cat >"$FAKE_DIR/treejson-shap159" <<'JSON'
+{"truncated":false,"tree":[{"mode":"100644","path":"design/blueprint.md"},{"mode":"100644","path":"design/x.md"}]}
+JSON
+printf 'false\n' >"$FAKE_DIR/trunc-shap159"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 159 2>&1)"; code=$?
+set -e
+check "provenance-clean-tree-pass" "$code" "0"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"
