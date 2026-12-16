@@ -1260,6 +1260,21 @@ set -e
 check "pr-create-newline-path-refused" "$code" "1"
 case "$out" in *"newline in path"*|*"quoted/special path"*|*"out-of-scope"*) check "pr-create-newline-path-message" "yes" "yes" ;; *) check "pr-create-newline-path-message" "$out" "*newline/quoted/out-of-scope*" ;; esac
 
+
+# 21h2. pr-create: trailing-newline filename refused by raw-byte guard (dsh path).
+git -C "$Tnl" checkout -q -b work-trailnl main
+_tn="$Tnl/trail.md
+"
+printf 'x\n' >"$_tn"
+git -C "$Tnl" add -A
+git -C "$Tnl" commit -qm trailnl
+set +e
+out="$(cd "$Tnl" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-trailnl --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-trailing-newline-refused" "$code" "1"
+case "$out" in *"CR/newline in path"*|*"newline in path"*|*"CR in path"*) check "pr-create-trailing-newline-msg" "yes" "yes" ;; *) check "pr-create-trailing-newline-msg" "$out" "*newline*" ;; esac
+
 # 21i. pr-create: a git diff failure reports "git diff failed", not "empty file list".
 Tfailbin="$(mktemp -d)"
 cat >"$Tfailbin/git" <<'FAKEGIT'
@@ -1811,11 +1826,54 @@ case "$out" in *"non-regular"*) check "provenance-ancestor-symlink-line" "yes" "
 # 22ah. provenance: bootstrap with >=3000 files is not exempt (truncation guard).
 printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-155"
 printf 'nocfgsha\n' >"$FAKE_DIR/base-155"
-awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"; print ".opencode-scope.json"; print "src/evil.ts"}' >"$FAKE_DIR/files-155"
+awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"; print ".opencode-scope.json"}' >"$FAKE_DIR/files-155"
 set +e
 out="$(main_check_provenance o/r 155 2>&1)"; code=$?
 set -e
 check "provenance-bootstrap-truncated-fail" "$code" "1"
+case "$out" in *"cannot fetch base .opencode-scope.json"*) check "provenance-bootstrap-truncated-reason" "yes" "yes" ;; *) check "provenance-bootstrap-truncated-reason" "$out" "*cannot fetch base*" ;; esac
+
+# 22ai. merge: backslash-named designer symlink refused (mode check, merge side).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-156"
+printf 'dev' >"$FAKE_DIR/base-156"
+printf 'design/x\\ty.md\n' >"$FAKE_DIR/files-156"
+printf 'shap156\n' >"$FAKE_DIR/sha-156"
+printf '120000 design/x\\ty.md\n' >"$FAKE_DIR/tree-shap156"
+printf 'false\n' >"$FAKE_DIR/trunc-shap156"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 156 2>&1)"; code=$?
+set -e
+check "merge-backslash-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "merge-backslash-symlink-line" "yes" "yes" ;; *) check "merge-backslash-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22aj. merge: ancestor-symlink designer path refused (mode check, merge side).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-157"
+printf 'dev' >"$FAKE_DIR/base-157"
+printf 'design/x.md\n' >"$FAKE_DIR/files-157"
+printf 'shap157\n' >"$FAKE_DIR/sha-157"
+printf '120000 design\n' >"$FAKE_DIR/tree-shap157"
+printf 'false\n' >"$FAKE_DIR/trunc-shap157"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 157 2>&1)"; code=$?
+set -e
+check "merge-ancestor-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "merge-ancestor-symlink-line" "yes" "yes" ;; *) check "merge-ancestor-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ak. pr-create designer: trailing-newline filename refused (raw-byte guard, role path).
+git -C "$Trole" checkout -q -b work-trailnl2 main
+mkdir -p "$Trole/design"
+_tn2="$Trole/design/x.md
+"
+printf 'x\n' >"$_tn2"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm trailnl2
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$ROLE_CFG" GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-trailnl2 \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-designer-trailing-newline-refused" "$code" "1"
+case "$out" in *"CR/newline in path"*|*"newline in path"*) check "pr-create-designer-trailing-newline-msg" "yes" "yes" ;; *) check "pr-create-designer-trailing-newline-msg" "$out" "*newline*" ;; esac
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

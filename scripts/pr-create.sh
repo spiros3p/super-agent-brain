@@ -78,6 +78,10 @@ dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are
     rm -f "$_dsc_tmp"
     echo "pr-create: dsh builder refused: CR in path (fail closed)" >&2; return 1
   fi
+  if zfile_has_cr_or_lf "$_dsc_tmp"; then
+    rm -f "$_dsc_tmp"
+    echo "pr-create: dsh builder refused: CR/newline in path (fail closed)" >&2; return 1
+  fi
   _dsc_nul="$(tr -cd '\0' <"$_dsc_tmp" | wc -c)"
   _dsc_nul="$(printf '%s' "$_dsc_nul" | tr -d ' ')"
   _dsc_files="$(tr '\0' '\n' <"$_dsc_tmp")"
@@ -167,6 +171,10 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
       rm -f "$_rsc_ptmp"
       echo "pr-create: role $ROLE refused: CR in path (fail closed)" >&2; return 1
     fi
+    if zfile_has_cr_or_lf "$_rsc_ptmp"; then
+      rm -f "$_rsc_ptmp"
+      echo "pr-create: role $ROLE refused: CR/newline in path (fail closed)" >&2; return 1
+    fi
     _rsc_pnul="$(tr -cd '\0' <"$_rsc_ptmp" | wc -c)"; _rsc_pnul="$(printf '%s' "$_rsc_pnul" | tr -d ' ')"
     _rsc_pfiles="$(tr '\0' '\n' <"$_rsc_ptmp")"
     rm -f "$_rsc_ptmp"
@@ -202,6 +210,10 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
   if [ "$_rsc_cr" -gt 0 ]; then
     rm -f "$_rsc_tmp"
     echo "pr-create: role $ROLE refused: CR in path (fail closed)" >&2; return 1
+  fi
+  if zfile_has_cr_or_lf "$_rsc_tmp"; then
+    rm -f "$_rsc_tmp"
+    echo "pr-create: role $ROLE refused: CR/newline in path (fail closed)" >&2; return 1
   fi
   _rsc_nul="$(tr -cd '\0' <"$_rsc_tmp" | wc -c)"; _rsc_nul="$(printf '%s' "$_rsc_nul" | tr -d ' ')"
   _rsc_files="$(tr '\0' '\n' <"$_rsc_tmp")"

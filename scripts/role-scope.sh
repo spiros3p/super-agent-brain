@@ -323,6 +323,12 @@ role_scope_offenders() {
   return 0
 }
 
+zfile_has_cr_or_lf() { # <file>: 0 when raw -z output contains any CR/LF byte.
+  # Raw -z output is NUL-terminated per path, so any CR/LF byte is inside a
+  # path (catches trailing-newline names that post-tr counting misses).
+  [ "$(tr -cd '\n\r' <"$1" | wc -c | tr -d ' ')" -gt 0 ]
+}
+
 # old_paths_from_name_status_z: read NUL-separated `git diff --name-status -z`
 # on stdin and print old paths of renames/copies, one per line. Exits 1 on
 # malformed input or CR/newline in a path (callers fail closed).
