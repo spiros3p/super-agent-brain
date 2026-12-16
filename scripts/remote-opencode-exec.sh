@@ -484,8 +484,6 @@ check_model_allowed() {
     *\#*) echo "remote-opencode-exec: model must not contain #variant (got '$m')" >&2; return 64 ;;
   esac
   case "$m" in
-  esac
-  case "$m" in
     opencode-go/*|nvidia/*) return 0 ;;
     opencode/deepseek-v4.1-flash-free) return 0 ;;
     opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
