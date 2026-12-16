@@ -153,8 +153,13 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     # Platform short-circuit still refuses non-regular modes when a diff is
     # available (merge/audit re-check unconditionally).
     _rsc_pmb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null || true)"
-    if [ -n "$_rsc_pmb" ]; then
-      _rsc_pfiles="$(git diff --name-only -z "$_rsc_pmb" HEAD 2>/dev/null | tr '\0' '\n' || true)"
+    if [ -z "$_rsc_pmb" ]; then
+      echo "pr-create: role $ROLE refused: platform mode check cannot diff origin/$_rsc_base (fail closed)" >&2
+      return 1
+    fi
+    if true; then
+      _rsc_pfiles="$(git diff --name-only -z "$_rsc_pmb" HEAD 2>/dev/null | tr '\0' '\n')" || {
+        echo "pr-create: role $ROLE refused: platform mode check diff failed (fail closed)" >&2; return 1; }
       _rsc_pbad="$(printf '%s\n' "$_rsc_pfiles" | while IFS= read -r _rsc_pf || [ -n "${_rsc_pf:-}" ]; do
         [ -z "${_rsc_pf:-}" ] && continue
         _rsc_pentry="$(git ls-tree HEAD -- "$_rsc_pf" 2>/dev/null || true)"

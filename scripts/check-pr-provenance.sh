@@ -198,18 +198,46 @@ role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION l
   return 0
 }
 
-bootstrap_pr() { # <repo> <pr> <baseoid>: 0 only when base has no config AND diff adds .opencode-scope.json
+bootstrap_pr() { # <repo> <pr> <baseoid>: 0 = gate-introducing PR, 2 = infra (non-404 fetch error), 1 = no
+  # True only when: base config fetch is an explicit HTTP 404, the diff adds
+  # .opencode-scope.json, every other changed file is brain markdown, and no
+  # changed file is a symlink/gitlink. Anything else is a normal PR.
   _bp_repo="$1"; _bp_pr="$2"; _bp_base="$3"
-  _bp_tmp="$(mktemp)" || return 1
-  if role_config_from_api "$GH_AGENT_BIN" "$_bp_repo" "$_bp_base" "$_bp_tmp"; then
-    rm -f "$_bp_tmp"
-    return 1
-  fi
+  _bp_tmp="$(mktemp)" || return 2
+  _bp_status="$(role_config_fetch_status "$GH_AGENT_BIN" "$_bp_repo" "$_bp_base" "$_bp_tmp")"
   rm -f "$_bp_tmp"
+  case "$_bp_status" in
+    ok) return 1 ;;
+    404) ;;
+    *) return 2 ;;
+  esac
   if ! _bp_files="$(pr_files_of "$_bp_repo" "$_bp_pr")"; then
-    return 1
+    return 2
   fi
-  printf '%s\n' "$_bp_files" | grep -qx '.opencode-scope.json'
+  printf '%s\n' "$_bp_files" | grep -qx '.opencode-scope.json' || return 1
+  _bp_out="$(printf '%s\n' "$_bp_files" | while IFS= read -r _bp_f || [ -n "${_bp_f:-}" ]; do
+    [ -z "${_bp_f:-}" ] && continue
+    [ "$_bp_f" = ".opencode-scope.json" ] && continue
+    brain_path_allowed "$_bp_f" || printf '%s\n' "$_bp_f"
+  done)"
+  [ -z "$_bp_out" ] || return 1
+  if ! _bp_sha="$(pr_head_sha_of "$_bp_repo" "$_bp_pr")" || [ -z "$_bp_sha" ]; then
+    return 2
+  fi
+  if ! _bp_trunc="$(pr_tree_truncated "$_bp_repo" "$_bp_sha")"; then
+    return 2
+  fi
+  case "$_bp_trunc" in true*) return 1;; esac
+  if ! _bp_tree="$(pr_tree_of "$_bp_repo" "$_bp_sha")"; then
+    return 2
+  fi
+  _bp_mode_bad="$(printf '%s\n' "$_bp_files" | while IFS= read -r _bp_f || [ -n "${_bp_f:-}" ]; do
+    [ -z "${_bp_f:-}" ] && continue
+    _bp_hit="$(printf '%s\n' "$_bp_tree" | awk -v f="$_bp_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    [ -z "${_bp_hit:-}" ] && continue
+    brain_mode_allowed "$_bp_hit" || printf '%s\n' "$_bp_f"
+  done)"
+  [ -z "$_bp_mode_bad" ]
 }
 
 reviewer_ok() { # <reviewer value>: present and not "none yet"
@@ -256,14 +284,22 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
     printf 'VIOLATION %s#%s base-unverified: cannot fetch baseRefOid\n' "$repo" "$pr"
     return 2
   fi
+  _bp_rc=0
+  if role_name_ok "$ROLE"; then
+    bootstrap_pr "$repo" "$pr" "$BASE" || _bp_rc=$?
+    if [ "$_bp_rc" = "2" ]; then
+      printf 'VIOLATION %s#%s base-unverified: cannot verify bootstrap state\n' "$repo" "$pr"
+      return 2
+    fi
+  fi
   if [ -z "$ROLE" ]; then
     printf "VIOLATION %s#%s bad-role: '(missing)'\n" "$repo" "$pr"
     BAD=1
   elif ! role_name_ok "$ROLE"; then
     printf "VIOLATION %s#%s bad-role: '%s'\n" "$repo" "$pr" "$ROLE"
     BAD=1
-  elif bootstrap_pr "$repo" "$pr" "$BASE"; then
-    : # Gate-introducing PR (ADR-011): base had no config and diff adds it.
+  elif [ "$_bp_rc" = "0" ]; then
+    : # Gate-introducing PR (ADR-011): narrow bootstrap condition met.
   elif ! role_scope_violation "$repo" "$pr" "$ROLE" "$TICKET" "$BASE"; then
     BAD=1
   fi

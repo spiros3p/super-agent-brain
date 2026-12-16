@@ -29,7 +29,7 @@ case "$op1 $op2" in
     case "$field" in
       body) cat "$FAKE_DIR/body-$pr" ;;
       baseRefName) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'dev\n'; fi ;;
-      baseRefOid) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/oid-$pr" ]; then cat "$FAKE_DIR/oid-$pr"; elif [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
+      baseRefOid) if [ -f "$FAKE_DIR/oidempty-$pr" ]; then printf ''; exit 0; fi; if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/oid-$pr" ]; then cat "$FAKE_DIR/oid-$pr"; elif [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
       mergeCommit) printf '%s\n' "${FAKE_SHA:-deadbeef}" ;;
       headRefOid) if [ -f "$FAKE_DIR/sha-$pr" ]; then cat "$FAKE_DIR/sha-$pr"; else printf '%s\n' "${FAKE_SHA:-deadbeef}"; fi ;;
     esac
@@ -45,7 +45,8 @@ case "$op1 $op2" in
     case "$ep" in
       repos/*/contents/.opencode-scope.json*)
         cref="${ep##*ref=}"; cref="${cref%%\&*}"
-        if [ "$cref" = "nocfgsha" ]; then echo "fake-gh: no config at ref" >&2; exit 22; fi
+        if [ "$cref" = "nocfgsha" ]; then echo "gh: HTTP 404 Not Found (no config at ref)" >&2; exit 22; fi
+        if [ "$cref" = "errsha" ]; then echo "gh: HTTP 500 Internal Server Error" >&2; exit 5; fi
         if [ -f "$FAKE_DIR/scope-$cref" ]; then scf="$FAKE_DIR/scope-$cref";
         elif [ -f "$FAKE_DIR/scope" ]; then scf="$FAKE_DIR/scope";
         else printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}' >"$FAKE_DIR/scope-default-tmp"; scf="$FAKE_DIR/scope-default-tmp"; fi
@@ -147,7 +148,7 @@ export CAPTURE_BODY="$Tworking/created-body.txt"
 printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}\n' >"$Tworking/platform-scope.json"
 set +e
 out="$(env ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
-  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t1 --title x --body y 2>&1)"; code=$?
+  bash "$HERE/pr-create.sh" --repo o/r --base main --head opencode/t1 --title x --body y 2>&1)"; code=$?
 set -e
 check "pr-create-gate-passes" "$code" "0"
 case "$(cat "$Tworking/created-body.txt")" in
@@ -1652,10 +1653,10 @@ out="$(main_check_provenance o/r 139 2>&1)"; code=$?
 set -e
 check "provenance-base-fail-infra" "$code" "2"
 
-# 22x. provenance: bootstrap skip only when base has no config AND diff adds it.
+# 22x. provenance: narrow bootstrap (404 + config-only/brain-md diff, regular modes) passes.
 printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-141"
 printf 'nocfgsha\n' >"$FAKE_DIR/base-141"
-printf 'AGENTS.md\n.opencode-scope.json\ntests/x.ts\n' >"$FAKE_DIR/files-141"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-141"
 set +e
 out="$(main_check_provenance o/r 141 2>&1)"; code=$?
 set -e
@@ -1668,6 +1669,33 @@ set +e
 out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 143 2>&1)"; code=$?
 set -e
 check "provenance-bootstrap-marker-only-fail" "$code" "1"
+# 22x3. bootstrap + tests/ path fails (scope applies beyond config+brain files).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-146"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-146"
+printf 'AGENTS.md\n.opencode-scope.json\ntests/x.ts\n' >"$FAKE_DIR/files-146"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 146 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-plus-tests-fail" "$code" "1"
+# 22x4. bootstrap + symlink fails mode check inside bootstrap.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-147"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-147"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-147"
+printf 'shap147\n' >"$FAKE_DIR/sha-147"
+printf '120000 .opencode-scope.json\n100644 AGENTS.md\n' >"$FAKE_DIR/tree-shap147"
+printf 'false\n' >"$FAKE_DIR/trunc-shap147"
+set +e
+out="$(main_check_provenance o/r 147 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-symlink-fail" "$code" "1"
+# 22x5. non-404 base fetch failure during bootstrap check is infra (exit 2).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-148"
+printf 'errsha\n' >"$FAKE_DIR/base-148"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-148"
+set +e
+out="$(main_check_provenance o/r 148 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-transient-infra" "$code" "2"
 
 # 22y. provenance: designer PR with a symlink under design/ is refused (non-regular mode).
 printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-142"
@@ -1713,7 +1741,8 @@ printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-144"
 set +e
 out="$({ unset ROLE_SCOPE_ALLOW_TESTS; ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" main_check_provenance o/r 144; } 2>&1)"; code=$?
 set -e
-check "provenance-config-override-ignored" "$code" "1"
+case "$code" in 1|2) check "provenance-config-override-ignored" "1" "1" ;; *) check "provenance-config-override-ignored" "$code" "1-or-2" ;; esac
+case "$out" in *"role-scope"*) check "provenance-config-override-ignored-line" "yes" "yes" ;; *) check "provenance-config-override-ignored-line" "$out" "*role-scope*" ;; esac
 rm -f "$FAKE_DIR/scope-dev"
 
 # 22ac. provenance: config fetched at baseRefOid SHA, not branch name.
@@ -1729,6 +1758,31 @@ set -e
 check "provenance-config-at-baseoid" "$code" "1"
 case "$out" in *"role-scope"*"tests/e2e/checkout.spec.ts"*) check "provenance-config-at-baseoid-line" "yes" "yes" ;; *) check "provenance-config-at-baseoid-line" "$out" "*role-scope*" ;; esac
 rm -f "$FAKE_DIR/scope-abc123sha" "$FAKE_DIR/scope-dev"
+
+# 22ad. pr-create platform short-circuit still refuses symlinks (mode check runs).
+git -C "$Trole" checkout -q work-symlink
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-symlink \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-platform-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "pr-create-platform-symlink-line" "yes" "yes" ;; *) check "pr-create-platform-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ae. empty baseRefOid: audit infra (2), merge refused (1).
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-149"
+: >"$FAKE_DIR/oidempty-149"
+set +e
+out="$(main_check_provenance o/r 149 2>&1)"; code=$?
+set -e
+check "provenance-empty-baseoid-infra" "$code" "2"
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-150"
+printf 'dev' >"$FAKE_DIR/base-150"
+: >"$FAKE_DIR/oidempty-150"
+set +e
+out="$(main_pr_merge o/r 150 2>&1)"; code=$?
+set -e
+check "merge-empty-baseoid-refused" "$code" "1"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

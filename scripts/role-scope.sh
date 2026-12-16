@@ -339,6 +339,28 @@ role_config_from_api() {
   [ -s "$4" ]
 }
 
+# role_config_fetch_status <gh-bin> <repo> <base> <out>: print ok|404|error.
+# Only an explicit HTTP 404 counts as "no config"; anything else is an error.
+role_config_fetch_status() {
+  _rcfs_err="$(mktemp)" || { printf 'error\n'; return 0; }
+  if _rcfs_b64="$("$1" api "repos/$2/contents/.opencode-scope.json?ref=$3" --jq .content 2>"$_rcfs_err")"; then
+    rm -f "$_rcfs_err"
+    if [ -n "$_rcfs_b64" ] && printf '%s' "$_rcfs_b64" | python3 -c 'import sys, base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' >"$4" 2>/dev/null && [ -s "$4" ]; then
+      printf 'ok\n'
+    else
+      printf 'error\n'
+    fi
+    return 0
+  fi
+  if grep -qE 'HTTP 404|404 Not Found|"status":404' "$_rcfs_err" 2>/dev/null; then
+    rm -f "$_rcfs_err"
+    printf '404\n'
+    return 0
+  fi
+  rm -f "$_rcfs_err"
+  printf 'error\n'
+}
+
 # git_old_paths <base> <head>: print old paths for renames/copies; fail closed.
 git_old_paths() {
   _gop_tmp="$(mktemp)" || return 1
