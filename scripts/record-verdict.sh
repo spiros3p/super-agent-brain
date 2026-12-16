@@ -1,0 +1,91 @@
+#!/bin/sh
+# record-verdict.sh - single writer for audit-confirmed test-bug verdicts.
+# Usage: record-verdict.sh --ticket <ticket> --audit-ref <ts_epoch|ts_iso>
+#   --path <glob> [--path <glob> ...] --note <text>
+#
+# Appends one row per path to <state>/verdicts.tsv with columns:
+#   ts_epoch | ticket | verdict | audit_ref | path | note
+# Refuses unless --audit-ref matches an audits/research dispatch row for the
+# same ticket in <state>/dispatch-log.tsv (audit-confirmed evidence).
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
+  STATE="$OPENCODE_EXEC_STATE"
+else
+  STATE="$ROOT/.opencode-exec"
+fi
+TICKET=""; AUDIT_REF=""; NOTE=""
+PATHS_TMP=""
+cleanup() { [ -z "${PATHS_TMP:-}" ] || rm -f "$PATHS_TMP"; }
+trap cleanup 0
+
+die() { echo "record-verdict: $*" >&2; exit 64; }
+no_ctrl() { # <name> <value>: reject tab/CR/LF (TSV integrity)
+  case "$2" in
+    *"$(printf '\t')"*|*"$(printf '\r')"*|*"
+"*) die "$1 must not contain tab, CR, or newline" ;;
+  esac
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; TICKET="$2"; shift 2 ;;
+    --audit-ref) [ $# -ge 2 ] || die "--audit-ref needs a value"; AUDIT_REF="$2"; shift 2 ;;
+    --path) [ $# -ge 2 ] || die "--path needs a value"; _p="$2"; shift 2
+      no_ctrl "path" "$_p"
+      [ -n "$_p" ] || die "--path must be non-empty"
+      case "$_p" in
+        '**'|'**/*'|'*'|'**/**') die "--path '$_p' is too broad (bind the verdict to a scoped glob)" ;;
+      esac
+      _rv_first="${_p%%/*}"
+      case "$_rv_first" in
+        '*'*|'?'*) die "--path '$_p' is too broad: first character must be literal (bind the verdict to a scoped glob)" ;;
+      esac
+      case "$_p" in
+        */*)
+          case "$_rv_first" in
+            *'*'*|*'?'*) die "--path '$_p' is too broad: first segment must be a literal directory (bind the verdict to a scoped glob)" ;;
+          esac
+          ;;
+      esac
+      if [ -z "$PATHS_TMP" ]; then
+        PATHS_TMP="$(mktemp)" || die "cannot create temp file"
+      fi
+      printf '%s\n' "$_p" >>"$PATHS_TMP" ;;
+    --note) [ $# -ge 2 ] || die "--note needs a value"; NOTE="$2"; shift 2 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) die "unknown arg $1" ;;
+  esac
+done
+
+[ -n "$TICKET" ] || die "--ticket is required"
+[ -n "$AUDIT_REF" ] || die "--audit-ref is required"
+[ -n "$NOTE" ] || die "--note is required"
+[ -n "$PATHS_TMP" ] && [ -s "$PATHS_TMP" ] || die "at least one --path is required"
+no_ctrl "ticket" "$TICKET"
+no_ctrl "audit-ref" "$AUDIT_REF"
+no_ctrl "note" "$NOTE"
+
+LOG="$STATE/dispatch-log.tsv"
+VERDICTS="$STATE/verdicts.tsv"
+[ -f "$LOG" ] || die "missing dispatch log at $LOG"
+
+if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
+  NR==1 && $1=="ts_epoch" { next }
+  ($3=="audits" || $3=="audits-fallback" || $3=="research" || $3=="research-fallback") && $7==t && ($1==r || $2==r) { found=1 }
+  END { exit !found }
+' "$LOG"; then
+  die "audit-ref '$AUDIT_REF' does not match an audits/research dispatch row for ticket '$TICKET' in $LOG"
+fi
+
+if [ ! -f "$VERDICTS" ]; then
+  mkdir -p "$STATE"
+  printf 'ts_epoch\tticket\tverdict\taudit_ref\tpath\tnote\n' >"$VERDICTS"
+fi
+TS="$(date +%s)"
+while IFS= read -r _p || [ -n "${_p:-}" ]; do
+  [ -n "${_p:-}" ] || continue
+  printf '%s\t%s\ttest-bug\t%s\t%s\t%s\n' "$TS" "$TICKET" "$AUDIT_REF" "$_p" "$NOTE" >>"$VERDICTS"
+done <"$PATHS_TMP"
+echo "record-verdict: recorded test-bug verdict for $TICKET (audit $AUDIT_REF)" >&2

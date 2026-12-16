@@ -83,6 +83,32 @@ expect_fail "build-fallback-missing" "build-fallback.json" "lane file missing or
 printf 'not json at all\n' >"$TMP/opencode/models/seo.json"
 expect_fail "seo-invalid-json" "seo.json" "lane file missing or invalid JSON"
 
+# 6b. designer row removed from the table copy.
+sed -i '/^| Designer |/d' "$TMP/ROUTING.md"
+expect_fail "designer-row-removed" "Designer" "no row in ROUTING.md routing table"
+
+# 6c. tester row removed from the table copy.
+sed -i '/^| Tester |/d' "$TMP/ROUTING.md"
+expect_fail "tester-row-removed" "Tester" "no row in ROUTING.md routing table"
+
+# 6d. designer.json default model drifted from the table.
+jq '.model = "opencode-go/muse-spark-1.3-contributor"' "$TMP/opencode/models/designer.json" >"$TMP/d.json"
+mv "$TMP/d.json" "$TMP/opencode/models/designer.json"
+expect_fail "designer-default-drift" "Designer" "table/lane mismatch"
+
+# 6e. tester-fallback.json deleted.
+rm "$TMP/opencode/models/tester-fallback.json"
+expect_fail "tester-fallback-missing" "tester-fallback.json" "lane file missing or invalid JSON"
+
+# 6f. designer-fallback.json corrupted into invalid JSON.
+printf 'not json at all\n' >"$TMP/opencode/models/designer-fallback.json"
+expect_fail "designer-fallback-invalid" "designer-fallback.json" "lane file missing or invalid JSON"
+
+# 6g. tester.json fallback-cell drift (fallback model changed, table unchanged).
+jq '.model = "nvidia/moonshotai/kimi-k3.1-pro"' "$TMP/opencode/models/tester-fallback.json" >"$TMP/tf.json"
+mv "$TMP/tf.json" "$TMP/opencode/models/tester-fallback.json"
+expect_fail "tester-fallback-drift" "Tester" "fallback-1"
+
 # 7. a future dsh-seat row must not fail as an unknown opencode role.
 python3 - "$TMP/ROUTING.md" <<'PY'
 import sys

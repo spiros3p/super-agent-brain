@@ -3,7 +3,10 @@
 # Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
 # line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
-# the brain-markdown allowlist (or its file list cannot be fetched), or the
+# the brain-markdown allowlist (or its file list cannot be fetched), the
+# Role line is unknown or the PR touches files outside the role scope
+# (.opencode-scope.json; designer/tester fail closed without it; build needs
+# an audit-confirmed test-bug verdict to touch build_forbidden paths), or the
 # base is production or not in PR_MERGE_ALLOWED_BASES (default dev). Records the reviewer
 # (default from opencode/models/review.json) via gh pr edit, then merges with
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
@@ -13,6 +16,9 @@ _SCRIPT="${BASH_SOURCE:-$0}"
 ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/brain-builder-scope.sh"
+# shellcheck disable=SC1091
+. "$ROOT/role-scope.sh"
+ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
 
@@ -45,16 +51,20 @@ pr_head_sha_of() { # <repo> <pr>: head commit SHA (race guard for --match-head-c
   "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
 }
 
+pr_base_oid_of() { # <repo> <pr>: base commit SHA (config pinned to reviewed base)
+  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefOid --jq .baseRefOid
+}
+
 pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | "\(.mode) \(.path)"'
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end'
 }
 
 pr_tree_truncated() { # <repo> <sha>: prints "true"/"false" (fail closed when true/unfetchable for dsh)
   "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
 }
 
-dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted brain markdown + regular file
-  _m_repo="$1"; _m_pr="$2"
+dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is allowlisted brain markdown + regular file
+  _m_repo="$1"; _m_pr="$2"; _m_given_sha="${3:-}"
   if ! _m_files="$(pr_files_of "$_m_repo" "$_m_pr")"; then
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list changed files, refusing (fail closed)" >&2
     return 1
@@ -81,7 +91,9 @@ dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted 
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: out-of-scope files: $(printf '%s' "$_m_off" | tr '\n' ' ')" >&2
     return 1
   fi
-  if ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
+  if [ -n "$_m_given_sha" ]; then
+    _m_sha="$_m_given_sha"
+  elif ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot fetch head SHA, refusing (fail closed)" >&2
     return 1
   fi
@@ -103,12 +115,81 @@ dsh_api_scope_check() { # <repo> <pr>: 0 when every changed path is allowlisted 
   # submodule 160000 are refused.
   _m_mode_bad="$(printf '%s\n' "$_m_files" | while IFS= read -r _m_f || [ -n "${_m_f:-}" ]; do
     [ -z "${_m_f:-}" ] && continue
-    _m_hit="$(printf '%s\n' "$_m_tree" | awk -v f="$_m_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    _m_hit="$(tree_entry_mode "$_m_tree" "$_m_f")"
     [ -z "${_m_hit:-}" ] && continue
     brain_mode_allowed "$_m_hit" || printf '%s\n' "$_m_f"
   done)"
   if [ -n "$_m_mode_bad" ]; then
     echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: non-regular file modes: $(printf '%s' "$_m_mode_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  return 0
+}
+
+role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violation
+  _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"; _ra_base="${5:-}"
+  _ra_cfg=""; _ra_tmpcfg=""
+  if role_scope_test_overrides_ok && [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+    _ra_cfg="$ROLE_SCOPE_CONFIG"
+  else
+    # Per-repo BASE-ref config (never platform root, never PR head), so a
+    # fork gate cannot be bypassed by the template's platform config.
+    _ra_tmpcfg="$(mktemp)" || {
+      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot resolve base config, refusing (fail closed)" >&2; return 1; }
+    if [ -n "$_ra_base" ] && role_config_from_api "$GH_AGENT_BIN" "$_ra_repo" "$_ra_base" "$_ra_tmpcfg"; then
+      _ra_cfg="$_ra_tmpcfg"
+    else
+      rm -f "$_ra_tmpcfg"
+      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch base .opencode-scope.json (ref=$_ra_base), refusing (fail closed)" >&2
+      return 1
+    fi
+  fi
+  if ! _ra_files="$(pr_files_of "$_ra_repo" "$_ra_pr")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list changed files, refusing (fail closed)" >&2
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
+  fi
+  if [ -z "$_ra_files" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: empty file list, refusing (fail closed)" >&2
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
+  fi
+  _ra_cr="$(printf '\r')"
+  case "$_ra_files" in *"$_ra_cr"*)
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: CR in path, refusing (fail closed)" >&2
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1 ;; esac
+  _ra_count="$(printf '%s\n' "$_ra_files" | grep -c . || true)"
+  if [ "$_ra_count" -ge 3000 ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: file list may be truncated (cap 3000), refusing (fail closed)" >&2
+    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
+  fi
+  _ra_verdicts="$(verdict_file_default "$(role_state_dir "$ROOT_REPO/.opencode-exec")")"
+  _ra_off="$(printf '%s\n' "$_ra_files" | role_scope_offenders "$_ra_cfg" "$_ra_role" "$_ra_ticket" "$_ra_verdicts")"
+  [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"
+  if [ -n "$_ra_off" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: out-of-scope files: $(printf '%s' "$_ra_off" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  # Non-regular modes refused for every role (symlink/gitlink smuggling).
+  if ! _ra_sha="$(pr_head_sha_of "$_ra_repo" "$_ra_pr")" || [ -z "$_ra_sha" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if ! _ra_trunc="$(pr_tree_truncated "$_ra_repo" "$_ra_sha")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot verify head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  case "$_ra_trunc" in true*) echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: head tree truncated (fail closed)" >&2; return 1;; esac
+  if ! _ra_tree="$(pr_tree_of "$_ra_repo" "$_ra_sha")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  _ra_mode_bad="$(printf '%s\n' "$_ra_files" | while IFS= read -r _ra_f || [ -n "${_ra_f:-}" ]; do
+    [ -z "${_ra_f:-}" ] && continue
+    _ra_hit="$(tree_entry_mode "$_ra_tree" "$_ra_f")"
+    [ -z "${_ra_hit:-}" ] && continue
+    brain_mode_allowed "$_ra_hit" || printf '%s\n' "$_ra_f"
+  done)"
+  if [ -n "$_ra_mode_bad" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: non-regular file modes: $(printf '%s' "$_ra_mode_bad" | tr '\n' ' ')" >&2
     return 1
   fi
   return 0
@@ -123,7 +204,7 @@ replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line (stdin -> std
 }
 
 merge_log_file() {
-  printf '%s/dispatch-log.tsv' "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}"
+  printf '%s/dispatch-log.tsv' "$(role_state_dir "$ROOT_REPO/.opencode-exec")"
 }
 
 log_has_review_ticket() { # <ticket>: true when dispatch-log has a lane=review row for ticket
@@ -171,6 +252,11 @@ main_pr_merge() {
 
   BODY="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json body --jq .body)" || return $?
   BASE="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName)" || return $?
+  BASEOID="$(pr_base_oid_of "$REPO" "$PR")" || return $?
+  if [ -z "$BASEOID" ]; then
+    echo "pr-merge: $REPO#$PR cannot resolve baseRefOid, refusing (fail closed)" >&2
+    return 1
+  fi
   HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
@@ -189,15 +275,39 @@ main_pr_merge() {
     *"## Agents & models"*) ;;
     *) echo "pr-merge: $REPO#$PR body lacks '## Agents & models' footer" >&2; return 1 ;;
   esac
+  if printf '%s' "$BODY" | footer_has_duplicates; then
+    echo "pr-merge: $REPO#$PR has duplicate Builder/Role/Ticket/Reviewer footer lines, refusing (fail closed)" >&2
+    return 1
+  fi
   BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
   if ! builder_ok "$BUILDER"; then
     echo "pr-merge: $REPO#$PR has empty/unknown Builder line: '$BUILDER'" >&2
     return 1
   fi
   if builder_is_dsh "$BUILDER"; then
-    dsh_api_scope_check "$REPO" "$PR" || return 1
+    dsh_api_scope_check "$REPO" "$PR" "$HEAD_SHA" || return 1
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
+  ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
+  if [ -z "$ROLE" ]; then
+    echo "pr-merge: $REPO#$PR lacks a Role line, refusing (fail closed; PRs created after the gate must stamp '- Role:')" >&2
+    return 1
+  fi
+  if ! role_name_ok "$ROLE"; then
+    echo "pr-merge: $REPO#$PR has unknown Role line: '$ROLE'" >&2
+    return 1
+  fi
+  if ! log_has_ticket_row "$(merge_log_file)" "$TICKET"; then
+    echo "pr-merge: $REPO#$PR Ticket '$TICKET' not in dispatch-log.tsv, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
+    if ! log_latest_role_lane_ok "$(merge_log_file)" "$TICKET" "$ROLE"; then
+      echo "pr-merge: $REPO#$PR Role '$ROLE' is not the latest builder-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
+      return 1
+    fi
+  fi
+  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
 
   EXPLICIT=0
   if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then

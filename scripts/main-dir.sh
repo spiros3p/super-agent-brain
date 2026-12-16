@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Resolve a dispatch target to a repo main checkout dir. Zero-worktree rule
-# (ADR-018): a local --dir must be a service main checkout listed in
+# (ADR-009): a local --dir must be a service main checkout listed in
 # scripts/workspace.conf, or the platform root itself (brain tickets).
 # Usage:
 #   main-dir.sh --root <root> --dir <path>   # validate; print canonical dir

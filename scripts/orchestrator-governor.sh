@@ -54,8 +54,8 @@ if [ -n "$TICKET" ]; then
 fi
 if [ -n "$TASK_CLASS" ]; then
   case "$TASK_CLASS" in
-    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown) ;;
-    *) fail "--class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown: $TASK_CLASS" ;;
+    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
+    *) fail "--class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $TASK_CLASS" ;;
   esac
 fi
 if [ -n "$JOB_ID" ]; then

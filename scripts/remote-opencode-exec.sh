@@ -29,7 +29,7 @@
 # Lanes: remote runs build/build-fallback plus the read-only audits/architect
 #   lanes (and fallbacks) with the plan agent; review/planning/decisions
 #   (and fallbacks) exit 64. Model allowlist mirrors opencode-exec.sh.
-# Main-dir flow (ADR-018, zero worktrees): the remote build runs in the repo
+# Main-dir flow (ADR-009, zero worktrees): the remote build runs in the repo
 #   main checkout on branch opencode/<ticket>. Every run first fetches, then
 #   runs a mandatory main-dir prep (fetch, derive BASE on the runner,
 #   recorded-base refusal, clean check, re-run-aware branch check (clean
@@ -1116,7 +1116,7 @@ cmd_run() {
       --architect-reason=*) architect_reason="${1#--architect-reason=}"; shift ;;
       --flagship-reason) architect_reason="${2:?--flagship-reason needs a value}"; shift 2 ;; # alias, same handling
       --flagship-reason=*) architect_reason="${1#--flagship-reason=}"; shift ;;
-      --worktree) echo "remote-opencode-exec: --worktree removed by ADR-018 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
+      --worktree) echo "remote-opencode-exec: --worktree removed by ADR-009 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
       --no-push) no_push=1; shift ;;
       --ticket) ticket_flag="${2:?--ticket needs a value}"; shift 2 ;;
       --ticket=*) ticket_flag="${1#--ticket=}"; shift ;;
@@ -1353,7 +1353,7 @@ main() {
     fetch) cmd_fetch "$@" ;;
     run) cmd_run "$@" ;;
     review-handoff) cmd_review_handoff "$@" ;;
-    worktree) echo "remote-opencode-exec: worktree command removed by ADR-018 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
+    worktree) echo "remote-opencode-exec: worktree command removed by ADR-009 (main-dir prep is mandatory for every run)" >&2; exit 64 ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 64 ;;
   esac

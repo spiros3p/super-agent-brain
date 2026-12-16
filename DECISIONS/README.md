@@ -13,3 +13,5 @@
 | ADR-007 | One-way outbound notifications and local ticket ledger | accepted |
 | ADR-008 | Preemptive red-CI auto-fix on dev (bounded to 2 attempts) | accepted |
 | ADR-009 | Zero worktrees, queued per-repo execution in main checkouts | accepted |
+| ADR-010 | Website product line: stack defaults, zero-cost runway, EU posture, gap register | accepted |
+| ADR-011 | Website delivery roles, scope enforcement, lifecycle, and governance | accepted |

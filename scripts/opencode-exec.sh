@@ -31,7 +31,7 @@ required:
   --lane <name>           lane file in opencode/models/ (no .json)
   --ticket <short>        kebab-case ticket; state dir and default title
   --dir <path>            repo main checkout (scripts/workspace.conf), or the
-                          platform root for brain tickets (ADR-018: no worktrees)
+                          platform root for brain tickets (ADR-009: no worktrees)
 
 options:
   --variant <name>        override the lane variant
@@ -42,7 +42,7 @@ options:
                           the build blocker that justifies the flagship lane
   --flagship-reason <text> alias for --architect-reason (same guard)
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
-                           review|platform|architecture|planning|unknown
+                           review|platform|architecture|planning|design|unknown
                            (default: unknown); recorded in last-run and log
   --no-auto               do not pass --auto (build lanes normally need it)
   --preflight             also run scripts/executor-preflight.sh --dir <main-dir>
@@ -208,8 +208,8 @@ esac
 # the lane: --lane architect OR any resolved model containing gemini-4-argon
 # (any lane, including planning) requires a reason.
 case "$TASK_CLASS" in
-  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown) ;;
-  *) die "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|unknown: $TASK_CLASS" ;;
+  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
+  *) die "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $TASK_CLASS" ;;
 esac
 
 # Incident 2026-11-19 review-lane misuse: build/muse reviewed instead of the
@@ -223,6 +223,28 @@ if [ "$TASK_CLASS" = "review" ]; then
   case "$LANE" in
     review|review-*) ;;
     *) die "refusing --task-class review on non-review lane (lane=$LANE): use --lane review (or review-fallback) with --task-class review" ;;
+  esac
+fi
+
+# Designer and tester lanes are exclusive both directions: designer runs
+# carry --task-class design, tester runs carry --task-class test, and no
+# other lane may claim those classes.
+case "$LANE" in
+  designer|designer-*)
+    [ "$TASK_CLASS" = "design" ] || die "refusing designer lane without --task-class design (lane=$LANE task_class=$TASK_CLASS)" ;;
+  tester|tester-*)
+    [ "$TASK_CLASS" = "test" ] || die "refusing tester lane without --task-class test (lane=$LANE task_class=$TASK_CLASS)" ;;
+esac
+if [ "$TASK_CLASS" = "design" ]; then
+  case "$LANE" in
+    designer|designer-*) ;;
+    *) die "refusing --task-class design on non-designer lane (lane=$LANE): use --lane designer with --task-class design" ;;
+  esac
+fi
+if [ "$TASK_CLASS" = "test" ]; then
+  case "$LANE" in
+    tester|tester-*) ;;
+    *) die "refusing --task-class test on non-tester lane (lane=$LANE): use --lane tester with --task-class test" ;;
   esac
 fi
 
@@ -283,7 +305,7 @@ dirty_lines() {
   printf '%s' "$_out"
 }
 
-# Sync + safe-attach (ADR-018): the main checkout is the executor seat.
+# Sync + safe-attach (ADR-009): the main checkout is the executor seat.
 # Fetch, require a clean tree, then attach branch opencode/<ticket> without
 # ever moving it (-B is forbidden): on the right branch proceed; existing
 # branch checks out as-is; missing branch is created from the base.
@@ -393,6 +415,11 @@ export OPENCODE_DISABLE_AUTOUPDATE=1
 TITLE="${TITLE:-$WORKSPACE_SLUG $LANE $TICKET}"
 
 export OPENCODE_LANE="$LANE"
+case "$LANE" in
+  designer|designer-*) export OPENCODE_ROLE="designer" ;;
+  tester|tester-*) export OPENCODE_ROLE="tester" ;;
+  *) export OPENCODE_ROLE="build" ;;
+esac
 export OPENCODE_AGENT="$AGENT"
 export OPENCODE_MODEL="$MODEL"
 export OPENCODE_VARIANT="${VARIANT:--}"

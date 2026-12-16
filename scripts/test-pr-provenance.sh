@@ -28,7 +28,8 @@ case "$op1 $op2" in
     while [ $# -gt 0 ]; do case "$1" in --json) field="$2"; shift 2 ;; *) shift ;; esac; done
     case "$field" in
       body) cat "$FAKE_DIR/body-$pr" ;;
-      baseRefName) cat "$FAKE_DIR/base-$pr" ;;
+      baseRefName) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'dev\n'; fi ;;
+      baseRefOid) if [ -f "$FAKE_DIR/oidempty-$pr" ]; then printf ''; exit 0; fi; if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/oid-$pr" ]; then cat "$FAKE_DIR/oid-$pr"; elif [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
       mergeCommit) printf '%s\n' "${FAKE_SHA:-deadbeef}" ;;
       headRefOid) if [ -f "$FAKE_DIR/sha-$pr" ]; then cat "$FAKE_DIR/sha-$pr"; else printf '%s\n' "${FAKE_SHA:-deadbeef}"; fi ;;
     esac
@@ -41,13 +42,30 @@ case "$op1 $op2" in
   "pr list") cat "$FAKE_DIR/list" ;;
   "api"*)
     ep="$op2"
+    jqf=""; _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--jq" ]; then jqf="$_a"; fi
+      _prev="$_a"
+    done
     case "$ep" in
+      repos/*/contents/.opencode-scope.json*)
+        cref="${ep##*ref=}"; cref="${cref%%\&*}"
+        if [ "$cref" = "nocfgsha" ]; then echo "gh: HTTP 404 Not Found (no config at ref)" >&2; exit 22; fi
+        if [ "$cref" = "errsha" ]; then echo "gh: HTTP 500 Internal Server Error" >&2; exit 5; fi
+        if [ -f "$FAKE_DIR/scope-$cref" ]; then scf="$FAKE_DIR/scope-$cref";
+        elif [ -f "$FAKE_DIR/scope" ]; then scf="$FAKE_DIR/scope";
+        else printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}' >"$FAKE_DIR/scope-default-tmp"; scf="$FAKE_DIR/scope-default-tmp"; fi
+        base64 "$scf" | tr -d '\n'; printf '\n' ;;
       repos/*/pulls/*/files*)
         fpr="${ep##*/pulls/}"; fpr="${fpr%/files*}"; fpr="${fpr%%\?*}"
         if [ -f "$FAKE_DIR/filesjson-$fpr" ]; then
-          jq -r '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end' "$FAKE_DIR/filesjson-$fpr"
-        else
+          if [ -n "$jqf" ]; then jq -r "$jqf" "$FAKE_DIR/filesjson-$fpr"; else jq -r '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end' "$FAKE_DIR/filesjson-$fpr"; fi
+        elif [ -f "$FAKE_DIR/filesfail-$fpr" ]; then
+          echo "fake-gh: files api failure" >&2; exit 9
+        elif [ -f "$FAKE_DIR/files-$fpr" ]; then
           cat "$FAKE_DIR/files-$fpr"
+        else
+          printf 'AGENTS.md\n'
         fi ;;
       repos/*/pulls/*)
         ppr="${ep##*/pulls/}"; ppr="${ppr%%\?*}"; ppr="${ppr%%/*}"
@@ -58,7 +76,9 @@ case "$op1 $op2" in
           *".truncated"*)
             if [ -f "$FAKE_DIR/trunc-$tsh" ]; then cat "$FAKE_DIR/trunc-$tsh"; else printf 'false\n'; fi ;;
           *)
-            if [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
+            if [ -f "$FAKE_DIR/treejson-$tsh" ]; then
+              if [ -n "$jqf" ]; then jq -r "$jqf" "$FAKE_DIR/treejson-$tsh"; else jq -r '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end' "$FAKE_DIR/treejson-$tsh"; fi
+            elif [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
         esac ;;
       *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
     esac
@@ -69,6 +89,7 @@ FAKE
 chmod +x "$Tworking/fake-gh.sh"
 
 export GH_AGENT="$Tworking/fake-gh.sh"
+export ROLE_SCOPE_ALLOW_TESTS=1
 export FAKE_DIR FAKE_LOG
 # shellcheck disable=SC1091
 source "$HERE/pr-merge.sh"
@@ -96,6 +117,7 @@ GOOD_BODY='Fix things
 
 - Orchestrator: dsh / opencode-go/deepseek-v4.1-flash (high)
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
 - Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
 - Ticket: t1
 '
@@ -130,11 +152,29 @@ printf 'https://github.com/o/r/pull/1\n'
 FAKEC
 chmod +x "$Tworking/fake-create.sh"
 export CAPTURE_BODY="$Tworking/created-body.txt"
+printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}\n' >"$Tworking/platform-scope.json"
+# Fixture repo with origin/main so the platform mode diff does not depend on
+# the host checkout's refs (shallow CI checkouts lack origin/<base>).
+HERE_ABS="$(cd "$HERE" && pwd)"
+Tgate="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Tgate"
+git -C "$Tgate" config user.email "t@t.t"
+git -C "$Tgate" config user.name "t"
+git -C "$Tgate" config commit.gpgsign false
+printf 'base\n' >"$Tgate/README.md"
+git -C "$Tgate" add -A
+git -C "$Tgate" commit -qm base
+git -C "$Tgate" update-ref refs/remotes/origin/main HEAD
+git -C "$Tgate" checkout -q -b opencode/t1
+printf 'more\n' >>"$Tgate/README.md"
+git -C "$Tgate" add -A
+git -C "$Tgate" commit -qm change
 set +e
-out="$(env OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
-  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t1 --title x --body y 2>&1)"; code=$?
+out="$(cd "$Tgate" && env ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor GH_AGENT="$Tworking/fake-create.sh" \
+  bash "$HERE_ABS/pr-create.sh" --repo o/r --base main --head opencode/t1 --title x --body y 2>&1)"; code=$?
 set -e
 check "pr-create-gate-passes" "$code" "0"
+rm -rf "$Tgate"
 case "$(cat "$Tworking/created-body.txt")" in
   *"Builder: opencode / build / opencode-go/muse-spark-1.3-contributor"*) check "pr-create-builder-lane-label" "yes" "yes" ;;
   *) check "pr-create-builder-lane-label" "$(cat "$Tworking/created-body.txt")" "*Builder: opencode / build / ...*" ;;
@@ -229,6 +269,7 @@ DSH_FOOTER_BODY='fix
 
 - Orchestrator: dsh / opencode-go/deepseek-v4.1-flash (high)
 - Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
 - Reviewer: none yet
 - Ticket: not recorded
 '
@@ -393,7 +434,7 @@ case "$_off_out" in *"AGENTS.md"*) check "scope-offenders-hides-allowed" "leaked
 # Merge fixtures: dispatch log with build + review rows for ticket t1.
 # Required so the default reviewer stamp has evidence (lane review).
 Tstate="$(mktemp -d)"
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n' >"$Tstate/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1-free\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 6. pr-merge refuses a body without the footer (no edit, no merge).
@@ -450,6 +491,7 @@ NONE_YET='body
 ## Agents & models
 
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
 - Reviewer: none yet
 - Ticket: t1
 '
@@ -516,6 +558,7 @@ NOREV='body
 ## Agents & models
 
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
 - Ticket: t1
 '
 printf '%s' "$NOREV" >"$FAKE_DIR/body-17"
@@ -536,8 +579,9 @@ NOEVID='body
 ## Agents & models
 
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
 - Reviewer: none yet
-- Ticket: t-no-review
+- Ticket: tdes1
 '
 printf '%s' "$NOEVID" >"$FAKE_DIR/body-18"
 printf 'dev' >"$FAKE_DIR/base-18"
@@ -564,6 +608,7 @@ DSHB_GOOD='body
 ## Agents & models
 
 - Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
 - Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
 - Ticket: t1
 '
@@ -584,6 +629,7 @@ DSHB_NONE='body
 ## Agents & models
 
 - Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
 - Reviewer: none yet
 - Ticket: t1
 '
@@ -621,7 +667,7 @@ check "merge-dsh-prefix-trick-refused" "$code" "1"
 # 11i. pr-merge with a dsh builder fails closed when the file list cannot be fetched.
 printf '%s' "$DSHB_GOOD" >"$FAKE_DIR/body-53"
 printf 'dev' >"$FAKE_DIR/base-53"
-rm -f "$FAKE_DIR/files-53"
+rm -f "$FAKE_DIR/files-53"; : >"$FAKE_DIR/filesfail-53"
 : >"$FAKE_LOG"
 set +e
 out="$(main_pr_merge o/r 53 2>&1)"; code=$?
@@ -805,7 +851,7 @@ check "pr-create-missing-builderdsh-value" "$c2" "64"
 check "pr-create-missing-repo-value" "$c3" "64"
 
 # Provenance fixtures: ensure dispatch log has ticket t1 (build + review).
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n' >"$Tstate/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1-free\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 12. provenance passes on a clean footer.
@@ -821,6 +867,7 @@ BADB='body
 ## Agents & models
 
 - Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
 - Reviewer: none yet
 - Ticket: nope-missing
 '
@@ -862,6 +909,7 @@ DSHP_GOOD='body
 ## Agents & models
 
 - Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
 - Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
 - Ticket: t1
 '
@@ -909,7 +957,7 @@ check "provenance-dsh-prefix-trick-fail" "$code" "1"
 
 # 15f. provenance fails closed when the dsh file list cannot be fetched.
 printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-63"
-rm -f "$FAKE_DIR/files-63"
+rm -f "$FAKE_DIR/files-63"; : >"$FAKE_DIR/filesfail-63"
 set +e
 out="$(main_check_provenance o/r 63 2>&1)"; code=$?
 set -e
@@ -1236,6 +1284,21 @@ set -e
 check "pr-create-newline-path-refused" "$code" "1"
 case "$out" in *"newline in path"*|*"quoted/special path"*|*"out-of-scope"*) check "pr-create-newline-path-message" "yes" "yes" ;; *) check "pr-create-newline-path-message" "$out" "*newline/quoted/out-of-scope*" ;; esac
 
+
+# 21h2. pr-create: trailing-newline filename refused by raw-byte guard (dsh path).
+git -C "$Tnl" checkout -q -b work-trailnl main
+_tn="$Tnl/trail.md
+"
+printf 'x\n' >"$_tn"
+git -C "$Tnl" add -A
+git -C "$Tnl" commit -qm trailnl
+set +e
+out="$(cd "$Tnl" && env -u OPENCODE_AGENT -u OPENCODE_MODEL DSH_BUILDER_MODEL="opencode-go/deepseek-v4.1-flash" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-trailnl --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-trailing-newline-refused" "$code" "1"
+case "$out" in *"CR/newline in path"*|*"newline in path"*|*"CR in path"*) check "pr-create-trailing-newline-msg" "yes" "yes" ;; *) check "pr-create-trailing-newline-msg" "$out" "*newline*" ;; esac
+
 # 21i. pr-create: a git diff failure reports "git diff failed", not "empty file list".
 Tfailbin="$(mktemp -d)"
 cat >"$Tfailbin/git" <<'FAKEGIT'
@@ -1255,6 +1318,660 @@ check "pr-create-git-diff-failed" "$code" "1"
 case "$out" in *"git diff failed"*) check "pr-create-git-diff-message" "yes" "yes" ;; *) check "pr-create-git-diff-message" "$out" "*git diff failed*" ;; esac
 case "$out" in *"empty file list"*) check "pr-create-git-diff-not-empty" "empty-file-list" "git-diff-failed" ;; *) check "pr-create-git-diff-not-empty" "yes" "yes" ;; esac
 rm -rf "$Tnl" "$Tfailbin"
+
+# --- Role footer + scope gate -------------------------------------------------
+ROLE_CFG="$Tworking/role-scope.json"
+cat >"$ROLE_CFG" <<'EOF'
+{
+  "designer": ["design/**"],
+  "tester": ["tests/**", "e2e/**", "playwright.config.*"],
+  "build_forbidden": ["tests/**", "e2e/**", "playwright.config.*"]
+}
+EOF
+DESIGNER_BODY='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: designer
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: tdes1
+'
+TESTER_BODY='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: tester
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+BUILD_ROLE_BODY='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: t1
+'
+# 22a. provenance: designer PR on design/** path passes with config.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-120"
+printf 'design/blueprint.md\n' >"$FAKE_DIR/files-120"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 120 2>&1)"; code=$?
+set -e
+check "provenance-role-designer-pass" "$code" "0"
+
+# 22b. provenance: designer PR touching source fails role-scope.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-121"
+printf 'design/blueprint.md\nsrc/App.astro\n' >"$FAKE_DIR/files-121"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 121 2>&1)"; code=$?
+set -e
+check "provenance-role-designer-scope-fail" "$code" "1"
+case "$out" in *"role-scope"*"src/App.astro"*) check "provenance-role-designer-scope-line" "yes" "yes" ;; *) check "provenance-role-designer-scope-line" "$out" "*role-scope*" ;; esac
+
+# 22c. provenance: designer PR without .opencode-scope.json fails closed.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-122"
+printf 'design/blueprint.md\n' >"$FAKE_DIR/files-122"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$Tworking/no-such-scope.json" main_check_provenance o/r 122 2>&1)"; code=$?
+set -e
+check "provenance-role-missing-config-fail" "$code" "1"
+case "$out" in *"missing-or-invalid-.opencode-scope.json"*) check "provenance-role-missing-config-line" "yes" "yes" ;; *) check "provenance-role-missing-config-line" "$out" "*missing-or-invalid*" ;; esac
+
+# 22d. provenance: bad Role value fails.
+printf '%s' "${DESIGNER_BODY/Role: designer/Role: architect}" >"$FAKE_DIR/body-123"
+printf 'design/blueprint.md\n' >"$FAKE_DIR/files-123"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 123 2>&1)"; code=$?
+set -e
+check "provenance-role-bad-fail" "$code" "1"
+case "$out" in *"bad-role"*) check "provenance-role-bad-line" "yes" "yes" ;; *) check "provenance-role-bad-line" "$out" "*bad-role*" ;; esac
+
+# 22e. provenance: build touching build_forbidden fails without verdict, passes with confirmed test-bug verdict.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-124"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-124"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 124 2>&1)"; code=$?
+set -e
+check "provenance-role-build-forbidden-fail" "$code" "1"
+case "$out" in *"role-scope"*"tests/e2e/checkout.spec.ts"*) check "provenance-role-build-forbidden-line" "yes" "yes" ;; *) check "provenance-role-build-forbidden-line" "$out" "*role-scope*" ;; esac
+printf 'ts_epoch\tticket\tverdict\taudit_ref\tpath\tnote\n1700000010\tt1\ttest-bug\t1700000005\ttests/**\tconfirmed\n' >"$Tstate/verdicts.tsv"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 124 2>&1)"; code=$?
+set -e
+check "provenance-role-build-verdict-pass" "$code" "0"
+rm -f "$Tstate/verdicts.tsv"
+
+# 22f. merge: designer out-of-scope refused, never merges.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-125"
+printf 'dev' >"$FAKE_DIR/base-125"
+printf 'src/App.astro\n' >"$FAKE_DIR/files-125"
+: >"$FAKE_LOG"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 125 2>&1)"; code=$?
+set -e
+check "merge-role-designer-scope-refused" "$code" "1"
+case "$out" in *"out-of-scope"*"src/App.astro"*) check "merge-role-designer-scope-line" "yes" "yes" ;; *) check "merge-role-designer-scope-line" "$out" "*out-of-scope*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-role-designer-scope-no-merge" "merged" "not-merged"; else check "merge-role-designer-scope-no-merge" "yes" "yes"; fi
+
+# 22g. merge: unknown Role refused.
+printf '%s' "${DESIGNER_BODY/Role: designer/Role: nope}" >"$FAKE_DIR/body-126"
+printf 'dev' >"$FAKE_DIR/base-126"
+printf 'design/blueprint.md\n' >"$FAKE_DIR/files-126"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 126 2>&1)"; code=$?
+set -e
+check "merge-role-bad-refused" "$code" "1"
+case "$out" in *"unknown Role"*) check "merge-role-bad-line" "yes" "yes" ;; *) check "merge-role-bad-line" "$out" "*unknown Role*" ;; esac
+
+# 22h. merge: tester PR on tests/** path merges with Role footer.
+printf '%s' "$TESTER_BODY" >"$FAKE_DIR/body-127"
+printf 'dev' >"$FAKE_DIR/base-127"
+printf 'tests/e2e/a.spec.ts\n' >"$FAKE_DIR/files-127"
+: >"$FAKE_LOG"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 127 2>&1)"; code=$?
+set -e
+check "merge-role-tester-pass" "$code" "0"
+
+# 22i. pr-create: Role footer default build, designer/tester gates.
+Trole="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Trole"
+git -C "$Trole" config user.email "t@t.t"
+git -C "$Trole" config user.name "t"
+git -C "$Trole" config commit.gpgsign false
+cp "$ROLE_CFG" "$Trole/.opencode-scope.json"
+printf 'base\n' >"$Trole/README.md"
+mkdir -p "$Trole/tests" "$Trole/src"
+printf 'spec\n' >"$Trole/tests/é.spec.ts"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm base
+git -C "$Trole" update-ref refs/remotes/origin/main HEAD
+git -C "$Trole" checkout -q -b work-design
+mkdir -p "$Trole/design"
+printf 'bp\n' >"$Trole/design/blueprint.md"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm design
+export CAPTURE_BODY="$Trole-designer.txt"
+set +e
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-designer-pass" "$code" "0"
+case "$(cat "$CAPTURE_BODY")" in
+  *"Role: designer"*) check "pr-create-role-designer-line" "yes" "yes" ;;
+  *) check "pr-create-role-designer-line" "$(cat "$CAPTURE_BODY" 2>/dev/null)" "*Role: designer*" ;;
+esac
+# designer touching source fails
+git -C "$Trole" checkout -q -b work-design-bad main
+git -C "$Trole" checkout -q work-design -- design/blueprint.md
+mkdir -p "$Trole/src"
+printf 'x\n' >"$Trole/src/App.astro"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm design-bad
+set +e
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design-bad \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-designer-out-of-scope" "$code" "1"
+case "$out" in *"out-of-scope"*) check "pr-create-role-designer-out-of-scope-line" "yes" "yes" ;; *) check "pr-create-role-designer-out-of-scope-line" "$out" "*out-of-scope*" ;; esac
+# designer missing config fails closed
+set +e
+out="$(cd "$Trole" && OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$Tworking/no-such-scope.json" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-designer-missing-config" "$code" "1"
+case "$out" in *"missing-or-invalid-.opencode-scope.json"*) check "pr-create-role-designer-missing-config-line" "yes" "yes" ;; *) check "pr-create-role-designer-missing-config-line" "$out" "*missing-or-invalid*" ;; esac
+# tester touching tests passes
+git -C "$Trole" checkout -q -b work-test main
+mkdir -p "$Trole/tests/e2e"
+printf 'test\n' >"$Trole/tests/e2e/a.spec.ts"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm test
+set +e
+out="$(cd "$Trole" && OPENCODE_LANE=tester OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role tester --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-tester-pass" "$code" "0"
+# tester touching source fails
+git -C "$Trole" checkout -q work-design-bad
+set +e
+out="$(cd "$Trole" && OPENCODE_LANE=tester OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design-bad \
+  --role tester --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-tester-scope-fail" "$code" "1"
+# unknown role rejected
+set +e
+out="$(cd "$Trole" && OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role architect --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-role-unknown-rejected" "$code" "64"
+
+# 22j. absent Role is refused at provenance and merge (no silent build default).
+printf '%s' "$(printf '%s' "$GOOD_BODY" | grep -v '^- Role:')" >"$FAKE_DIR/body-130"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-130"
+set +e
+out="$(main_check_provenance o/r 130 2>&1)"; code=$?
+set -e
+check "provenance-role-missing-fail" "$code" "1"
+case "$out" in *"bad-role"*) check "provenance-role-missing-line" "yes" "yes" ;; *) check "provenance-role-missing-line" "$out" "*bad-role*" ;; esac
+printf '%s' "$(printf '%s' "$GOOD_BODY" | grep -v '^- Role:')" >"$FAKE_DIR/body-131"
+printf 'dev' >"$FAKE_DIR/base-131"
+set +e
+out="$(main_pr_merge o/r 131 2>&1)"; code=$?
+set -e
+check "merge-role-missing-refused" "$code" "1"
+case "$out" in *"lacks a Role"*) check "merge-role-missing-line" "yes" "yes" ;; *) check "merge-role-missing-line" "$out" "*lacks a Role*" ;; esac
+
+# 22k. designer/tester Role must match a dispatch-log lane row for the ticket.
+printf '%s' "${TESTER_BODY/Ticket: t1/Ticket: tdes1}" >"$FAKE_DIR/body-132"
+printf 'tests/e2e/a.spec.ts\n' >"$FAKE_DIR/files-132"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 132 2>&1)"; code=$?
+set -e
+check "provenance-role-lane-mismatch-fail" "$code" "1"
+case "$out" in *"role-lane-mismatch"*) check "provenance-role-lane-mismatch-line" "yes" "yes" ;; *) check "provenance-role-lane-mismatch-line" "$out" "*role-lane-mismatch*" ;; esac
+
+# 22l. base-ref per-repo config governs (platform root config would pass this).
+cp "$ROLE_CFG" "$FAKE_DIR/scope-dev"
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-133"
+printf 'dev' >"$FAKE_DIR/base-133"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-133"
+set +e
+out="$(unset ROLE_SCOPE_CONFIG; main_check_provenance o/r 133 2>&1)"; code=$?
+set -e
+check "provenance-base-config-fail" "$code" "1"
+case "$out" in *"role-scope"*"tests/e2e/checkout.spec.ts"*) check "provenance-base-config-line" "yes" "yes" ;; *) check "provenance-base-config-line" "$out" "*role-scope*" ;; esac
+set +e
+out="$(unset ROLE_SCOPE_CONFIG; main_pr_merge o/r 133 2>&1)"; code=$?
+set -e
+check "merge-base-config-refused" "$code" "1"
+rm -f "$FAKE_DIR/scope-dev"
+
+# 22m. designer HTML under design/** is denied (zero code/HTML).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-135"
+printf 'design/mock.html\n' >"$FAKE_DIR/files-135"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 135 2>&1)"; code=$?
+set -e
+check "provenance-designer-html-fail" "$code" "1"
+case "$out" in *"design/mock.html"*) check "provenance-designer-html-line" "yes" "yes" ;; *) check "provenance-designer-html-line" "$out" "*design/mock.html*" ;; esac
+
+# 22n. merge refuses a PR that touches .opencode-scope.json itself.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-136"
+printf 'dev' >"$FAKE_DIR/base-136"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-136"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 136 2>&1)"; code=$?
+set -e
+check "merge-config-touch-refused" "$code" "1"
+case "$out" in *".opencode-scope.json"*) check "merge-config-touch-line" "yes" "yes" ;; *) check "merge-config-touch-line" "$out" "*.opencode-scope.json*" ;; esac
+
+# 22o. pr-create: role derives from OPENCODE_LANE; disagreement refused.
+export CAPTURE_BODY="$Trole-lane-designer.txt"
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design-bad \
+  --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-lane-designer-derived-refused" "$code" "1"
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-lane-role-disagree-refused" "$code" "64"
+case "$out" in *"disagrees with OPENCODE_LANE"*) check "pr-create-lane-role-disagree-msg" "yes" "yes" ;; *) check "pr-create-lane-role-disagree-msg" "$out" "*disagrees*" ;; esac
+git -C "$Trole" checkout -q work-design
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-design \
+  --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-lane-designer-derived-pass" "$code" "0"
+case "$(cat "$CAPTURE_BODY")" in
+  *"Role: designer"*) check "pr-create-lane-role-footer" "yes" "yes" ;;
+  *) check "pr-create-lane-role-footer" "$(cat "$CAPTURE_BODY" 2>/dev/null)" "*Role: designer*" ;;
+esac
+
+# 22p. pr-create: rename out of a forbidden path (non-ASCII old name) refused.
+git -C "$Trole" checkout -q -b work-rename main
+mkdir -p "$Trole/src"
+git -C "$Trole" mv "tests/é.spec.ts" src/x.ts
+git -C "$Trole" commit -qm rename
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$ROLE_CFG" GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-rename \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-rename-out-refused" "$code" "1"
+case "$out" in *"out-of-scope"*) check "pr-create-rename-out-line" "yes" "yes" ;; *) check "pr-create-rename-out-line" "$out" "*out-of-scope*" ;; esac
+
+# 22q. pr-create: editing the gate config in the PR head cannot weaken it (base config + config path forbidden).
+git -C "$Trole" checkout -q -b work-cfg main
+printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}\n' >"$Trole/.opencode-scope.json"
+printf 'evil\n' >"$Trole/tests/evil.spec.ts"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm weaken-gate
+set +e
+out="$(cd "$Trole" && env -u ROLE_SCOPE_CONFIG -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-cfg \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-config-weaken-refused" "$code" "1"
+
+# 22r. pr-create: build with missing config fails closed (not unrestricted).
+git -C "$Trole" checkout -q work-test
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$Tworking/no-such-scope.json" \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-build-missing-config-refused" "$code" "1"
+case "$out" in *"missing-or-invalid-.opencode-scope.json"*) check "pr-create-build-missing-config-line" "yes" "yes" ;; *) check "pr-create-build-missing-config-line" "$out" "*missing-or-invalid*" ;; esac
+
+
+# 22s. pr-create fails closed when base ref exists without scope config (head has it; no fallback).
+git -C "$Trole" checkout -q -b base-no-config main
+git -C "$Trole" rm -q .opencode-scope.json
+git -C "$Trole" commit -qm drop-config
+git -C "$Trole" update-ref refs/remotes/origin/nocfgbase HEAD
+git -C "$Trole" checkout -q work-test
+set +e
+out="$(cd "$Trole" && env -u ROLE_SCOPE_CONFIG -u ROLE_SCOPE_ALLOW_TESTS -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base nocfgbase --head work-test \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-base-config-missing-refused" "$code" "1"
+case "$out" in *"no .opencode-scope.json on origin/nocfgbase"*) check "pr-create-base-config-missing-line" "yes" "yes" ;; *) check "pr-create-base-config-missing-line" "$out" "*no .opencode-scope.json on origin/nocfgbase*" ;; esac
+
+# 22t. --role tester without OPENCODE_LANE is refused (no unlaned spoof).
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role tester --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-tester-unlaned-refused" "$code" "64"
+case "$out" in *"without OPENCODE_LANE"*) check "pr-create-tester-unlaned-msg" "yes" "yes" ;; *) check "pr-create-tester-unlaned-msg" "$out" "*without OPENCODE_LANE*" ;; esac
+
+# 22u. merge refuses a footer Ticket absent from dispatch-log.tsv.
+printf '%s' "${GOOD_BODY/Ticket: t1/Ticket: ghost-404}" >"$FAKE_DIR/body-137"
+printf 'dev' >"$FAKE_DIR/base-137"
+set +e
+out="$(main_pr_merge o/r 137 2>&1)"; code=$?
+set -e
+check "merge-unknown-ticket-refused" "$code" "1"
+case "$out" in *"not in dispatch-log.tsv"*) check "merge-unknown-ticket-line" "yes" "yes" ;; *) check "merge-unknown-ticket-line" "$out" "*not in dispatch-log*" ;; esac
+
+# 22v. merge: designer Role whose latest builder lane is tester is refused.
+printf '%s' "${DESIGNER_BODY/Ticket: tdes1/Ticket: t1}" >"$FAKE_DIR/body-138"
+printf 'dev' >"$FAKE_DIR/base-138"
+printf 'design/blueprint.md\n' >"$FAKE_DIR/files-138"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 138 2>&1)"; code=$?
+set -e
+check "merge-role-latest-lane-refused" "$code" "1"
+case "$out" in *"latest builder-lane"*) check "merge-role-latest-lane-line" "yes" "yes" ;; *) check "merge-role-latest-lane-line" "$out" "*latest builder-lane*" ;; esac
+
+# 22w. provenance: base fetch failure is infra (exit 2).
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-139"
+: >"$FAKE_DIR/basefail-139"
+set +e
+out="$(main_check_provenance o/r 139 2>&1)"; code=$?
+set -e
+check "provenance-base-fail-infra" "$code" "2"
+
+# 22x. provenance: narrow bootstrap (404 + config-only/brain-md diff, regular modes) passes.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-141"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-141"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-141"
+set +e
+out="$(main_check_provenance o/r 141 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-real-pass" "$code" "0"
+# 22x2. body marker alone does NOT skip scope (base has config here).
+{ printf '%s' "$BUILD_ROLE_BODY"; printf '\nBootstrap exception: gate introduction recorded per ADR-011.\n'; } >"$FAKE_DIR/body-143"
+printf 'dev' >"$FAKE_DIR/base-143"
+printf 'tests/x.ts\n' >"$FAKE_DIR/files-143"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 143 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-marker-only-fail" "$code" "1"
+# 22x3. bootstrap + tests/ path fails (scope applies beyond config+brain files).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-146"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-146"
+printf 'AGENTS.md\n.opencode-scope.json\ntests/x.ts\n' >"$FAKE_DIR/files-146"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 146 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-plus-tests-fail" "$code" "1"
+# 22x4. bootstrap + symlink fails mode check inside bootstrap.
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-147"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-147"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-147"
+printf 'shap147\n' >"$FAKE_DIR/sha-147"
+printf '120000 .opencode-scope.json\n100644 AGENTS.md\n' >"$FAKE_DIR/tree-shap147"
+printf 'false\n' >"$FAKE_DIR/trunc-shap147"
+set +e
+out="$(main_check_provenance o/r 147 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-symlink-fail" "$code" "1"
+# 22x5. non-404 base fetch failure during bootstrap check is infra (exit 2).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-148"
+printf 'errsha\n' >"$FAKE_DIR/base-148"
+printf 'AGENTS.md\n.opencode-scope.json\n' >"$FAKE_DIR/files-148"
+set +e
+out="$(main_check_provenance o/r 148 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-transient-infra" "$code" "2"
+
+# 22y. provenance: designer PR with a symlink under design/ is refused (non-regular mode).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-142"
+printf 'design/page.md\n' >"$FAKE_DIR/files-142"
+printf 'shap142\n' >"$FAKE_DIR/sha-142"
+printf '120000 design/page.md\n' >"$FAKE_DIR/tree-shap142"
+printf 'false\n' >"$FAKE_DIR/trunc-shap142"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 142 2>&1)"; code=$?
+set -e
+check "provenance-designer-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-designer-symlink-line" "yes" "yes" ;; *) check "provenance-designer-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22z. pr-create: designer symlink under design/ refused by mode gate.
+git -C "$Trole" checkout -q -b work-symlink main
+mkdir -p "$Trole/design"
+ln -s ../README.md "$Trole/design/link.md"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm symlink
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$ROLE_CFG" GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-symlink \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-designer-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "pr-create-designer-symlink-line" "yes" "yes" ;; *) check "pr-create-designer-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22aa. pr-create: ROLE_SCOPE_CONFIG ignored without ROLE_SCOPE_ALLOW_TESTS (base config governs).
+git -C "$Trole" checkout -q work-test
+set +e
+out="$(cd "$Trole" && env -u ROLE_SCOPE_ALLOW_TESTS -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-test \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-config-override-ignored" "$code" "1"
+case "$out" in *"out-of-scope"*) check "pr-create-config-override-ignored-line" "yes" "yes" ;; *) check "pr-create-config-override-ignored-line" "$out" "*out-of-scope*" ;; esac
+
+# 22ab. provenance: ROLE_SCOPE_CONFIG ignored without the test flag (scope-<baseoid> governs).
+cp "$ROLE_CFG" "$FAKE_DIR/scope-dev"
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-144"
+printf 'dev' >"$FAKE_DIR/base-144"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-144"
+set +e
+out="$({ unset ROLE_SCOPE_ALLOW_TESTS; ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" main_check_provenance o/r 144; } 2>&1)"; code=$?
+set -e
+case "$code" in 1|2) check "provenance-config-override-ignored" "1" "1" ;; *) check "provenance-config-override-ignored" "$code" "1-or-2" ;; esac
+case "$out" in *"role-scope"*) check "provenance-config-override-ignored-line" "yes" "yes" ;; *) check "provenance-config-override-ignored-line" "$out" "*role-scope*" ;; esac
+rm -f "$FAKE_DIR/scope-dev"
+
+# 22ac. provenance: config fetched at baseRefOid SHA, not branch name.
+cp "$ROLE_CFG" "$FAKE_DIR/scope-abc123sha"
+printf '{"designer":["design/**"],"tester":["tests/**"],"build_forbidden":[],"platform":true}' >"$FAKE_DIR/scope-dev"
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-145"
+printf 'dev' >"$FAKE_DIR/base-145"
+printf 'abc123sha\n' >"$FAKE_DIR/oid-145"
+printf 'tests/e2e/checkout.spec.ts\n' >"$FAKE_DIR/files-145"
+set +e
+out="$(main_check_provenance o/r 145 2>&1)"; code=$?
+set -e
+check "provenance-config-at-baseoid" "$code" "1"
+case "$out" in *"role-scope"*"tests/e2e/checkout.spec.ts"*) check "provenance-config-at-baseoid-line" "yes" "yes" ;; *) check "provenance-config-at-baseoid-line" "$out" "*role-scope*" ;; esac
+rm -f "$FAKE_DIR/scope-abc123sha" "$FAKE_DIR/scope-dev"
+
+# 22ad. pr-create platform short-circuit still refuses symlinks (mode check runs).
+git -C "$Trole" checkout -q work-symlink
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-symlink \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-platform-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "pr-create-platform-symlink-line" "yes" "yes" ;; *) check "pr-create-platform-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ae. empty baseRefOid: audit infra (2), merge refused (1).
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-149"
+: >"$FAKE_DIR/oidempty-149"
+set +e
+out="$(main_check_provenance o/r 149 2>&1)"; code=$?
+set -e
+check "provenance-empty-baseoid-infra" "$code" "2"
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-150"
+printf 'dev' >"$FAKE_DIR/base-150"
+: >"$FAKE_DIR/oidempty-150"
+set +e
+out="$(main_pr_merge o/r 150 2>&1)"; code=$?
+set -e
+check "merge-empty-baseoid-refused" "$code" "1"
+
+# 22af. provenance: backslash-named designer symlink caught by mode check (no awk -v escape skip).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-153"
+printf 'design/x\\ty.md\n' >"$FAKE_DIR/files-153"
+printf 'shap153\n' >"$FAKE_DIR/sha-153"
+printf '120000 design/x\\ty.md\n' >"$FAKE_DIR/tree-shap153"
+printf 'false\n' >"$FAKE_DIR/trunc-shap153"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 153 2>&1)"; code=$?
+set -e
+check "provenance-backslash-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-backslash-symlink-line" "yes" "yes" ;; *) check "provenance-backslash-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ag. provenance: symlinked ancestor (design -> ../src) caught for design/x.md.
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-154"
+printf 'design/x.md\n' >"$FAKE_DIR/files-154"
+printf 'shap154\n' >"$FAKE_DIR/sha-154"
+printf '120000 design\n' >"$FAKE_DIR/tree-shap154"
+printf 'false\n' >"$FAKE_DIR/trunc-shap154"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 154 2>&1)"; code=$?
+set -e
+check "provenance-ancestor-symlink-fail" "$code" "1"
+case "$out" in *"non-regular"*) check "provenance-ancestor-symlink-line" "yes" "yes" ;; *) check "provenance-ancestor-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ah. provenance: bootstrap with >=3000 files is not exempt (truncation guard).
+printf '%s' "$BUILD_ROLE_BODY" >"$FAKE_DIR/body-155"
+printf 'nocfgsha\n' >"$FAKE_DIR/base-155"
+awk 'BEGIN{for(i=0;i<3000;i++)print "AGENTS.md"; print ".opencode-scope.json"}' >"$FAKE_DIR/files-155"
+set +e
+out="$(main_check_provenance o/r 155 2>&1)"; code=$?
+set -e
+check "provenance-bootstrap-truncated-fail" "$code" "1"
+case "$out" in *"cannot fetch base .opencode-scope.json"*) check "provenance-bootstrap-truncated-reason" "yes" "yes" ;; *) check "provenance-bootstrap-truncated-reason" "$out" "*cannot fetch base*" ;; esac
+
+# 22ai. merge: backslash-named designer symlink refused (mode check, merge side).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-156"
+printf 'dev' >"$FAKE_DIR/base-156"
+printf 'design/x\\ty.md\n' >"$FAKE_DIR/files-156"
+printf 'shap156\n' >"$FAKE_DIR/sha-156"
+printf '120000 design/x\\ty.md\n' >"$FAKE_DIR/tree-shap156"
+printf 'false\n' >"$FAKE_DIR/trunc-shap156"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 156 2>&1)"; code=$?
+set -e
+check "merge-backslash-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "merge-backslash-symlink-line" "yes" "yes" ;; *) check "merge-backslash-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22aj. merge: ancestor-symlink designer path refused (mode check, merge side).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-157"
+printf 'dev' >"$FAKE_DIR/base-157"
+printf 'design/x.md\n' >"$FAKE_DIR/files-157"
+printf 'shap157\n' >"$FAKE_DIR/sha-157"
+printf '120000 design\n' >"$FAKE_DIR/tree-shap157"
+printf 'false\n' >"$FAKE_DIR/trunc-shap157"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 157 2>&1)"; code=$?
+set -e
+check "merge-ancestor-symlink-refused" "$code" "1"
+case "$out" in *"non-regular"*) check "merge-ancestor-symlink-line" "yes" "yes" ;; *) check "merge-ancestor-symlink-line" "$out" "*non-regular*" ;; esac
+
+# 22ak. pr-create designer: trailing-newline filename refused (raw-byte guard, role path).
+git -C "$Trole" checkout -q -b work-trailnl2 main
+mkdir -p "$Trole/design"
+_tn2="$Trole/design/x.md
+"
+printf 'x\n' >"$_tn2"
+git -C "$Trole" add -A
+git -C "$Trole" commit -qm trailnl2
+set +e
+out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  ROLE_SCOPE_CONFIG="$ROLE_CFG" GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-trailnl2 \
+  --role designer --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-designer-trailing-newline-refused" "$code" "1"
+case "$out" in *"CR/newline in path"*|*"newline in path"*) check "pr-create-designer-trailing-newline-msg" "yes" "yes" ;; *) check "pr-create-designer-trailing-newline-msg" "$out" "*newline*" ;; esac
+
+# 22al. provenance: newline-injected tree entry cannot spoof a symlink mode (tree guard).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-158"
+printf 'design/x.md\n' >"$FAKE_DIR/files-158"
+printf 'shap158\n' >"$FAKE_DIR/sha-158"
+cat >"$FAKE_DIR/treejson-shap158" <<'JSON'
+{"truncated":false,"tree":[{"mode":"100644","path":"a\n100644 design/x.md"},{"mode":"120000","path":"design/x.md"}]}
+JSON
+printf 'false\n' >"$FAKE_DIR/trunc-shap158"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 158 2>&1)"; code=$?
+set -e
+check "provenance-tree-newline-guard-fail" "$code" "1"
+case "$out" in *"newline-or-cr-in-tree-path"*) check "provenance-tree-newline-guard-line" "yes" "yes" ;; *) check "provenance-tree-newline-guard-line" "$out" "*newline-or-cr-in-tree-path*" ;; esac
+
+# 22am. merge: newline-injected tree entry refused (tree guard, merge side).
+printf 'dev' >"$FAKE_DIR/base-158"
+printf 'abc158sha\n' >"$FAKE_DIR/oid-158"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 158 2>&1)"; code=$?
+set -e
+check "merge-tree-newline-guard-refused" "$code" "1"
+case "$out" in *"newline-or-cr-in-tree-path"*) check "merge-tree-newline-guard-line" "yes" "yes" ;; *) check "merge-tree-newline-guard-line" "$out" "*newline-or-cr-in-tree-path*" ;; esac
+
+# 22an. clean-tree positive control: regular-mode tree passes provenance (fake runs production jq cleanly).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-159"
+printf 'design/x.md\n' >"$FAKE_DIR/files-159"
+printf 'shap159\n' >"$FAKE_DIR/sha-159"
+cat >"$FAKE_DIR/treejson-shap159" <<'JSON'
+{"truncated":false,"tree":[{"mode":"100644","path":"design/blueprint.md"},{"mode":"100644","path":"design/x.md"}]}
+JSON
+printf 'false\n' >"$FAKE_DIR/trunc-shap159"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 159 2>&1)"; code=$?
+set -e
+check "provenance-clean-tree-pass" "$code" "0"
+
+# 22ao. pr-create platform branch fails closed with no origin/<base> ref (no HEAD^1 fallback).
+Tnoorigin="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Tnoorigin"
+git -C "$Tnoorigin" config user.email "t@t.t"; git -C "$Tnoorigin" config user.name "t"; git -C "$Tnoorigin" config commit.gpgsign false
+printf 'base\n' >"$Tnoorigin/README.md"
+git -C "$Tnoorigin" add -A; git -C "$Tnoorigin" commit -qm base
+git -C "$Tnoorigin" checkout -q -b work-noorigin
+printf 'more\n' >>"$Tnoorigin/README.md"
+git -C "$Tnoorigin" add -A; git -C "$Tnoorigin" commit -qm change
+set +e
+out="$(cd "$Tnoorigin" && env -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-noorigin \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-platform-no-origin-refused" "$code" "1"
+case "$out" in *"cannot diff"*) check "pr-create-platform-no-origin-line" "yes" "yes" ;; *) check "pr-create-platform-no-origin-line" "$out" "*cannot diff*" ;; esac
+rm -rf "$Tnoorigin"
+
+# 22ap. provenance: duplicate Builder footer line is a violation.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-160"
+printf -- '- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n' >>"$FAKE_DIR/body-160"
+set +e
+out="$(main_check_provenance o/r 160 2>&1)"; code=$?
+set -e
+check "provenance-duplicate-builder-fail" "$code" "1"
+case "$out" in *"duplicate-footer-line"*) check "provenance-duplicate-builder-line" "yes" "yes" ;; *) check "provenance-duplicate-builder-line" "$out" "*duplicate-footer-line*" ;; esac
+
+# 22aq. merge: duplicate Builder footer line refused.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-161"
+printf -- '- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n' >>"$FAKE_DIR/body-161"
+printf 'dev' >"$FAKE_DIR/base-161"
+set +e
+out="$(main_pr_merge o/r 161 2>&1)"; code=$?
+set -e
+check "merge-duplicate-builder-refused" "$code" "1"
+case "$out" in *"duplicate Builder"*) check "merge-duplicate-builder-line" "yes" "yes" ;; *) check "merge-duplicate-builder-line" "$out" "*duplicate Builder*" ;; esac
+rm -rf "$Trole"
 
 rm -rf "$Tstate"
 

@@ -14,15 +14,26 @@ description: >
 ## Steps
 
 1. **Pick the builder lane** from `ROUTING.md` lane resolution
-   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free` high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
+   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free`
+   high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
    `opencode/models/build.json` (or the selected lane file); do not guess.
    Model/agent are lane-derived: local never passes `--model`/`--agent`.
    Narrow exception: remote transport passes the exact lane-file `.model`
    as `--model` (guard requires equality, rejects mismatch/missing with
    exit 64); never pass `--agent`. `scripts/dispatch-guard.sh` enforces both.
    **Lane preflight (hard):** implementation, fixes, config, vendor, docs, CI,
-   tests, and platform setup are `build`; research is `audits`; review is
-   `review`. `architect` (gemini) is only for unresolved architecture or a
+   and platform setup are `build`; design work is `designer` (only `designer`/
+   `designer-fallback` may carry `--task-class design`, local-only, writes only
+   `design/**` + approved asset briefs, zero code/HTML); tests, test config,
+   fixtures, and snapshots are `tester` (only `tester`/`tester-fallback` may
+   carry `--task-class test`, local-only, removed from build mapping); research
+   is `audits`; review is `review`. Website pipeline: build -> tester -> review
+   -> merge; code bug goes to `build`, test stays untouched; suspected test bug
+   -> evidence packet -> orchestrator spawns audits-lane second opinion -> only
+   audit-confirmed test bugs are edited by `tester` and recorded on ticket/PR.
+   Verify the role matches the task-class in `scripts/dispatch-guard.sh` (it
+   enforces designer/design and tester/test exclusivity both directions). `architect` (gemini) is only
+   for unresolved architecture or a
    build that is actually blocked after a real build attempt. It requires
    `--architect-reason/--flagship-reason "<blocker build cannot solve>"` and
    `--task-class architecture|planning|unknown`; the wrapper rejects it
@@ -47,7 +58,8 @@ description: >
     never pass `--agent`); remote sessions have no global cap. Remote allows
     `build`/`build-fallback` plus the read-only `audits`/`architect` lanes
     (`audits`/`architect` run with the `plan` agent; `review`/`planning`/
-    `decisions` stay local). Remote `build`/`build-fallback` lanes commit+push
+    `decisions`/`designer`/`tester`/`seo`/`smoke` stay local). Remote `build`/`build-fallback` lanes
+    commit+push
     `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); the
     wrapper verifies the pushed SHA. Audits/architect never push. Remote never
     merges or targets `production`. Every remote run carries a mandatory
@@ -113,9 +125,13 @@ description: >
     can also drain via the cron pump (`scripts/queue-pump.sh`); same wrapper,
     same gates.
 7. **On delivery**: PR opened against `dev`; branch `opencode/<ticket-short-name>`.
-   Use `scripts/pr-create.sh` so the body ends with `## Agents & models`
-   (orchestrator, builder, reviewer, ticket); the footer is fail-closed and
-   audited by `scripts/check-pr-provenance.sh`. Merge dev PRs with
+   Use `scripts/pr-create.sh --role build|designer|tester` so the body ends with
+   `## Agents & models` (orchestrator, builder, reviewer, ticket, role); the
+   footer is fail-closed and audited by `scripts/check-pr-provenance.sh`. The
+   PR create step enforces `.opencode-scope.json` path scope via
+   `scripts/role-scope.sh`; designer/tester PRs fail closed without a valid
+   config; build may not touch `build_forbidden` test paths without an
+   audit-confirmed `test-bug` verdict. Merge dev PRs with
    `scripts/pr-merge.sh` (stamps reviewer, refuses `production` base and
    bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)).
    Send the owner an `ACTION` ticket with the PR URL:
@@ -134,7 +150,8 @@ description: >
    lane/fallback chain, then BLOCKED; do not substitute a builder. CI green required.
 9. **Dev deploy (L2-dev)**: after CI green, all gates in `AUTONOMY.md`, and a
    `RISK-LOG.md` line, merge the PR to `dev` with `scripts/pr-merge.sh` (stamps
-   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait for the dev deploy, verify
+   Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait
+   for the dev deploy, verify
    the URL or flow, send a `REVIEW` ticket with exact test steps, then release
    the repo lock.
 10. **On failure**: classify passing (network/quota/infra -> retry up to 3
@@ -193,9 +210,13 @@ row. Block on failure; fix via `build`, never direct edit.
   records.
 - Exactly 1 local executor globally; max 1 active task per repo. Remote runner
   is priority when `health` passes after 2 attempts x 5s (no global cap on
-  remote sessions; remote allows build plus read-only audits/architect); fallback only on unreachable/auth
-  failure; never both as priority for one ticket. Zero worktrees: executors
-  run in the repo main checkout on branch `opencode/<ticket>`. Serial local
+  remote sessions; remote allows build plus read-only audits/architect); fallback only on
+  unreachable/auth
+  failure; never both as priority for one ticket. Website forks: designer/
+  tester lanes are local-only; one ticket per stage; scaffold current stage
+  only after owner-approved demand spec + stage roadmap; stage ends with
+  preview deploy + approval evidence on the stage ticket. Zero worktrees:
+  executors run in the repo main checkout on branch `opencode/<ticket>`. Serial local
   only, no parallel local runs; reviews count as executors;
   second/third waits (queue via `scripts/repo-queue.sh`; in-wrapper per-repo
   flock enforces). Watchdog may kill a stalled job at any time; the kill
