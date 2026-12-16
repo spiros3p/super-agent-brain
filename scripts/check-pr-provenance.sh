@@ -269,6 +269,10 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
     *) printf 'VIOLATION %s#%s missing-footer\n' "$repo" "$pr"; return 1 ;;
   esac
   BAD=0
+  if printf '%s' "$BODY" | footer_has_duplicates; then
+    printf 'VIOLATION %s#%s duplicate-footer-line\n' "$repo" "$pr"
+    return 1
+  fi
   BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
   if ! builder_ok "$BUILDER"; then
     printf "VIOLATION %s#%s bad-builder: '%s'\n" "$repo" "$pr" "$BUILDER"

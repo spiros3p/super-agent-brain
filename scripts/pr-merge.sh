@@ -275,6 +275,10 @@ main_pr_merge() {
     *"## Agents & models"*) ;;
     *) echo "pr-merge: $REPO#$PR body lacks '## Agents & models' footer" >&2; return 1 ;;
   esac
+  if printf '%s' "$BODY" | footer_has_duplicates; then
+    echo "pr-merge: $REPO#$PR has duplicate Builder/Role/Ticket/Reviewer footer lines, refusing (fail closed)" >&2
+    return 1
+  fi
   BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
   if ! builder_ok "$BUILDER"; then
     echo "pr-merge: $REPO#$PR has empty/unknown Builder line: '$BUILDER'" >&2

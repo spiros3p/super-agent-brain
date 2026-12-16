@@ -48,6 +48,15 @@ role_state_dir() { # <default>: OPENCODE_EXEC_STATE only under test overrides, e
   fi
 }
 
+footer_has_duplicates() { # stdin=PR body: 0 when a Builder/Role/Ticket/Reviewer line repeats
+  awk '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && /^- (Builder|Role|Ticket|Reviewer):/ { n[$2]++ }
+    END { for (k in n) if (n[k] > 1) exit 0; exit 1 }
+  '
+}
+
 role_name_ok() { # <role>
   case "${1:-}" in
     build|designer|tester) return 0 ;;

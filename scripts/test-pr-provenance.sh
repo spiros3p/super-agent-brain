@@ -1934,6 +1934,43 @@ set +e
 out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 159 2>&1)"; code=$?
 set -e
 check "provenance-clean-tree-pass" "$code" "0"
+
+# 22ao. pr-create platform branch fails closed with no origin/<base> ref (no HEAD^1 fallback).
+Tnoorigin="$(mktemp -d)"
+git -c init.defaultBranch=main init -q "$Tnoorigin"
+git -C "$Tnoorigin" config user.email "t@t.t"; git -C "$Tnoorigin" config user.name "t"; git -C "$Tnoorigin" config commit.gpgsign false
+printf 'base\n' >"$Tnoorigin/README.md"
+git -C "$Tnoorigin" add -A; git -C "$Tnoorigin" commit -qm base
+git -C "$Tnoorigin" checkout -q -b work-noorigin
+printf 'more\n' >>"$Tnoorigin/README.md"
+git -C "$Tnoorigin" add -A; git -C "$Tnoorigin" commit -qm change
+set +e
+out="$(cd "$Tnoorigin" && env -u OPENCODE_LANE -u OPENCODE_ROLE ROLE_SCOPE_CONFIG="$Tworking/platform-scope.json" OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  GH_AGENT="$Tworking/fake-create.sh" bash "$PCREATE_ABS" --repo o/r --base main --head work-noorigin \
+  --role build --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-platform-no-origin-refused" "$code" "1"
+case "$out" in *"cannot diff"*) check "pr-create-platform-no-origin-line" "yes" "yes" ;; *) check "pr-create-platform-no-origin-line" "$out" "*cannot diff*" ;; esac
+rm -rf "$Tnoorigin"
+
+# 22ap. provenance: duplicate Builder footer line is a violation.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-160"
+printf -- '- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n' >>"$FAKE_DIR/body-160"
+set +e
+out="$(main_check_provenance o/r 160 2>&1)"; code=$?
+set -e
+check "provenance-duplicate-builder-fail" "$code" "1"
+case "$out" in *"duplicate-footer-line"*) check "provenance-duplicate-builder-line" "yes" "yes" ;; *) check "provenance-duplicate-builder-line" "$out" "*duplicate-footer-line*" ;; esac
+
+# 22aq. merge: duplicate Builder footer line refused.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-161"
+printf -- '- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n' >>"$FAKE_DIR/body-161"
+printf 'dev' >"$FAKE_DIR/base-161"
+set +e
+out="$(main_pr_merge o/r 161 2>&1)"; code=$?
+set -e
+check "merge-duplicate-builder-refused" "$code" "1"
+case "$out" in *"duplicate Builder"*) check "merge-duplicate-builder-line" "yes" "yes" ;; *) check "merge-duplicate-builder-line" "$out" "*duplicate Builder*" ;; esac
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

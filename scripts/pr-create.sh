@@ -62,7 +62,7 @@ ORCH_VARIANT="${OPENCODE_ORCHESTRATOR_VARIANT:-${DEF_EFF:-high}}"
 TICKET="${OPENCODE_TICKET:-${PR_TICKET:-not recorded}}"
 
 dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are all brain markdown
-  _dsc_mb="$(git merge-base "origin/$1" HEAD 2>/dev/null)" || {
+  _dsc_mb="$(git merge-base "refs/remotes/origin/$1" HEAD 2>/dev/null)" || {
     echo "pr-create: dsh builder: no merge-base for origin/$1 and HEAD (fetch first?)" >&2; return 1; }
   # Capture git output into a variable/file BEFORE piping so a git failure is
   # reported as "git diff failed", not "empty file list" (fail closed either way).
@@ -141,7 +141,7 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     # a PR cannot weaken its own gate. Missing base config fails closed
     # (first gate-introducing PR is owner-merged; see ADR-011).
     _rsc_tmpcfg="$(mktemp)" || { echo "pr-create: role $ROLE: cannot resolve base config (fail closed)" >&2; return 1; }
-    if git show "origin/$_rsc_base:.opencode-scope.json" >"$_rsc_tmpcfg" 2>/dev/null && [ -s "$_rsc_tmpcfg" ]; then
+    if git show "refs/remotes/origin/$_rsc_base:.opencode-scope.json" >"$_rsc_tmpcfg" 2>/dev/null && [ -s "$_rsc_tmpcfg" ]; then
       _rsc_cfg="$_rsc_tmpcfg"
     else
       rm -f "$_rsc_tmpcfg"; _rsc_tmpcfg=""
@@ -156,12 +156,7 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"
     # Platform short-circuit still refuses non-regular modes when a diff is
     # available (merge/audit re-check unconditionally).
-    _rsc_pmb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null || true)"
-    if [ -z "$_rsc_pmb" ] && git rev-parse --verify --quiet "HEAD^1" >/dev/null 2>&1; then
-      # Shallow/CI PR checkouts may lack origin/<base>; diff against first
-      # parent (merge commit base) instead - still a real changed-file list.
-      _rsc_pmb="HEAD^1"
-    fi
+    _rsc_pmb="$(git merge-base "refs/remotes/origin/$_rsc_base" HEAD 2>/dev/null || true)"
     if [ -z "$_rsc_pmb" ]; then
       echo "pr-create: role $ROLE refused: platform mode check cannot diff origin/$_rsc_base (fail closed)" >&2
       return 1
@@ -183,6 +178,9 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     _rsc_pnul="$(tr -cd '\0' <"$_rsc_ptmp" | wc -c)"; _rsc_pnul="$(printf '%s' "$_rsc_pnul" | tr -d ' ')"
     _rsc_pfiles="$(tr '\0' '\n' <"$_rsc_ptmp")"
     rm -f "$_rsc_ptmp"
+    if [ -z "$(printf '%s' "$_rsc_pfiles" | tr -d '\n')" ]; then
+      echo "pr-create: role $ROLE refused: empty file list (fail closed)" >&2; return 1
+    fi
     if [ -n "$_rsc_pfiles" ]; then
       _rsc_pnl="$(printf '%s\n' "$_rsc_pfiles" | tr -cd '\n' | wc -c)"; _rsc_pnl="$(printf '%s' "$_rsc_pnl" | tr -d ' ')"
       if [ "$_rsc_pnl" -gt "$_rsc_pnul" ]; then
@@ -204,7 +202,7 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     fi
     return 0
   fi
-  _rsc_mb="$(git merge-base "origin/$_rsc_base" HEAD 2>/dev/null)" || {
+  _rsc_mb="$(git merge-base "refs/remotes/origin/$_rsc_base" HEAD 2>/dev/null)" || {
     echo "pr-create: role $ROLE: no merge-base for origin/$_rsc_base and HEAD (fetch first?)" >&2; return 1; }
   _rsc_tmp="$(mktemp)" || { echo "pr-create: role $ROLE: git diff failed" >&2; return 1; }
   if ! git diff --name-only -z "$_rsc_mb" HEAD >"$_rsc_tmp" 2>/dev/null; then
@@ -325,6 +323,10 @@ FOOTER="
 "
 case "$BODY" in
   *"## Agents & models"*)
+    if printf '%s' "$BODY" | footer_has_duplicates; then
+      echo "pr-create: existing footer has duplicate Builder/Role/Ticket/Reviewer lines (fail closed)" >&2
+      exit 1
+    fi
     EXIST_BUILDER="$(printf '%s' "$BODY" | footer_value_of Builder)"
     EXIST_ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
     EXIST_TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
