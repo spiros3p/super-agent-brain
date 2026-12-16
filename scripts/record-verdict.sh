@@ -10,7 +10,11 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STATE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
+  STATE="$OPENCODE_EXEC_STATE"
+else
+  STATE="$ROOT/.opencode-exec"
+fi
 TICKET=""; AUDIT_REF=""; NOTE=""
 PATHS_TMP=""
 cleanup() { [ -z "${PATHS_TMP:-}" ] || rm -f "$PATHS_TMP"; }
@@ -33,6 +37,10 @@ while [ "$#" -gt 0 ]; do
       [ -n "$_p" ] || die "--path must be non-empty"
       case "$_p" in
         '**'|'**/*'|'*'|'**/**') die "--path '$_p' is too broad (bind the verdict to a scoped glob)" ;;
+      esac
+      _rv_first="${_p%%/*}"
+      case "$_rv_first" in
+        *'*'*|*'?'*) die "--path '$_p' is too broad: first segment must be a literal directory (bind the verdict to a scoped glob)" ;;
       esac
       if [ -z "$PATHS_TMP" ]; then
         PATHS_TMP="$(mktemp)" || die "cannot create temp file"

@@ -24,15 +24,15 @@ ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 
 log_file() {
-  printf '%s/dispatch-log.tsv' "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}"
+  printf '%s/dispatch-log.tsv' "$(role_state_dir "$ROOT_REPO/.opencode-exec")"
 }
 
 pr_body_of() { # <repo> <pr>
   "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json body --jq .body
 }
 
-pr_base_of() { # <repo> <pr>
-  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefName --jq .baseRefName
+pr_base_of() { # <repo> <pr> (baseRefOid pins the config to the reviewed base)
+  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefOid --jq .baseRefOid
 }
 
 list_merged() { # <repo> <n>
@@ -133,7 +133,7 @@ dsh_scope_violation() { # <repo> <pr>: print VIOLATION lines for dsh scope failu
 role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION lines, 0 clean / 1 violation
   _rs_repo="$1"; _rs_pr="$2"; _rs_role="$3"; _rs_ticket="$4"; _rs_base="${5:-}"
   _rs_cfg=""; _rs_tmpcfg=""
-  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+  if role_scope_test_overrides_ok && [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
     _rs_cfg="$ROLE_SCOPE_CONFIG"
   else
     # Per-repo BASE-ref config (never platform root, never PR head).
@@ -164,11 +164,35 @@ role_scope_violation() { # <repo> <pr> <role> <ticket> [base]: print VIOLATION l
     printf 'VIOLATION %s#%s role-scope-unverified: file list may be truncated (%s files, cap 3000, fail closed)\n' "$_rs_repo" "$_rs_pr" "$_rs_count"
     [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"; return 1
   fi
-  _rs_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}")"
+  _rs_verdicts="$(verdict_file_default "$(role_state_dir "$ROOT_REPO/.opencode-exec")")"
   _rs_off="$(printf '%s\n' "$_rs_files" | role_scope_offenders "$_rs_cfg" "$_rs_role" "$_rs_ticket" "$_rs_verdicts")"
   [ -z "$_rs_tmpcfg" ] || rm -f "$_rs_tmpcfg"
   if [ -n "$_rs_off" ]; then
     printf "VIOLATION %s#%s role-scope: out-of-scope files: %s\n" "$_rs_repo" "$_rs_pr" "$(printf '%s' "$_rs_off" | tr '\n' ' ')"
+    return 1
+  fi
+  # Non-regular modes refused for every role (symlink/gitlink smuggling).
+  if ! _rs_sha="$(pr_head_sha_of "$_rs_repo" "$_rs_pr")" || [ -z "$_rs_sha" ]; then
+    printf 'VIOLATION %s#%s role-scope-unverified: cannot fetch head SHA\n' "$_rs_repo" "$_rs_pr"
+    return 1
+  fi
+  if ! _rs_trunc="$(pr_tree_truncated "$_rs_repo" "$_rs_sha")"; then
+    printf 'VIOLATION %s#%s role-scope-unverified: cannot verify head tree\n' "$_rs_repo" "$_rs_pr"
+    return 1
+  fi
+  case "$_rs_trunc" in true*) printf 'VIOLATION %s#%s role-scope: head tree truncated (fail closed)\n' "$_rs_repo" "$_rs_pr"; return 1;; esac
+  if ! _rs_tree="$(pr_tree_of "$_rs_repo" "$_rs_sha")"; then
+    printf 'VIOLATION %s#%s role-scope-unverified: cannot list head tree\n' "$_rs_repo" "$_rs_pr"
+    return 1
+  fi
+  _rs_mode_bad="$(printf '%s\n' "$_rs_files" | while IFS= read -r _rs_f || [ -n "${_rs_f:-}" ]; do
+    [ -z "${_rs_f:-}" ] && continue
+    _rs_hit="$(printf '%s\n' "$_rs_tree" | awk -v f="$_rs_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    [ -z "${_rs_hit:-}" ] && continue
+    brain_mode_allowed "$_rs_hit" || printf '%s\n' "$_rs_f"
+  done)"
+  if [ -n "$_rs_mode_bad" ]; then
+    printf "VIOLATION %s#%s role-scope: non-regular file modes: %s\n" "$_rs_repo" "$_rs_pr" "$(printf '%s' "$_rs_mode_bad" | tr '\n' ' ')"
     return 1
   fi
   return 0
@@ -224,6 +248,8 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   elif ! role_name_ok "$ROLE"; then
     printf "VIOLATION %s#%s bad-role: '%s'\n" "$repo" "$pr" "$ROLE"
     BAD=1
+  elif printf '%s' "$BODY" | grep -qi 'bootstrap exception'; then
+    : # Owner-recorded gate-introducing PR (ADR-011): scope check skipped.
   elif ! role_scope_violation "$repo" "$pr" "$ROLE" "$TICKET" "$BASE"; then
     BAD=1
   fi
@@ -239,8 +265,10 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   elif ! log_has_ticket "$TICKET"; then
     printf "VIOLATION %s#%s unknown-ticket: '%s' not in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
     BAD=1
-  elif { [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; } && ! log_latest_role_lane_ok "$LOG" "$TICKET" "$ROLE"; then
-    printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' is not the latest builder-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$TICKET"
+  elif { [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; } && ! log_has_role_lane "$LOG" "$TICKET" "$ROLE"; then
+    # Audit is historical: any matching lane dispatch counts (latest-builder
+    # strictness applies at merge time, not retroactively here).
+    printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' has no %s-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$ROLE" "$TICKET"
     BAD=1
   fi
   REVIEWER="$(printf '%s' "$BODY" | footer_value_of Reviewer)"

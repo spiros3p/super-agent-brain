@@ -130,7 +130,7 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
   _rsc_base="$1"
   _rsc_cfg=""
   _rsc_tmpcfg=""
-  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+  if role_scope_test_overrides_ok && [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
     _rsc_cfg="$ROLE_SCOPE_CONFIG"
   else
     # Base-ref config (origin/<base>) ONLY, never the PR head/working tree:
@@ -181,11 +181,24 @@ role_scope_check() { # <base>: fail closed on role scope gate (designer/tester/b
     echo "pr-create: role $ROLE refused: empty file list (fail closed)" >&2
     [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"; return 1
   fi
-  _rsc_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}")"
+  _rsc_verdicts="$(verdict_file_default "$(role_state_dir "$ROOT/../.opencode-exec")")"
   _rsc_bad="$(printf '%s\n' "$_rsc_all" | role_scope_offenders "$_rsc_cfg" "$ROLE" "$TICKET" "$_rsc_verdicts")"
   [ -z "$_rsc_tmpcfg" ] || rm -f "$_rsc_tmpcfg"
   if [ -n "$_rsc_bad" ]; then
     echo "pr-create: role $ROLE refused: out-of-scope files: $(printf '%s' "$_rsc_bad" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  # Non-regular modes (symlink 120000 / gitlink 160000) refused for every role:
+  # a designer symlink into src/ must not smuggle code past the extension gate.
+  _rsc_mode_bad="$(printf '%s\n' "$_rsc_all" | while IFS= read -r _rsc_f || [ -n "${_rsc_f:-}" ]; do
+    [ -z "${_rsc_f:-}" ] && continue
+    _rsc_entry="$(git ls-tree HEAD -- "$_rsc_f" 2>/dev/null || true)"
+    [ -z "$_rsc_entry" ] && continue
+    _rsc_mode="$(printf '%s' "$_rsc_entry" | awk '{print $1}')"
+    brain_mode_allowed "$_rsc_mode" || printf '%s\n' "$_rsc_f"
+  done)"
+  if [ -n "$_rsc_mode_bad" ]; then
+    echo "pr-create: role $ROLE refused: non-regular file modes: $(printf '%s' "$_rsc_mode_bad" | tr '\n' ' ')" >&2
     return 1
   fi
   return 0

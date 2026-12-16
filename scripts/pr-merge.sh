@@ -51,6 +51,10 @@ pr_head_sha_of() { # <repo> <pr>: head commit SHA (race guard for --match-head-c
   "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
 }
 
+pr_base_oid_of() { # <repo> <pr>: base commit SHA (config pinned to reviewed base)
+  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefOid --jq .baseRefOid
+}
+
 pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
   "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | "\(.mode) \(.path)"'
 }
@@ -125,7 +129,7 @@ dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is a
 role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violation
   _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"; _ra_base="${5:-}"
   _ra_cfg=""; _ra_tmpcfg=""
-  if [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
+  if role_scope_test_overrides_ok && [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
     _ra_cfg="$ROLE_SCOPE_CONFIG"
   else
     # Per-repo BASE-ref config (never platform root, never PR head), so a
@@ -157,11 +161,35 @@ role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violat
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: file list may be truncated (cap 3000), refusing (fail closed)" >&2
     [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
   fi
-  _ra_verdicts="$(verdict_file_default "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}")"
+  _ra_verdicts="$(verdict_file_default "$(role_state_dir "$ROOT_REPO/.opencode-exec")")"
   _ra_off="$(printf '%s\n' "$_ra_files" | role_scope_offenders "$_ra_cfg" "$_ra_role" "$_ra_ticket" "$_ra_verdicts")"
   [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"
   if [ -n "$_ra_off" ]; then
     echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: out-of-scope files: $(printf '%s' "$_ra_off" | tr '\n' ' ')" >&2
+    return 1
+  fi
+  # Non-regular modes refused for every role (symlink/gitlink smuggling).
+  if ! _ra_sha="$(pr_head_sha_of "$_ra_repo" "$_ra_pr")" || [ -z "$_ra_sha" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if ! _ra_trunc="$(pr_tree_truncated "$_ra_repo" "$_ra_sha")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot verify head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  case "$_ra_trunc" in true*) echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: head tree truncated (fail closed)" >&2; return 1;; esac
+  if ! _ra_tree="$(pr_tree_of "$_ra_repo" "$_ra_sha")"; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list head tree, refusing (fail closed)" >&2
+    return 1
+  fi
+  _ra_mode_bad="$(printf '%s\n' "$_ra_files" | while IFS= read -r _ra_f || [ -n "${_ra_f:-}" ]; do
+    [ -z "${_ra_f:-}" ] && continue
+    _ra_hit="$(printf '%s\n' "$_ra_tree" | awk -v f="$_ra_f" '{m=$1; sub(/^[^ ]+ /,""); if ($0==f) {print m; exit}}')"
+    [ -z "${_ra_hit:-}" ] && continue
+    brain_mode_allowed "$_ra_hit" || printf '%s\n' "$_ra_f"
+  done)"
+  if [ -n "$_ra_mode_bad" ]; then
+    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: non-regular file modes: $(printf '%s' "$_ra_mode_bad" | tr '\n' ' ')" >&2
     return 1
   fi
   return 0
@@ -176,7 +204,7 @@ replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line (stdin -> std
 }
 
 merge_log_file() {
-  printf '%s/dispatch-log.tsv' "${OPENCODE_EXEC_STATE:-$ROOT/../.opencode-exec}"
+  printf '%s/dispatch-log.tsv' "$(role_state_dir "$ROOT_REPO/.opencode-exec")"
 }
 
 log_has_review_ticket() { # <ticket>: true when dispatch-log has a lane=review row for ticket
@@ -224,6 +252,8 @@ main_pr_merge() {
 
   BODY="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json body --jq .body)" || return $?
   BASE="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName)" || return $?
+  BASEOID="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefOid --jq .baseRefOid)" || return $?
+  [ -n "$BASEOID" ] || BASEOID="$BASE"
   HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
@@ -270,7 +300,7 @@ main_pr_merge() {
       return 1
     fi
   fi
-  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASE" || return 1
+  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
 
   EXPLICIT=0
   if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then

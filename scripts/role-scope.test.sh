@@ -5,6 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$HERE/role-scope.sh"
+export ROLE_SCOPE_ALLOW_TESTS=1
 
 TMP="$(mktemp -d /tmp/role-scope-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -70,11 +71,12 @@ role_path_allowed "$TMP/scope-glob.json" tester "tests/a/b.ts" && ok "**/ matche
 # offenders: designer
 out="$(printf 'design/a.md\nsrc/main.ts\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
 assert_eq "designer offenders" "$out" "src/main.ts"
-out="$(printf 'design/x.html\ndesign/x.tsx\nassets/logo.png\ndesign/icon.svg\ndesign/ok.md\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
+out="$(printf 'design/x.html\ndesign/x.tsx\nassets/logo.png\ndesign/icon.svg\ndesign/noext\ndesign/ok.md\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
 assert_eq "designer denies code extensions and assets/" "$out" "design/x.html
 design/x.tsx
 assets/logo.png
-design/icon.svg"
+design/icon.svg
+design/noext"
 # config file itself is always forbidden (cannot weaken own gate)
 out="$(printf '.opencode-scope.json\n' | role_scope_offenders "$TMP/scope.json" build tickx "$TMP/verdicts.tsv")"
 assert_eq "config path always forbidden" "$out" ".opencode-scope.json"
@@ -147,6 +149,9 @@ cp "$HERE/record-verdict.sh" "$TMP/platform/scripts/record-verdict.sh"
 cp "$TMP/dispatch-log.tsv" "$TMP/platform/.opencode-exec/dispatch-log.tsv"
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/**' --note confirmed >/dev/null 2>&1) && [ -f "$TMP/platform/.opencode-exec/verdicts.tsv" ]; then ok "record-verdict default state dir"; else bad "record-verdict default state dir"; fi
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path '**' --note x >/dev/null 2>&1); then bad "record-verdict over-broad glob refused"; else ok "record-verdict over-broad glob refused"; fi
+for _broad in '**/*.ts' '*/**' '**/*.*' 't?sts/**'; do
+  if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path "$_broad" --note x >/dev/null 2>&1; then bad "record-verdict broad glob refused ($_broad)"; else ok "record-verdict broad glob refused ($_broad)"; fi
+done
 
 # role names
 for r in build designer tester; do role_name_ok "$r" && ok "role $r ok" || bad "role $r ok"; done

@@ -35,6 +35,18 @@
 # Config path: callers pass an explicit file. Tests may override with
 # ROLE_SCOPE_CONFIG; product callers use the target repo's base-ref config.
 
+role_scope_test_overrides_ok() { # env overrides honored only in the offline test harness
+  [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]
+}
+
+role_state_dir() { # <default>: OPENCODE_EXEC_STATE only under test overrides, else default
+  if role_scope_test_overrides_ok && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
+    printf '%s' "$OPENCODE_EXEC_STATE"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 role_name_ok() { # <role>
   case "${1:-}" in
     build|designer|tester) return 0 ;;
@@ -192,18 +204,20 @@ EOF
   return 1
 }
 
-role_designer_path_denied() { # <path>: 0 when the path is code/HTML (zero code/HTML rule)
+role_designer_path_denied() { # <path>: 0 when NOT an allowlisted designer asset/token/doc type.
+  # Allowlist (not denylist): extensionless files and code/markup/template
+  # types (incl. .svg, which can carry script) are denied.
   _rdp_base="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
   _rdp_base="${_rdp_base##*/}"
   case "$_rdp_base" in
     *.*) ;;
-    *) return 1 ;;
+    *) return 0 ;;
   esac
   case "${_rdp_base##*.}" in
-    html|htm|xhtml|xml|svg|js|mjs|cjs|jsx|ts|tsx|mts|cts|astro|svelte|vue|css|scss|sass|less|mdx|liquid|njk|hbs|ejs|pug|erb|py|sh|php|rb|go|rs|java|kt|swift|sql|graphql)
-      return 0 ;;
+    md|txt|json|yaml|yml|toml|csv|png|jpg|jpeg|gif|webp|avif|ico|pdf|woff|woff2|ttf|otf|mp4|webm)
+      return 1 ;;
   esac
-  return 1
+  return 0
 }
 
 verdict_file_default() { # <state-dir>
