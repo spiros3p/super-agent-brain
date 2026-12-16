@@ -71,7 +71,9 @@ case "$op1 $op2" in
           *".truncated"*)
             if [ -f "$FAKE_DIR/trunc-$tsh" ]; then cat "$FAKE_DIR/trunc-$tsh"; else printf 'false\n'; fi ;;
           *)
-            if [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
+            if [ -f "$FAKE_DIR/treejson-$tsh" ]; then
+              jq -r '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end' "$FAKE_DIR/treejson-$tsh"
+            elif [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
         esac ;;
       *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
     esac
@@ -1874,6 +1876,20 @@ out="$(cd "$Trole" && env -u OPENCODE_ROLE OPENCODE_LANE=designer OPENCODE_AGENT
 set -e
 check "pr-create-designer-trailing-newline-refused" "$code" "1"
 case "$out" in *"CR/newline in path"*|*"newline in path"*) check "pr-create-designer-trailing-newline-msg" "yes" "yes" ;; *) check "pr-create-designer-trailing-newline-msg" "$out" "*newline*" ;; esac
+
+# 22al. provenance: newline-injected tree entry cannot spoof a symlink mode (tree guard).
+printf '%s' "$DESIGNER_BODY" >"$FAKE_DIR/body-158"
+printf 'design/x.md\n' >"$FAKE_DIR/files-158"
+printf 'shap158\n' >"$FAKE_DIR/sha-158"
+cat >"$FAKE_DIR/treejson-shap158" <<'JSON'
+{"truncated":false,"tree":[{"mode":"100644","path":"a\n100644 design/x.md"},{"mode":"120000","path":"design/x.md"}]}
+JSON
+printf 'false\n' >"$FAKE_DIR/trunc-shap158"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 158 2>&1)"; code=$?
+set -e
+check "provenance-tree-newline-guard-fail" "$code" "1"
+case "$out" in *"cannot list head tree"*|*"newline-or-cr-in-tree-path"*) check "provenance-tree-newline-guard-line" "yes" "yes" ;; *) check "provenance-tree-newline-guard-line" "$out" "*cannot list head tree*" ;; esac
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

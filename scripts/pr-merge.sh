@@ -56,7 +56,7 @@ pr_base_oid_of() { # <repo> <pr>: base commit SHA (config pinned to reviewed bas
 }
 
 pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | "\(.mode) \(.path)"'
+  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end'
 }
 
 pr_tree_truncated() { # <repo> <sha>: prints "true"/"false" (fail closed when true/unfetchable for dsh)
