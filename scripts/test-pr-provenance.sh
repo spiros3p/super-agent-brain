@@ -42,6 +42,11 @@ case "$op1 $op2" in
   "pr list") cat "$FAKE_DIR/list" ;;
   "api"*)
     ep="$op2"
+    jqf=""; _prev=""
+    for _a in "$@"; do
+      if [ "$_prev" = "--jq" ]; then jqf="$_a"; fi
+      _prev="$_a"
+    done
     case "$ep" in
       repos/*/contents/.opencode-scope.json*)
         cref="${ep##*ref=}"; cref="${cref%%\&*}"
@@ -54,7 +59,7 @@ case "$op1 $op2" in
       repos/*/pulls/*/files*)
         fpr="${ep##*/pulls/}"; fpr="${fpr%/files*}"; fpr="${fpr%%\?*}"
         if [ -f "$FAKE_DIR/filesjson-$fpr" ]; then
-          jq -r '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end' "$FAKE_DIR/filesjson-$fpr"
+          if [ -n "$jqf" ]; then jq -r "$jqf" "$FAKE_DIR/filesjson-$fpr"; else jq -r '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end' "$FAKE_DIR/filesjson-$fpr"; fi
         elif [ -f "$FAKE_DIR/filesfail-$fpr" ]; then
           echo "fake-gh: files api failure" >&2; exit 9
         elif [ -f "$FAKE_DIR/files-$fpr" ]; then
@@ -72,7 +77,7 @@ case "$op1 $op2" in
             if [ -f "$FAKE_DIR/trunc-$tsh" ]; then cat "$FAKE_DIR/trunc-$tsh"; else printf 'false\n'; fi ;;
           *)
             if [ -f "$FAKE_DIR/treejson-$tsh" ]; then
-              jq -r '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end' "$FAKE_DIR/treejson-$tsh"
+              if [ -n "$jqf" ]; then jq -r "$jqf" "$FAKE_DIR/treejson-$tsh"; else jq -r '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end' "$FAKE_DIR/treejson-$tsh"; fi
             elif [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
         esac ;;
       *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
@@ -1890,6 +1895,14 @@ out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_check_provenance o/r 158 2>&1)"; code=
 set -e
 check "provenance-tree-newline-guard-fail" "$code" "1"
 case "$out" in *"cannot list head tree"*|*"newline-or-cr-in-tree-path"*) check "provenance-tree-newline-guard-line" "yes" "yes" ;; *) check "provenance-tree-newline-guard-line" "$out" "*cannot list head tree*" ;; esac
+
+# 22am. merge: newline-injected tree entry refused (tree guard, merge side).
+printf 'dev' >"$FAKE_DIR/base-158"
+set +e
+out="$(ROLE_SCOPE_CONFIG="$ROLE_CFG" main_pr_merge o/r 158 2>&1)"; code=$?
+set -e
+check "merge-tree-newline-guard-refused" "$code" "1"
+case "$out" in *"cannot list head tree"*|*"newline-or-cr-in-tree-path"*) check "merge-tree-newline-guard-line" "yes" "yes" ;; *) check "merge-tree-newline-guard-line" "$out" "*cannot list head tree*" ;; esac
 rm -rf "$Trole"
 
 rm -rf "$Tstate"
