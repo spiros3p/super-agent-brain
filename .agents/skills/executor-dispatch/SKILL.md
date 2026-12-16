@@ -14,7 +14,7 @@ description: >
 ## Steps
 
 1. **Pick the builder lane** from `ROUTING.md` lane resolution
-   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1-free`
+   (task-class -> lane -> lane file agent/model). Default is `build` (`opencode-go/muse-ember-1.1`
    high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
    `opencode/models/build.json` (or the selected lane file); do not guess.
    Model/agent are lane-derived: local never passes `--model`/`--agent`.

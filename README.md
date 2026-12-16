@@ -64,10 +64,10 @@ During `SETUP.md`, the setup agent proposes this default configuration. You can 
 | **Orchestrator loop** | `dsh` (main session) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) | queue |
 | **Hard planning (`planning`)** | `opencode` (`plan` read-only) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Structured decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/step-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
-| **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
-| **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
-| **Designer (`designer`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
-| **Tester (`tester`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1-free` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
+| **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-ember-1.1` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-ember-1.1` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
+| **Designer (`designer`)** | `opencode` (`build` agent, local-only) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/z-ai/glm-5.3-flash` (high) | queue |
+| **Tester (`tester`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Review (`review`)** | `opencode` (`plan` read-only) | `opencode-go/claude-haiku-5-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **SEO / Growth (`seo`)** | `opencode` (`build` agent) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |

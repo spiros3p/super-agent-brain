@@ -35,8 +35,8 @@ cat >"$TMP/scope-glob.json" <<'EOF'
 EOF
 # dispatch log for audit_ref verification (audits row ts 1700000100 / ticket tick-confirmed)
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
-printf '1700000100\t2026-12-01T00:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1-free\thigh\ttick-confirmed\tresearch\t\n' >>"$TMP/dispatch-log.tsv"
-printf '1700000101\t2026-12-01T00:00:01Z\taudits\tplan\topencode-go/muse-ember-1.1-free\thigh\ttick-forged\tresearch\t\n' >>"$TMP/dispatch-log.tsv"
+printf '1700000100\t2026-12-01T00:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-confirmed\tresearch\t\n' >>"$TMP/dispatch-log.tsv"
+printf '1700000101\t2026-12-01T00:00:01Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-forged\tresearch\t\n' >>"$TMP/dispatch-log.tsv"
 printf 'not json\n' >"$TMP/bad-json.json"
 printf '{"designer": "design/**"}\n' >"$TMP/bad-type.json"
 printf '{"designer": [""]}\n' >"$TMP/bad-empty-pattern.json"

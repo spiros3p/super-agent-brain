@@ -124,9 +124,6 @@ case "$MODEL" in
     esac
     ;;
 esac
-case "$MODEL" in
-  *glm-5.3*) fail "GLM-5.3 is retired; use minimax-m3.1-flash: $MODEL" ;;
-esac
 
 # Remote transport passes the exact lane-file model; local never passes --model.
 # Missing or mismatched remote --model is a policy violation (exit 64).

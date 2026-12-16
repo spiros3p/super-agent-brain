@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Validate model routing files for both seats. Fails on stale effort values,
-# retired models, illegal lanes, or a same-family default reviewer.
+# illegal lanes, or a same-family default reviewer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -54,12 +54,9 @@ for f in dsh/models/*.yml; do
   if ! provider_allowed "$provider"; then
     err "$f: provider not allowed: $provider"
   fi
-  case "$model" in
-    *glm-5.3*) err "$f: GLM-5.3 is retired; use minimax-m3.1-flash" ;;
-  esac
 done
 
-# opencode lanes: agent, model, variant, and retired-model rules.
+# opencode lanes: agent, model, and variant rules.
 for f in opencode/models/*.json; do
   [ -e "$f" ] || continue
   if ! jq -e . "$f" >/dev/null 2>&1; then
@@ -80,9 +77,6 @@ for f in opencode/models/*.json; do
   if ! model_provider_allowed "$model"; then
     err "$f: model provider not allowed: $model"
   fi
-  case "$model" in
-    *glm-5.3*) err "$f: GLM-5.3 is retired; use minimax-m3.1-flash" ;;
-  esac
   case "$variant" in
     *"#"*) err "$f: variant must not contain #" ;;
   esac
