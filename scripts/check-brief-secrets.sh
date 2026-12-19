@@ -4,7 +4,8 @@
 #   No args: reads stdin. Args: scans each file.
 # Hits: token prefixes, Authorization headers, bearer tokens, private keys,
 #   bash -x / set -x trace flags (leak vectors), password assignments.
-# Exit: 0 clean, 1 hits found, 2 usage error. Never prints secret values;
+# Exit: 0 clean, 1 hits found, 2 usage/scanner error (fail-closed, never clean on error).
+#   Never prints secret values;
 #   prints file:line and redacted pattern name only.
 set -euo pipefail
 
@@ -18,7 +19,7 @@ PATTERNS=(
   'github_pat_[A-Za-z0-9_]+@@github_finegrained_prefix'
   'glpat-[A-Za-z0-9_-]+@@gitlab_token_prefix'
   '\bsk-[A-Za-z0-9_-]{20,}@@api_key_prefix'
-  '(sk|rk)_(live|test)_[A-Za-z0-9]+@@stripe_key_prefix'
+  '\b(sk|rk)_(live|test)_[A-Za-z0-9]+@@stripe_key_prefix'
   'npm_[A-Za-z0-9]+@@npm_token_prefix'
   'AIza[0-9A-Za-z_-]+@@google_api_key_prefix'
   'dop_v1_[A-Za-z0-9]+@@digitalocean_token_prefix'
