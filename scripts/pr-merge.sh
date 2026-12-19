@@ -26,42 +26,11 @@ review_field() { # <field>: read one string field from the review lane file
   sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$REVIEW_JSON" | head -n 1
 }
 
-footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
-  awk -v label="$1" '
-    /^## Agents & models/ { infooter=1; next }
-    infooter && /^## / { exit }
-    infooter && index($0, "- " label ":") == 1 {
-      sub("^- " label ":[[:space:]]*", "")
-      sub(/[[:space:]]+$/, "")
-      print
-      exit
-    }
-  ' || true
-}
 
-pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for renames/copies), one per line
-  # per_page=100 + --paginate fetches ALL pages (API caps at 3000 files).
-  # Newline/CR inside a path is refused BEFORE newline-splitting: jq errors
-  # (non-zero exit) instead of emitting a split-ambiguous list; callers fail
-  # closed on that error.
-  "$GH_AGENT_BIN" api "repos/$1/pulls/$2/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end'
-}
 
-pr_head_sha_of() { # <repo> <pr>: head commit SHA (race guard for --match-head-commit)
-  "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
-}
 
-pr_base_oid_of() { # <repo> <pr>: base commit SHA (config pinned to reviewed base)
-  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefOid --jq .baseRefOid
-}
 
-pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end'
-}
 
-pr_tree_truncated() { # <repo> <sha>: prints "true"/"false" (fail closed when true/unfetchable for dsh)
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
-}
 
 dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is allowlisted brain markdown + regular file
   _m_repo="$1"; _m_pr="$2"; _m_given_sha="${3:-}"

@@ -139,7 +139,7 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `.agents/tools/` | Optional integration guides (`REMOTE_RUNNER.md`, `SEARXNG.md`, `GSC.md`) |
 | `.agents/SKILL_SOURCES.md` | Provenance table for vendored skills (upstream URL, pinned commit, verified license, adaptation) |
 | `dsh/models/` | `dsh` orchestrator model patches (`orchestrator.yml`, `orchestrator-fallback.yml`, `digest.yml`) |
-| `opencode/models/` | Per-lane `opencode` model configs (`build`, `review`, `audits`, `decisions`, `architect`, `planning`, `seo`, `smoke`) |
+| `opencode/models/` | Per-lane `opencode` model configs (`build`, `review`, `audits`, `decisions`, `architect`, `planning`, `designer`, `tester`, `seo`, `smoke`, each with a `-fallback` file except `smoke`) |
 | `scripts/` | Deterministic wrappers, preflight guards, per-repo queue, release guard, and offline test suites |
 
 ---
