@@ -8,7 +8,7 @@
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` to workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
 | `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with the lane's model |
 | `dispatch-guard.sh` | Pre-dispatch gate: validates lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
-| `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed; `task|owner-only` denied with exit 64) |
+| `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed with dispatch-log evidence for merge/transport; `task|owner-only` denied with exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
 | `main-dir.sh` | Validate that a dispatch path is a registered service main checkout (`scripts/workspace.conf`) or the workspace root (`platform`) |
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
