@@ -27,7 +27,7 @@ EXPECTED="${VERSION_ARG#v}"
 
 lower="$(printf '%s' "$EXPECTED" | tr '[:upper:]' '[:lower:]')"
 case "$lower" in
-  *-rc*) fail "prerelease -rc not allowed (got: $VERSION_ARG)" ;;
+  *-*) fail "prerelease suffix not allowed on stable release (got: $VERSION_ARG)" ;;
 esac
 
 REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" \
@@ -76,15 +76,15 @@ UNSTAGED="$(git -C "$REPO_TOP" diff --name-only --diff-filter=ACDMRTUXB 2>/dev/n
 UNTRACKED="$(git -C "$REPO_TOP" ls-files --others --exclude-standard 2>/dev/null)" \
   || fail "git ls-files failed"
 
-if git -C "$REPO_TOP" diff --name-status --diff-filter=RC origin/dev...HEAD 2>/dev/null | grep -q .; then
-  fail "rename/copy not allowed in committed range (touch only release files in place)"
-fi
-if git -C "$REPO_TOP" diff --cached --name-status --diff-filter=RC 2>/dev/null | grep -q .; then
-  fail "rename/copy not allowed in staged changes"
-fi
-if git -C "$REPO_TOP" diff --name-status --diff-filter=RC 2>/dev/null | grep -q .; then
-  fail "rename/copy not allowed in unstaged changes"
-fi
+_rc_out="$(git -C "$REPO_TOP" diff --name-status --diff-filter=RC origin/dev...HEAD 2>/dev/null)" \
+  || fail "git diff (rename/copy, committed) failed"
+[ -z "$_rc_out" ] || fail "rename/copy not allowed in committed range (touch only release files in place)"
+_rc_out="$(git -C "$REPO_TOP" diff --cached --name-status --diff-filter=RC 2>/dev/null)" \
+  || fail "git diff (rename/copy, staged) failed"
+[ -z "$_rc_out" ] || fail "rename/copy not allowed in staged changes"
+_rc_out="$(git -C "$REPO_TOP" diff --name-status --diff-filter=RC 2>/dev/null)" \
+  || fail "git diff (rename/copy, unstaged) failed"
+[ -z "$_rc_out" ] || fail "rename/copy not allowed in unstaged changes"
 
 ALL_PATHS="$(printf '%s\n%s\n%s\n%s\n' "$COMMITTED" "$STAGED" "$UNSTAGED" "$UNTRACKED")"
 HAVE_CHANGE=0
@@ -158,8 +158,8 @@ CHANGELOG="$GUARD_TMP/CHANGELOG.md"
 ESCAPED="$(printf '%s' "$EXPECTED" | sed 's/\./\\./g')"
 HEAD_LINE="$(grep -En "^##[[:space:]]+\\[?v?$ESCAPED\\]?([[:space:]]|$)" "$CHANGELOG" | head -n1 | cut -d: -f1 || true)"
 [ -n "$HEAD_LINE" ] || fail "CHANGELOG.md has no ## heading for $EXPECTED"
-if grep -Eq "^##[[:space:]]+\\[?v?$ESCAPED(-rc[0-9.-]*)\\]?([[:space:]]|$)" "$CHANGELOG"; then
-  fail "CHANGELOG.md heading for $EXPECTED must not carry -rc suffix"
+if grep -Eq "^##[[:space:]]+\\[?v?$ESCAPED-[0-9A-Za-z.-]+" "$CHANGELOG"; then
+  fail "CHANGELOG.md heading for $EXPECTED must not carry a prerelease suffix"
 fi
 if ! awk -v h="$HEAD_LINE" 'NR>h{if(/^##[[:space:]]/)exit(found?0:1);if(/[^[:space:]]/)found=1}END{exit(found?0:1)}' "$CHANGELOG"; then
   fail "CHANGELOG.md heading for $EXPECTED has empty body"
