@@ -81,6 +81,27 @@ else
   echo "ok: file-key (hit as expected)"; PASS=$((PASS+1))
 fi
 
+# 15. grep failure (exit >=2) must fail closed, never report clean.
+mkdir -p "$TMP/fakebin"
+printf '#!/bin/sh\nexit 2\n' >"$TMP/fakebin/grep"; chmod +x "$TMP/fakebin/grep"
+if printf 'ghp_abcdefghijklmnopqrstuvwxyz0123456789\n' | PATH="$TMP/fakebin:$PATH" bash "$CHECK" >/dev/null 2>"$TMP/grep-fail.err"; then
+  echo "NOT OK: grep-failure should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -q "scanner error\|grep error" "$TMP/grep-fail.err"; then
+  echo "ok: grep-failure-fails-closed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: grep-failure wrong stderr:"; cat "$TMP/grep-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 16. Extended provider prefixes hit.
+expect_hit "ghs-prefix" "github_server_token" "token ghs_abcdefghijklmnopqrstuvwxyz0123456789"
+expect_hit "npm-prefix" "npm_token" "token npm_abcdefghijklmnopqrstuvwxyz012345"
+expect_hit "google-prefix" "google_api_key" "key AIzaabcdefghijklmnopqrstuvwxyz0123456789"
+expect_hit "stripe-prefix" "stripe_key" "key sk_""live_abcdefghijklmnopqrstuvwxyz0123"
+expect_hit "gitlab-prefix" "gitlab_token" "token glpat-abcdefghijklmnopqrstuvwxyz01"
+
+# 17. Clean brief still passes with extended patterns.
+expect_clean "clean-extended" "run the build then review the diff"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
