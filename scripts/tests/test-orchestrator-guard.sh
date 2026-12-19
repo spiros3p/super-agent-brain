@@ -71,7 +71,7 @@ expect_exit "merge-missing-log-denied" 64 pat:DENY \
   env OPENCODE_EXEC_STATE=/nonexistent-gov-state bash "$GOVERNOR" --action merge --ticket windmill-users
 # 6b3b. forged state dir ignored without GOVERNOR_ALLOW_TESTS=1 (denied);
 # honoured with it (allowed). Pins audit2 #1: env must not mint evidence.
-expect_exit "merge-forged-state-ignored" 64 pat:DENY \
+expect_exit "merge-forged-state-ignored" 64 pat:"no build dispatch-log evidence for ticket forged-ticket-1" \
   env -u GOVERNOR_ALLOW_TESTS OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
 expect_exit "merge-forged-state-testmode" 0 pat:ALLOW \
   env GOVERNOR_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
