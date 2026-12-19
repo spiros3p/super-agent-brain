@@ -216,6 +216,42 @@ quarantined = sorted(d.glob("TICKETS.json.corrupt-*"))
 assert len(quarantined) == 1, [p.name for p in d.iterdir()]
 assert len(list(d.iterdir())) == 1, [p.name for p in d.iterdir()]
 assert quarantined[0].read_text() == '{"Ticket": "truncated', "quarantined content must be preserved verbatim"
+# Dict without a 'tickets' key is a non-list top level: quarantine it too —
+# reading it as [] would let the next write silently erase the object.
+(d / "TICKETS.json").write_text('{"foo": "bar"}')
+try:
+    ticket_lib.read_rows()
+except SystemExit as exc:
+    assert exc.code == 1, exc.code
+else:
+    raise SystemExit("dict-without-tickets should have exited 1")
+qs = sorted(d.glob("TICKETS.json.corrupt-*"))
+assert len(qs) == 2 and any(p.read_text() == '{"foo": "bar"}' for p in qs), [p.name for p in qs]
+# Rename failure: corrupt file stays in place, still exit 1, message names it.
+import contextlib, io
+(d / "TICKETS.json").write_text('{"Ticket": "truncated')
+orig_rename = pathlib.Path.rename
+def _boom(self, target):
+    raise OSError("forced rename failure")
+pathlib.Path.rename = _boom
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        try:
+            ticket_lib.read_rows()
+        except SystemExit as exc:
+            assert exc.code == 1, exc.code
+        else:
+            raise SystemExit("rename failure should have exited 1")
+finally:
+    pathlib.Path.rename = orig_rename
+assert "quarantine rename failed" in err.getvalue(), err.getvalue()
+assert (d / "TICKETS.json").read_text() == '{"Ticket": "truncated', "unrenamed corrupt file must stay in place"
+# Valid dict-with-tickets shape still reads normally after the .get change.
+(d / "TICKETS.json").write_text('{"tickets": [{"Ticket": "x#1", "Summary": "hi"}]}')
+rows = ticket_lib.read_rows()
+assert [r["Ticket"] for r in rows] == ["x#1"], rows
+assert len(list(d.glob("TICKETS.json.corrupt-*"))) == 2
 print("corrupt json quarantined + loud exit ok")
 PY
 then

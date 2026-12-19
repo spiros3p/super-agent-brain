@@ -180,7 +180,7 @@ def _quarantine_corrupt(exc: Exception) -> None:
     Never returns: callers must not fall through to an empty row list or a
     rewrite, which would silently erase the ticket index.
     """
-    stamp = now().strftime("%Y%m%dT%H%M%S")
+    stamp = now().strftime("%Y%m%dT%H%M%S%f")
     dest = TICKETS.parent / f"{TICKETS.name}.corrupt-{stamp}"
     try:
         TICKETS.rename(dest)
@@ -203,7 +203,9 @@ def read_rows() -> list[dict[str, str]]:
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 _quarantine_corrupt(exc)
             if isinstance(data, dict):
-                data = data.get("tickets", [])
+                # Missing key -> None -> quarantined below as non-list: a dict
+                # without 'tickets' must never read as a silent empty store.
+                data = data.get("tickets", None)
             if not isinstance(data, list):
                 _quarantine_corrupt(ValueError(
                     f"top-level JSON is {type(data).__name__}, expected list or dict with a tickets list"))
