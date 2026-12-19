@@ -223,7 +223,7 @@ if branch.startswith("opencode/"):
 admitted = False
 has_build = False
 has_review = False
-if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*", short):
+if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*", short):
     try:
         with open(log, encoding="utf-8") as fh:
             for line in fh:

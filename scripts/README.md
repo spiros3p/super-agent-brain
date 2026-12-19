@@ -13,6 +13,7 @@
 | `main-dir.sh` | Validate that a dispatch path is a registered service main checkout (`scripts/workspace.conf`) or the workspace root (`platform`) |
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
+| `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |

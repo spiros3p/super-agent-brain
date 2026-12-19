@@ -49,6 +49,8 @@ EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
 MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/queue-lib.sh"
 
 for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$MODE_BIN" "$JOBS_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
@@ -79,12 +81,10 @@ next_queued() {
   '
 }
 
-# Payload files are namespaced by repo AND ticket (mirrors repo-queue.sh
-# queue_slug): <repo with / replaced by __>__<ticket>.<brief|args|blocked>
-# so two repos sharing a ticket name never overwrite each other.
-queue_slug() { # <repo> -> slug with / replaced by __
-  printf '%s' "$1" | sed 's|/|__|g'
-}
+# Payload files are namespaced by repo AND ticket via queue_slug()
+# (queue-lib.sh, shared with repo-queue.sh):
+# <repo with / replaced by __>__<ticket>.<brief|args|blocked> so two repos
+# sharing a ticket name never overwrite each other.
 
 args_of() { # <repo> <ticket> -> args line
   local f="$STATE/queue/$(queue_slug "$1")__$2.args"
