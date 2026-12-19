@@ -15,6 +15,7 @@ trap cleanup EXIT INT TERM
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
 for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tbuild\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
+  printf '1763630001\t2026-11-20T00:00:01Z\treview\tplan\topencode-go/glm-5.3-flash\thigh\t%s\treview\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
 done
 
 # Stub gh: fixed PR list + per-PR detail fixtures.
@@ -138,7 +139,7 @@ export STUB_MERGED="$TMP/merged.txt"
 cat >"$TMP/pr-merge-stub" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s %s\n' "${1:-}" "${2:-}" >>"$STUB_MERGED"
+printf '%s %s %s %s\n' "${1:-}" "${2:-}" "${3:-}" "${4:-}" >>"$STUB_MERGED"
 EOF
 chmod +x "$TMP/pr-merge-stub"
 export PR_MERGE_BIN="$TMP/pr-merge-stub"
@@ -183,7 +184,7 @@ check_contains "dry-never-review-integrity" "$TMP/dry.txt" "SKIP #116 never-list
 check_contains "dry-missing-ci" "$TMP/dry.txt" "SKIP #109 missing-ci"
 check_contains "dry-missing-head-oid" "$TMP/dry.txt" "SKIP #111 missing-head-oid"
 check_contains "dry-non-dep-scope-file" "$TMP/dry.txt" "SKIP #117 non-dep-files"
-check_contains "dry-payments-word-ready" "$TMP/dry.txt" "READY #118"
+check_contains "dry-payments-never-hit" "$TMP/dry.txt" "SKIP #118 never-list-hit"
 check_absent "dry-no-merge-in-dryrun" "$TMP/dry.txt" "MERGED #"
 if [ -s "$TMP/merged.txt" ]; then
   echo "NOT OK: dry-run must not call gh merge:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -202,14 +203,12 @@ check_contains "apply-merged-101" "$TMP/apply.txt" "MERGED #101"
 check_contains "apply-merged-110" "$TMP/apply.txt" "MERGED #110"
 check_contains "apply-still-skips-minor" "$TMP/apply.txt" "SKIP #102 refusing-minor-bump"
 check_contains "apply-still-skips-noci" "$TMP/apply.txt" "SKIP #109 missing-ci"
-check_contains "apply-merged-118" "$TMP/apply.txt" "MERGED #118"
-if grep -qF "acme/app 101" "$TMP/merged.txt" \
-  && grep -qF "acme/app 110" "$TMP/merged.txt" \
-  && grep -qF "acme/app 118" "$TMP/merged.txt" \
-  && [ "$(wc -l <"$TMP/merged.txt")" = "3" ]; then
-  echo "ok: merges routed through pr-merge.sh stub (101+110+118)"; PASS=$((PASS+1))
+if grep -qF "acme/app 101 --expect-head a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
+  && grep -qF "acme/app 110 --expect-head d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
+  && [ "$(wc -l <"$TMP/merged.txt")" = "2" ]; then
+  echo "ok: merges routed through pr-merge.sh stub (101+110)"; PASS=$((PASS+1))
 else
-  echo "NOT OK: merged.txt should hold acme/app 101+110+118, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: merged.txt should hold acme/app 101+110, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
 # 3. empty PR list exits 0 with a clear line.

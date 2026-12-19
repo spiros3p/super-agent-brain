@@ -1,6 +1,6 @@
 #!/bin/sh
 # Merge a PR via the agent token after stamping the reviewer into the footer.
-# Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]
+# Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
 # line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
 # the brain-markdown allowlist (or its file list cannot be fetched), the
@@ -228,12 +228,13 @@ model_family() { # <model>: lowercase family prefix after provider (claude, muse
 }
 
 main_pr_merge() {
-  REPO=""; PR=""; R_AGENT=""; R_MODEL=""
+  REPO=""; PR=""; R_AGENT=""; R_MODEL=""; EXPECT_HEAD=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reviewer-agent) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-agent needs a value" >&2; return 64; }; R_AGENT="$2"; shift 2 ;;
       --reviewer-model) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-model needs a value" >&2; return 64; }; R_MODEL="$2"; shift 2 ;;
-      -h|--help) echo "usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]"; return 0 ;;
+      --expect-head) [ $# -ge 2 ] || { echo "pr-merge: --expect-head needs a value" >&2; return 64; }; EXPECT_HEAD="$2"; shift 2 ;;
+      -h|--help) echo "usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]"; return 0 ;;
       --*) echo "pr-merge: unknown arg $1" >&2; return 64 ;;
       *)
         if [ -z "$REPO" ]; then REPO="$1";
@@ -260,6 +261,10 @@ main_pr_merge() {
   HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ -n "$EXPECT_HEAD" ] && [ "$EXPECT_HEAD" != "$HEAD_SHA" ]; then
+    echo "pr-merge: $REPO#$PR head moved since scan (expected $EXPECT_HEAD, now $HEAD_SHA), refusing (fail closed)" >&2
     return 1
   fi
   if [ "$BASE" = "production" ]; then

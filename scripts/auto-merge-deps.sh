@@ -221,6 +221,8 @@ short = ""
 if branch.startswith("opencode/"):
     short = branch[len("opencode/"):]
 admitted = False
+has_build = False
+has_review = False
 if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*", short):
     try:
         with open(log, encoding="utf-8") as fh:
@@ -228,7 +230,10 @@ if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*", short):
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) >= 7 and cols[6] == short:
                     admitted = True
-                    break
+                    if cols[2] in ("build", "build-fallback"):
+                        has_build = True
+                    elif cols[2] == "review":
+                        has_review = True
     except FileNotFoundError:
         admitted = False
 if not admitted:
@@ -238,6 +243,11 @@ if not admitted:
         print(f"SKIP not-admitted (branch {branch or '?'})")
     except FileNotFoundError:
         print("SKIP no-dispatch-log (not-admitted)")
+    raise SystemExit(0)
+# pr-merge.sh (the --apply path) requires build+review dispatch evidence for
+# the ticket; a GitHub APPROVED alone is not enough. Fail here, not at merge.
+if not (has_build and has_review):
+    print(f"SKIP missing-dispatch-evidence (build={has_build} review={has_review})")
     raise SystemExit(0)
 
 # Never-list scan over files + title + body + added diff lines.
@@ -267,7 +277,7 @@ never_re = (r"schema.*sql", r"destructive.*sql", r"mass[- ]send",
             r"newsletter[- ]send", r"prod.*windmill", r"windmill.*secret",
             r"workspace.*admin", r"production.*merge",
             r"production.*deploy", r"review.*integrity")
-hit = any(re.search(r"\b" + re.escape(k) + r"\b", scan) for k in never_bare) or any(
+hit = any(re.search(r"\b" + re.escape(k), scan) for k in never_bare) or any(
     re.search(p, scan) for p in never_re)
 if hit:
     print("SKIP never-list-hit")
@@ -353,11 +363,11 @@ PY
     if [ -z "$MERGE_REPO" ]; then
       echo "auto-merge-deps: SKIP #$PR_NUM no-repo-for-pr-merge" >&2
       SKIPPED=$((SKIPPED+1))
-    elif "$PR_MERGE_BIN" "$MERGE_REPO" "$PR_NUM" >/dev/null 2>&1; then
+    elif _merge_out="$("$PR_MERGE_BIN" "$MERGE_REPO" "$PR_NUM" --expect-head "$V_OID" 2>&1)"; then
       echo "auto-merge-deps: MERGED #$PR_NUM $V_BRANCH $V_OID"
       MERGED=$((MERGED+1))
     else
-      echo "auto-merge-deps: SKIP #$PR_NUM merge-failed" >&2
+      echo "auto-merge-deps: SKIP #$PR_NUM merge-failed: $_merge_out" >&2
       SKIPPED=$((SKIPPED+1))
     fi
   else
