@@ -39,38 +39,10 @@ list_merged() { # <repo> <n>
   "$GH_AGENT_BIN" pr list --repo "$1" --state merged --limit "$2" --json number --jq '.[].number'
 }
 
-footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
-  awk -v label="$1" '
-    /^## Agents & models/ { infooter=1; next }
-    infooter && /^## / { exit }
-    infooter && index($0, "- " label ":") == 1 {
-      sub("^- " label ":[[:space:]]*", "")
-      sub(/[[:space:]]+$/, "")
-      print
-      exit
-    }
-  ' || true
-}
 
-pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for renames/copies), one per line
-  # per_page=100 + --paginate fetches ALL pages (API caps at 3000 files).
-  # Newline/CR inside a path is refused BEFORE newline-splitting: jq errors
-  # (non-zero exit) instead of emitting a split-ambiguous list; callers fail
-  # closed on that error.
-  "$GH_AGENT_BIN" api "repos/$1/pulls/$2/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty) | if test("\n|\r") then error("newline-or-cr-in-path") else . end'
-}
 
-pr_head_sha_of() { # <repo> <pr>: head commit SHA
-  "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
-}
 
-pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end'
-}
 
-pr_tree_truncated() { # <repo> <sha>: prints "true"/"false"
-  "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --jq .truncated
-}
 
 dsh_scope_violation() { # <repo> <pr>: print VIOLATION lines for dsh scope failures, 0 clean / 1 violation
   _c_repo="$1"; _c_pr="$2"

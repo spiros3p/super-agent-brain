@@ -296,18 +296,6 @@ else
 fi
 role_scope_check "$BASE" || exit 1
 
-footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
-  awk -v label="$1" '
-    /^## Agents & models/ { infooter=1; next }
-    infooter && /^## / { exit }
-    infooter && index($0, "- " label ":") == 1 {
-      sub("^- " label ":[[:space:]]*", "")
-      sub(/[[:space:]]+$/, "")
-      print
-      exit
-    }
-  ' || true
-}
 
 FOOTER="
 
