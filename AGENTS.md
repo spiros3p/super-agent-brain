@@ -19,7 +19,7 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 - **No autonomous production merge or deploy**: production PRs are opened only after an explicit owner request in the main agent chat; the owner merges. Outbound notification channels (e.g. Telegram) never authorize production.
 - **Orchestrator direct-action allowlist (closed)**: the orchestrator may directly do only:
   - platform brain/config markdown edits,
-  - `TICKETS.md` operational updates,
+  - `TICKETS.json` operational updates,
   - read-only checks (`git status/diff/log`, `scripts/quota-meter.sh`, `scripts/check-model-routing.sh`, headless digest),
   - git merges on `dev` under `L2-dev` gates, and
   - release transport (merge/tag/push) after owner approval and `scripts/release-guard.sh` pass.
@@ -85,5 +85,5 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 
 - First-time workspace configuration: follow `SETUP.md` (or invoke `.agents/skills/workspace-setup/SKILL.md`).
 - Post-setup boot verification: follow `FIRST_BOOT.md`.
-- Every brain change after setup goes through a reviewed PR. `TICKETS.md` is gitignored operational state.
+- Every brain change after setup goes through a reviewed PR. `TICKETS.json` is gitignored operational state.
 - Brain-only PRs use the `dsh / orchestrator / <model>` builder record; `scripts/check-pr-provenance.sh` fails closed on out-of-scope paths.

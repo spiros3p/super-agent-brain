@@ -11,13 +11,13 @@ Keep entries 1–3 lines. Add domain terms during `SETUP.md` and whenever `conti
 - **context pack** - the assembled set of brain + child service-doc pointers handed to an executor with a brief.
 
 **Tickets and flow**
-- **ticket** - the unit of authorized work (from a human request or enabled check). Branch name is `opencode/<ticket-short-name>`. Outbound notification tickets use `<repo>#<YYYYMMDDHHMM>` and live in `TICKETS.md`.
+- **ticket** - the unit of authorized work (from a human request or enabled check). Branch name is `opencode/<ticket-short-name>`. Outbound notification tickets use `<repo>#<YYYYMMDDHHMM>` and live in `TICKETS.json`.
 - **Mandate** - the header of a task brief recording what authorized the ticket: scope, strength, policy version (`AUTONOMY.md` commit hash).
 - **trigger** - an immutable intake event; the unit of dedup and audit.
 - **lane** - routing rung in `opencode/models/<lane>.json` (`build`, `review`, `audits`, `decisions`, `architect`, `planning`, `seo`, `smoke`).
 - **record-only** - proactive mode that observes and writes findings without opening PRs or mutating services.
 - **attention queue** - `ATTENTION.md`: everything that needs a human decision, one entry per item.
-- **TICKETS.md** - gitignored operational index of outbound messages awaiting or closed. Format in `TICKETS.example.md`.
+- **TICKETS.json** - gitignored operational index of outbound messages awaiting or closed. Format in `TICKETS.example.json`; legacy `TICKETS.md` migrates on first read.
 - **ACTION / REVIEW / BLOCKED / INFO** - notification categories (`COMMS.md`). The first three are ticketed; `INFO` is log-only.
 - **L2-dev** - autonomy level permitting feature PR merges to `dev` in dev-capable repos after all pre-merge gates pass. Never production.
 - **assert-merged-pr** - production deploy guard verifying that a pushed commit belongs to an owner-merged PR.

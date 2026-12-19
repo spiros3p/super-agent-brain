@@ -1,0 +1,16 @@
+[
+  {
+    "Ticket": "repo#202601010900",
+    "Cat": "ACTION",
+    "Status": "open",
+    "Opened": "2026-01-01 09:00",
+    "Branch": "-",
+    "Summary": "Example ticket summary",
+    "Action": "Review and merge",
+    "Links": "-",
+    "Msg ID": "-",
+    "Reminded": "-",
+    "Answered": "-",
+    "Closed": "-"
+  }
+]

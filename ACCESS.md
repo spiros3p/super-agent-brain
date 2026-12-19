@@ -26,6 +26,6 @@ Production merge/deploy, secret creation, cloud/CDN/DNS administration, payments
 ## Audit trail
 
 - `RISK-LOG.md`: authoritative actions and rollback path.
-- `TICKETS.md`: outbound notifications awaiting or closed.
+- `TICKETS.json`: outbound notifications awaiting or closed.
 - `.opencode-exec/dispatch-log.tsv`: every executor dispatch with lane, agent, model, ticket, task-class, and flagship reason.
 - Git history: every branch, review, merge, and revert.

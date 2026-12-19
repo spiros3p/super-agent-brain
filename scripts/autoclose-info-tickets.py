@@ -84,7 +84,7 @@ def main() -> None:
 
     import os
     tickets = args.tickets or os.environ.get("TICKETS_FILE") or str(
-        Path(__file__).resolve().parents[1] / "TICKETS.md")
+        Path(__file__).resolve().parents[1] / "TICKETS.json")
     if args.min_age_hours < 0:
         print("autoclose-info: FAIL: --min-age-hours must be >= 0", file=sys.stderr)
         raise SystemExit(1)

@@ -8,7 +8,7 @@ import sys
 
 from ticket_lib import (
     CATEGORIES, locked, make_envelope, now, read_rows, send, stamp,
-    ticket_id, unescape, write_rows,
+    ticket_id, blank_dash, write_rows,
 )
 
 
@@ -118,8 +118,8 @@ def cmd_retry(args) -> None:
     for row in pending:
         envelope = make_envelope(
             row["Cat"], row["Ticket"], row["Ticket"].split("#", 1)[0],
-            unescape(row["Branch"]), unescape(row["Summary"]),
-            unescape(row["Action"]), unescape(row["Links"]), "",
+            blank_dash(row["Branch"]), blank_dash(row["Summary"]),
+            blank_dash(row["Action"]), blank_dash(row["Links"]), "",
         )
         try:
             data = send(envelope)

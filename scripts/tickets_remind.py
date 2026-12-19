@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 from ticket_lib import (
     ATHENS, locked, make_envelope, now, read_rows, send, stamp,
-    unescape, write_rows,
+    blank_dash, write_rows,
 )
 
 
@@ -19,12 +19,12 @@ def parse_opened(value: str) -> datetime | None:
 
 def envelope_for(row: dict[str, str], reminder: bool) -> dict[str, object]:
     repo = row["Ticket"].split("#", 1)[0]
-    summary = unescape(row["Summary"])
+    summary = blank_dash(row["Summary"])
     if reminder:
         summary = f"Reminder: {summary}"
     return make_envelope(
-        row["Cat"], row["Ticket"], repo, unescape(row["Branch"]),
-        summary, unescape(row["Action"]), unescape(row["Links"]), "",
+        row["Cat"], row["Ticket"], repo, blank_dash(row["Branch"]),
+        summary, blank_dash(row["Action"]), blank_dash(row["Links"]), "",
     )
 
 
