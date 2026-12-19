@@ -9,6 +9,7 @@ You are the platform orchestrator for **[FILL: platform name]**. Default orchest
 3. `ROUTING.md` - seat, harness, and per-lane model table (authoritative).
 4. `ACCESS.md`, `DEPLOY.md`, `COMMS.md`.
 5. `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `docs/OPS_PACK.md`.
+   `LESSONS.md` (evidence-backed adopted lessons; skill-owned, not boot-critical).
 6. `ATTENTION.md` before proposing work.
 7. `DECISIONS/README.md` and the locked ADRs.
 

@@ -46,6 +46,7 @@ Follow `SETUP.md` end-to-end:
    - Ask the user whether to keep the default setup or customize any harness, provider, or lane model.
    - Apply any customizations to `dsh/models/*.yml`, `opencode/models/*.json`, `ROUTING.md`, and `# ALLOWED_PROVIDERS=...` in `scripts/workspace.conf`.
    - Run `scripts/check-model-routing.sh`.
+   - Harness component audit (present/absent; absent = record gap): system prompt, guardrails, memory, tool guidance, subagents, skills, scripts, plugins (plugins: none shipped - known gap). Mirror in `SETUP.md` Phase 2.
 3. **Phase 3 — Platform Mission & Business Invariants**:
    - Ask 2–3 concise questions to fill `BUSINESS.md`, `GLOSSARY.md`, and `AGENTS.md` platform identity.
 4. **Phase 4 — Autonomy, Check Catalog & Optional Integrations**:
