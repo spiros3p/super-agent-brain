@@ -51,7 +51,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 
 ### 2.5 Operational state
 
-- Ensure `TICKETS.md` exists (copy header from `TICKETS.example.md` if missing) and `git check-ignore TICKETS.md` succeeds.
+- Ensure `TICKETS.json` exists (copy from `TICKETS.example.json` if missing) and `git check-ignore TICKETS.json` succeeds.
 
 ## STEP 3 - Verify root AGENTS.md and PLATFORM.md
 

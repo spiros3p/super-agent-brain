@@ -127,7 +127,7 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `COMMS.md` | Optional one-way outbound notification categories and ticket reply protocol |
 | `RISK-LOG.md` | Audit ledger of authoritative `R1/R2/R3` actions and rollback commands |
 | `ATTENTION.md` | Human decision queue |
-| `TICKETS.example.md` | Format template for gitignored operational `TICKETS.md` |
+| `TICKETS.example.json` | Format template for gitignored operational `TICKETS.json` (legacy `TICKETS.md` migrates on first read) |
 | `DECISIONS/` | Architecture Decision Records (`ADR-001` through `ADR-011`) |
 | `RUNBOOKS/` | Idempotent operational runbooks (`RB-001` through `RB-006`, `QUEUE_PUMP_CRON.md`) |
 | `docs/ORCHESTRATOR_GUARD.md` | 3-step governor/dispatch/ledger loop preventing direct orchestrator task edits |

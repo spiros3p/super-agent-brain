@@ -98,7 +98,7 @@ Follow this script phase by phase.
     - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines).
     - Update `.gitignore` to ignore every child repo directory at the workspace root.
     - Populate `AGENTS.md`, `INIT.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `GLOSSARY.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled `[FILL: ...]` markers remain in active sections.
-    - Initialize `TICKETS.md` from `TICKETS.example.md` (verify `git check-ignore TICKETS.md` succeeds).
+    - Initialize `TICKETS.json` from `TICKETS.example.json` (verify `git check-ignore TICKETS.json` succeeds).
 12. **Child repository skill onboarding (optional, recommended)**:
     - If `~/.agents/SKILL_DIRECTORY.md` is present, offer to run `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md` on each child repository that lacks an `AGENTS.md` managed skills section.
     - For website forks: copy `templates/` docs into the fork, run `.agents/skills/project-lifecycle/SKILL.md` stage-start checklist, and record the template commit SHA. Vendored skills (`frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`) are listed in `.agents/SKILL_DIRECTORY.md` with sources in `.agents/SKILL_SOURCES.md`.

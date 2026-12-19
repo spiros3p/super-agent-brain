@@ -14,8 +14,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-TICKETS = ROOT / "TICKETS.md"
-LOCK = ROOT / "TICKETS.md.lock"
+TICKETS = ROOT / "TICKETS.json"
+LOCK = ROOT / "TICKETS.json.lock"
 
 
 def _workspace_slug() -> str:
@@ -85,15 +85,64 @@ def stamp(dt: datetime | None = None) -> str:
 
 
 def escape(value: str | None) -> str:
+    """Legacy markdown cell escaping. Only used when writing a non-JSON path."""
     if value is None or value == "":
         return "-"
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
 def unescape(value: str) -> str:
+    """Legacy markdown cell unescaping. Kept for external importers; new code
+    reads JSON rows, which need no unescaping."""
     if value == "-":
         return ""
-    return value.replace("\\|", "|").replace("\\\\", "\\")
+    return _legacy_unescape_cell(value)
+
+
+def blank_dash(value: str) -> str:
+    """JSON rows store '-' for empty; envelopes want ''."""
+    return "" if value == "-" else value
+
+
+def _legacy_unescape_cell(value: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value) and value[i + 1] in ("|", "\\"):
+            out.append(value[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _legacy_split_row(line: str) -> list[str]:
+    """Split a markdown table row on unescaped '|', unescaping each cell."""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|") and not body.endswith("\\|"):
+        body = body[:-1]
+    cells: list[str] = []
+    cur: list[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body) and body[i + 1] in ("|", "\\"):
+            cur.append(body[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
 
 
 @contextlib.contextmanager
@@ -107,14 +156,16 @@ def locked():
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def read_rows() -> list[dict[str, str]]:
-    if not TICKETS.exists():
-        return []
+def _normalize_row(row: dict) -> dict[str, str]:
+    return {f: (str(row.get(f, "-")) if row.get(f) not in (None, "") else "-") for f in FIELDS}
+
+
+def _read_legacy(path: Path) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    for line in TICKETS.read_text().splitlines():
+    for line in path.read_text().splitlines():
         if not line.startswith("|"):
             continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        cells = _legacy_split_row(line)
         if len(cells) != len(FIELDS) or cells[0] in ("Ticket", "---"):
             continue
         if all(set(c) <= {"-"} for c in cells):
@@ -123,11 +174,38 @@ def read_rows() -> list[dict[str, str]]:
     return rows
 
 
+def read_rows() -> list[dict[str, str]]:
+    if TICKETS.suffix == ".json":
+        if TICKETS.exists():
+            data = json.loads(TICKETS.read_text())
+            if isinstance(data, dict):
+                data = data.get("tickets", [])
+            return [_normalize_row(r) for r in data if isinstance(r, dict)]
+        # One-time migration: legacy markdown index next to the JSON path.
+        legacy = TICKETS.parent / "TICKETS.md"
+        if legacy.exists():
+            rows = _read_legacy(legacy)
+            write_rows(rows)
+            return rows
+        return []
+    # Non-JSON path (tests / explicit --tickets file): legacy markdown format,
+    # now parsed escape-aware so '|' in a cell no longer drops the row.
+    if not TICKETS.exists():
+        return []
+    return _read_legacy(TICKETS)
+
+
 def write_rows(rows: list[dict[str, str]]) -> None:
-    out = ["# TICKETS.md - Outbound notification ticket index (gitignored, operational state)\n\n", HEADER]
-    for row in rows:
-        out.append("| " + " | ".join(escape(row.get(f, "-")) for f in FIELDS) + " |\n")
-    TICKETS.write_text("".join(out))
+    normalized = [_normalize_row(r) for r in rows]
+    if TICKETS.suffix != ".json":
+        out = ["# TICKETS.md - Outbound notification ticket index (gitignored, operational state)\n\n", HEADER]
+        for row in normalized:
+            out.append("| " + " | ".join(escape(row.get(f, "-")) for f in FIELDS) + " |\n")
+        TICKETS.write_text("".join(out))
+        return
+    tmp = TICKETS.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n")
+    os.replace(tmp, TICKETS)
 
 
 def ticket_id(repo: str, rows: list[dict[str, str]]) -> str:

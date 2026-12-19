@@ -28,7 +28,7 @@
 | `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path/role scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
 | `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
-| `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.md` |
+| `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.json` |
 | `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder for open tickets and mark 72h tickets `stale` |
 | `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |

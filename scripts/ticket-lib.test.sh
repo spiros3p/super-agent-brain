@@ -155,6 +155,46 @@ else
   not_ok "local-only mode sends locally without error"; cat "$TMP/local.out"
 fi
 
+# 5. JSON storage round-trip: '|', backslash, tab, newline survive exactly.
+STORE_TMP="$(mktemp -d /tmp/ticket-lib-store.XXXXXX)"
+if TICKET_STORE="$STORE_TMP" LIBDIR="$HERE" python3 - <<'PY' >"$TMP/store.out" 2>&1
+import os, pathlib, sys
+sys.path.insert(0, os.environ.get("LIBDIR", "."))
+import ticket_lib
+d = pathlib.Path(os.environ["TICKET_STORE"])
+ticket_lib.TICKETS = d / "TICKETS.json"
+rows = [
+  {"Ticket":"a#1","Cat":"ACTION","Status":"open","Opened":"2026-01-01 00:00","Branch":"op\\x|y","Summary":"run a | b \\ c\ttab\nline2","Action":"go | now","Links":"https://example.test/?a=1|b=2","Msg ID":"-","Reminded":"-","Answered":"-","Closed":"-"},
+  {"Ticket":"b#2","Cat":"ACTION","Status":"open","Opened":"2026-01-01 00:00","Branch":"-","Summary":"plain","Action":"go","Links":"-","Msg ID":"-","Reminded":"-","Answered":"-","Closed":"-"},
+]
+ticket_lib.write_rows(rows)
+back = ticket_lib.read_rows()
+assert [r["Ticket"] for r in back] == ["a#1", "b#2"], back
+assert back[0]["Summary"] == rows[0]["Summary"], back[0]
+assert back[0]["Branch"] == "op\\x|y", back[0]
+assert back[0]["Links"] == rows[0]["Links"], back[0]
+# Migration: remove JSON, drop legacy markdown with escaped pipe; read migrates.
+(d / "TICKETS.json").unlink()
+(d / "TICKETS.md").write_text(
+  "# TICKETS.md - legacy\n\n"
+  "| Ticket | Cat | Status | Opened | Branch | Summary | Action | Links | Msg ID | Reminded | Answered | Closed |\n"
+  "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+  "| a#1 | ACTION | open | 2026-01-01 00:00 | - | run a \\| b | go | - | - | - | - | - |\n"
+  "| b#2 | ACTION | open | 2026-01-01 00:00 | - | plain | go | - | - | - | - | - |\n")
+mig = ticket_lib.read_rows()
+assert [r["Ticket"] for r in mig] == ["a#1", "b#2"], mig
+assert mig[0]["Summary"] == "run a | b", mig[0]
+assert (d / "TICKETS.json").exists(), "migration did not write JSON"
+assert (d / "TICKETS.md").exists(), "migration must not delete legacy file"
+print("json round-trip + legacy migration ok")
+PY
+then
+  ok "json storage round-trip + legacy migration"
+else
+  not_ok "json storage round-trip + legacy migration"; cat "$TMP/store.out"
+fi
+rm -rf "$STORE_TMP"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

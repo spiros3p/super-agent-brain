@@ -8,6 +8,9 @@
 .dsh-home/
 /TICKETS.md
 /TICKETS.md.lock
+/TICKETS.json
+/TICKETS.json.lock
+/TICKETS.json.tmp
 __pycache__/
 *.pyc
 .env
