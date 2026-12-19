@@ -195,6 +195,40 @@ else
 fi
 rm -rf "$STORE_TMP"
 
+# 6. Corrupt TICKETS.json: quarantined (preserved verbatim, never deleted),
+#    loud exit 1, and no silent empty rewrite of the store.
+CORRUPT_TMP="$(mktemp -d /tmp/ticket-lib-corrupt.XXXXXX)"
+printf '{"Ticket": "truncated' >"$CORRUPT_TMP/TICKETS.json"
+if TICKET_STORE="$CORRUPT_TMP" LIBDIR="$HERE" python3 - <<'PY' >"$TMP/corrupt.out" 2>"$TMP/corrupt.err"
+import os, pathlib, sys
+sys.path.insert(0, os.environ.get("LIBDIR", "."))
+import ticket_lib
+d = pathlib.Path(os.environ["TICKET_STORE"])
+ticket_lib.TICKETS = d / "TICKETS.json"
+try:
+    ticket_lib.read_rows()
+except SystemExit as exc:
+    assert exc.code == 1, exc.code
+else:
+    raise SystemExit("read_rows should have exited 1 on corrupt JSON")
+assert not (d / "TICKETS.json").exists(), "corrupt file must be quarantined away, not rewritten empty"
+quarantined = sorted(d.glob("TICKETS.json.corrupt-*"))
+assert len(quarantined) == 1, [p.name for p in d.iterdir()]
+assert len(list(d.iterdir())) == 1, [p.name for p in d.iterdir()]
+assert quarantined[0].read_text() == '{"Ticket": "truncated', "quarantined content must be preserved verbatim"
+print("corrupt json quarantined + loud exit ok")
+PY
+then
+  if grep -qF "corrupt" "$TMP/corrupt.err" && grep -qF "quarantined" "$TMP/corrupt.err"; then
+    ok "corrupt TICKETS.json quarantined with loud failure"
+  else
+    not_ok "corrupt TICKETS.json quarantined with loud failure (stderr)"; cat "$TMP/corrupt.err"
+  fi
+else
+  not_ok "corrupt TICKETS.json quarantined with loud failure"; cat "$TMP/corrupt.out"; cat "$TMP/corrupt.err"
+fi
+rm -rf "$CORRUPT_TMP"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

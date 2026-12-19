@@ -174,12 +174,39 @@ def _read_legacy(path: Path) -> list[dict[str, str]]:
     return rows
 
 
+def _quarantine_corrupt(exc: Exception) -> None:
+    """Rename a corrupt TICKETS.json aside (never delete) and fail loudly.
+
+    Never returns: callers must not fall through to an empty row list or a
+    rewrite, which would silently erase the ticket index.
+    """
+    stamp = now().strftime("%Y%m%dT%H%M%S")
+    dest = TICKETS.parent / f"{TICKETS.name}.corrupt-{stamp}"
+    try:
+        TICKETS.rename(dest)
+        where = f"quarantined to {dest}"
+    except OSError as ren_exc:
+        where = f"quarantine rename failed ({ren_exc})"
+    print(
+        f"ticket_lib: corrupt {TICKETS} ({exc}); {where}; "
+        "refusing to guess ticket state — fix the file and retry",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
+
+
 def read_rows() -> list[dict[str, str]]:
     if TICKETS.suffix == ".json":
         if TICKETS.exists():
-            data = json.loads(TICKETS.read_text())
+            try:
+                data = json.loads(TICKETS.read_text())
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                _quarantine_corrupt(exc)
             if isinstance(data, dict):
                 data = data.get("tickets", [])
+            if not isinstance(data, list):
+                _quarantine_corrupt(ValueError(
+                    f"top-level JSON is {type(data).__name__}, expected list or dict with a tickets list"))
             return [_normalize_row(r) for r in data if isinstance(r, dict)]
         # One-time migration: legacy markdown index next to the JSON path.
         legacy = TICKETS.parent / "TICKETS.md"
