@@ -293,9 +293,11 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   elif ! log_has_ticket "$TICKET"; then
     printf "VIOLATION %s#%s unknown-ticket: '%s' not in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
     BAD=1
-  elif role_name_ok "$ROLE" && ! log_has_role_lane "$LOG" "$TICKET" "$ROLE"; then
+  elif role_name_ok "$ROLE" && ! builder_is_dsh "$BUILDER" && ! log_has_role_lane "$LOG" "$TICKET" "$ROLE"; then
     # Audit is historical: any matching lane dispatch counts (latest-builder
-    # strictness applies at merge time, not retroactively here).
+    # strictness applies at merge time, not retroactively here). dsh brain
+    # PRs are exempt: no executor lane dispatched them (path-scope checked
+    # above), so a lane row can never exist for their ticket.
     printf "VIOLATION %s#%s role-lane-mismatch: Role '%s' has no %s-lane dispatch for ticket '%s'\n" "$repo" "$pr" "$ROLE" "$ROLE" "$TICKET"
     BAD=1
   fi

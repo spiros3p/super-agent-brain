@@ -275,7 +275,11 @@ main_pr_merge() {
     echo "pr-merge: $REPO#$PR Ticket '$TICKET' not in dispatch-log.tsv, refusing (fail closed)" >&2
     return 1
   fi
-  if [ "$ROLE" = "build" ]; then
+  if builder_is_dsh "$BUILDER"; then
+    # dsh/orchestrator brain PR: provenance is the path-scope check above
+    # plus ticket-in-log; no executor lane ran, so no lane row can exist.
+    :
+  elif [ "$ROLE" = "build" ]; then
     # Build needs an actual build-lane dispatch for the ticket; an
     # audits/review/smoke row alone does not prove build provenance.
     if ! log_has_role_lane "$(merge_log_file)" "$TICKET" "build"; then
