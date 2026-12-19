@@ -110,6 +110,13 @@ expect_hit "google-prefix" "google_api_key" "key AIzaabcdefghijklmnopqrstuvwxyz0
 expect_hit "stripe-prefix" "stripe_key" "key sk_""live_abcdefghijklmnopqrstuvwxyz0123"
 expect_hit "gitlab-prefix" "gitlab_token" "token glpat-abcdefghijklmnopqrstuvwxyz01"
 
+# 16b. Prefixes embedded mid-word (no word boundary) must NOT hit.
+expect_clean "ghs-midword-clean" "identifier xghs_abcdefghijklmnopqrstuvwxyz0123 in logs"
+expect_clean "npm-midword-clean" "value anpm_abcdefghijklmnopqrstuvwxyz0123 in config"
+expect_clean "google-midword-clean" "hash xxAIzaabcdefghijklmnopqrstuvwxyz0123 in data"
+expect_clean "ghp-midword-clean" "word aghp_abcDEF1234567890 in text"
+expect_clean "akia-midword-clean" "id XAKIAIOSFODNN7EXAMPLE in report"
+
 # 17. Clean brief still passes with extended patterns.
 expect_clean "clean-extended" "run the build then review the diff"
 

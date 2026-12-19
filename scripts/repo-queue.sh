@@ -40,6 +40,8 @@ QDIR="$STATE/queue"
 LOCK="$STATE/queue.lock"
 HEADER="repo	ticket	lane	task-class	status	enqueued_epoch	updated_epoch	pid"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/queue-lib.sh"
 
 TICKET_RE='^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$'
 
@@ -77,11 +79,7 @@ check_task_class() {
   esac
 }
 
-# Payload file prefix: queue/<repo_slug>__<ticket> where repo_slug replaces
-# every "/" with "__" so two repos sharing a ticket name never collide.
-queue_slug() { # <repo> -> slug with / replaced by __
-  printf '%s' "$1" | sed 's|/|__|g'
-}
+# queue_slug() lives in queue-lib.sh (shared with queue-pump.sh).
 
 queue_prefix() { # <repo> <ticket> -> <qdir>/<slug>__<ticket>
   printf '%s/%s__%s' "$QDIR" "$(queue_slug "$1")" "$2"

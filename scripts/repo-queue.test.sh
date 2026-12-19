@@ -13,6 +13,7 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/svc-a" "$TMP/svc-b"
 cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
+cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
 git init -q "$TMP/svc-a" 2>/dev/null
 git init -q "$TMP/svc-b" 2>/dev/null
