@@ -301,7 +301,14 @@ main_pr_merge() {
     echo "pr-merge: $REPO#$PR Ticket '$TICKET' not in dispatch-log.tsv, refusing (fail closed)" >&2
     return 1
   fi
-  if [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
+  if [ "$ROLE" = "build" ]; then
+    # Build needs an actual build-lane dispatch for the ticket; an
+    # audits/review/smoke row alone does not prove build provenance.
+    if ! log_has_role_lane "$(merge_log_file)" "$TICKET" "build"; then
+      echo "pr-merge: $REPO#$PR Role 'build' has no build-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
+      return 1
+    fi
+  else
     if ! log_latest_role_lane_ok "$(merge_log_file)" "$TICKET" "$ROLE"; then
       echo "pr-merge: $REPO#$PR Role '$ROLE' is not the latest builder-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
       return 1
@@ -309,10 +316,6 @@ main_pr_merge() {
   fi
   role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
 
-  EXPLICIT=0
-  if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then
-    EXPLICIT=1
-  fi
   if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
     [ -f "$REVIEW_JSON" ] || { echo "pr-merge: missing $REVIEW_JSON" >&2; return 1; }
     [ -n "$R_AGENT" ] || R_AGENT="$(review_field agent)"
@@ -322,11 +325,16 @@ main_pr_merge() {
     echo "pr-merge: reviewer agent/model unresolved" >&2
     return 1
   fi
-  if [ "$EXPLICIT" = "0" ]; then
-    if ! log_has_review_ticket "$TICKET"; then
-      echo "pr-merge: refusing to stamp default reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review) - pass --reviewer-agent/--reviewer-model explicitly" >&2
-      return 1
-    fi
+  # Explicit --reviewer-* only names the reviewer; it never substitutes for
+  # review-lane dispatch evidence. The review lane runs the read-only plan
+  # agent, so any other agent name is a forged stamp.
+  if [ "$R_AGENT" != "plan" ]; then
+    echo "pr-merge: reviewer agent '$R_AGENT' refused: review lane agent must be 'plan'" >&2
+    return 1
+  fi
+  if ! log_has_review_ticket "$TICKET"; then
+    echo "pr-merge: refusing to stamp reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review)" >&2
+    return 1
   fi
   BUILDER_MODEL="${BUILDER##* / }"
   BF="$(model_family "$BUILDER_MODEL")"

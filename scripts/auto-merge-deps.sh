@@ -4,14 +4,16 @@
 #   * base is dev (A3 is dev-only)
 #   * branch is opencode/<ticket> and the ticket short is admitted
 #     (present in .opencode-exec/dispatch-log.tsv col 7)
-#   * title+body carries a semver patch bump: same major.minor, patch up,
-#     no prerelease suffix; minor/major bumps are refused
+#   * every changed file is a dependency manifest/lockfile, and the PR diff
+#     proves a patch-only bump: every removed/added semver pair in the patch
+#     has same major.minor, patch up, no prerelease (unproven = skip)
 #   * reviewDecision is APPROVED (missing review refused)
 #   * status checks exist AND are all green (empty rollup is missing-ci,
 #     never green; red/pending CI refused)
 #   * additions+deletions <= 50 (default, --max-lines overrides)
-#   * no never-list item in files/title/body (fail-closed skip)
-#   * headRefOid present (merge pins --match-head-commit to reviewed head)
+#   * no never-list item in files/title/body/added diff lines (fail-closed)
+#   * headRefOid present; --apply merges through pr-merge.sh, which re-runs
+#     the footer/role-scope/reviewer-evidence gates and pins the head SHA
 # PR bodies are multi-line (Agents & models footer); all title/body parsing
 # stays inside JSON/python3. No tab/cut row splitting anywhere.
 # Usage:
@@ -20,6 +22,7 @@
 # Env seams (tests/stubs):
 #   GH_BIN        gh binary (default: scripts/gh-agent.sh if executable,
 #                 else gh on PATH)
+#   PR_MERGE_BIN  merge gate binary (default: scripts/pr-merge.sh)
 #   DISPATCH_LOG  overrides --dispatch-log
 # Exit 0 when the scan completes (even if nothing merged); 1 on usage or
 # internal error (gh failure, missing log dir, bad JSON). Per-PR skips
@@ -132,11 +135,17 @@ while IFS= read -r PR_NUM; do
     SKIPPED=$((SKIPPED+1))
     continue
   fi
+  PATCH_FILE="$TMPDIR/pr-$PR_NUM.patch"
+  if ! "$GH_BIN" pr diff "$PR_NUM" "${REPO_ARGS[@]}" >"$PATCH_FILE" 2>/dev/null; then
+    echo "auto-merge-deps: SKIP #$PR_NUM no-patch"
+    SKIPPED=$((SKIPPED+1))
+    continue
+  fi
 
   # Full A3 verdict inside python3 on the raw detail JSON. Stdout is one
   # machine-safe line: READY <branch> <headOid> or SKIP <reason>. Title/body
   # (multi-line, tabs, Agents footer) never leave JSON.
-  VERDICT="$(BASE="$BASE" MAX_LINES="$MAX_LINES" DISPATCH_LOG="$DISPATCH_LOG" DETAIL_FILE="$DETAIL_FILE" python3 <<'PY'
+  VERDICT="$(BASE="$BASE" MAX_LINES="$MAX_LINES" DISPATCH_LOG="$DISPATCH_LOG" DETAIL_FILE="$DETAIL_FILE" PATCH_FILE="$PATCH_FILE" python3 <<'PY'
 import json, os, re
 base = os.environ["BASE"]
 max_lines = int(os.environ["MAX_LINES"])
@@ -231,30 +240,9 @@ if not admitted:
         print("SKIP no-dispatch-log (not-admitted)")
     raise SystemExit(0)
 
-# Patch-only semver on title + multi-line body.
+# Never-list scan over files + title + body + added diff lines.
 title = s(d.get("title", ""))
 body = s(d.get("body", ""))
-vers = re.findall(r"\b(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?\b", title + "\n" + body)
-if len(vers) < 2:
-    print("SKIP not-a-patch-bump (no semver pair)")
-    raise SystemExit(0)
-(aMaj, aMin, aPat, aPre), (bMaj, bMin, bPat, bPre) = vers[0], vers[1]
-if aPre or bPre:
-    print("SKIP refusing-non-patch (invalid/prerelease/rollback)")
-    raise SystemExit(0)
-aMaj, aMin, aPat = int(aMaj), int(aMin), int(aPat)
-bMaj, bMin, bPat = int(bMaj), int(bMin), int(bPat)
-if (aMaj, aMin) != (bMaj, bMin):
-    if aMaj != bMaj:
-        print("SKIP refusing-major-bump")
-    else:
-        print("SKIP refusing-minor-bump")
-    raise SystemExit(0)
-if not bPat > aPat:
-    print("SKIP refusing-non-patch (invalid/prerelease/rollback)")
-    raise SystemExit(0)
-
-# Never-list scan over files + title + body.
 files = d.get("files") or []
 paths = []
 if isinstance(files, list):
@@ -263,19 +251,62 @@ if isinstance(files, list):
             paths.append(str(f.get("path", "")))
         elif isinstance(f, str):
             paths.append(f)
-scan = ("\n".join(paths) + "\n" + title + "\n" + body).lower()
-# Bare keywords match as substrings; legacy wildcards match as regex.
+try:
+    patch_text = open(os.environ["PATCH_FILE"], encoding="utf-8", errors="replace").read()
+except OSError:
+    patch_text = ""
+added_lines = [ln[1:] for ln in patch_text.splitlines()
+               if ln.startswith("+") and not ln.startswith("+++")]
+removed_lines = [ln[1:] for ln in patch_text.splitlines()
+                 if ln.startswith("-") and not ln.startswith("---")]
+scan = ("\n".join(paths) + "\n" + title + "\n" + body + "\n" + "\n".join(added_lines)).lower()
+# Bare keywords match on word boundaries; legacy wildcards match as regex.
 never_bare = ("migration", "terraform", "cloudflare", "wrangler", "stripe",
               "payment", "billing", "gdpr", "pii", "consent", "autonomy.md")
 never_re = (r"schema.*sql", r"destructive.*sql", r"mass[- ]send",
             r"newsletter[- ]send", r"prod.*windmill", r"windmill.*secret",
             r"workspace.*admin", r"production.*merge",
             r"production.*deploy", r"review.*integrity")
-hit = any(k in scan for k in never_bare) or any(
+hit = any(re.search(r"\b" + re.escape(k) + r"\b", scan) for k in never_bare) or any(
     re.search(p, scan) for p in never_re)
 if hit:
     print("SKIP never-list-hit")
     raise SystemExit(0)
+
+# Changed files must all be dependency manifests/lockfiles.
+DEP_FILES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+             "bun.lockb", "Pipfile.lock", "poetry.lock", "go.mod", "go.sum",
+             "Cargo.toml", "Cargo.lock", "Gemfile.lock", "composer.json",
+             "composer.lock"}
+def is_dep_file(p):
+    base = p.rsplit("/", 1)[-1]
+    return base in DEP_FILES or re.fullmatch(r"requirements(-dev)?\.txt", base) is not None
+if not paths or not all(is_dep_file(p) for p in paths):
+    print("SKIP non-dep-files")
+    raise SystemExit(0)
+
+# Patch-only proof from the diff itself: pair removed/added semvers in order.
+SEMVER = re.compile(r"\b(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?\b")
+removed_vers = SEMVER.findall("\n".join(removed_lines))
+added_vers = SEMVER.findall("\n".join(added_lines))
+if not removed_vers or len(removed_vers) != len(added_vers):
+    print("SKIP not-a-patch-bump (unproven from patch)")
+    raise SystemExit(0)
+for (aMaj, aMin, aPat, aPre), (bMaj, bMin, bPat, bPre) in zip(removed_vers, added_vers):
+    if aPre or bPre:
+        print("SKIP refusing-non-patch (invalid/prerelease/rollback)")
+        raise SystemExit(0)
+    aMaj, aMin, aPat = int(aMaj), int(aMin), int(aPat)
+    bMaj, bMin, bPat = int(bMaj), int(bMin), int(bPat)
+    if (aMaj, aMin) != (bMaj, bMin):
+        if aMaj != bMaj:
+            print("SKIP refusing-major-bump")
+        else:
+            print("SKIP refusing-minor-bump")
+        raise SystemExit(0)
+    if not bPat > aPat:
+        print("SKIP refusing-non-patch (invalid/prerelease/rollback)")
+        raise SystemExit(0)
 
 oid = s(d.get("headRefOid", ""))
 if not re.fullmatch(r"[0-9a-fA-F]{4,64}", oid):
@@ -314,7 +345,15 @@ PY
 
   READY=$((READY+1))
   if [ "$APPLY" = "1" ]; then
-    if "$GH_BIN" pr merge "$PR_NUM" --squash --match-head-commit "$V_OID" "${REPO_ARGS[@]}" >/dev/null 2>&1; then
+    PR_MERGE_BIN="${PR_MERGE_BIN:-$ROOT/scripts/pr-merge.sh}"
+    MERGE_REPO="$REPO"
+    if [ -z "$MERGE_REPO" ]; then
+      MERGE_REPO="$("$GH_BIN" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
+    fi
+    if [ -z "$MERGE_REPO" ]; then
+      echo "auto-merge-deps: SKIP #$PR_NUM no-repo-for-pr-merge" >&2
+      SKIPPED=$((SKIPPED+1))
+    elif "$PR_MERGE_BIN" "$MERGE_REPO" "$PR_NUM" >/dev/null 2>&1; then
       echo "auto-merge-deps: MERGED #$PR_NUM $V_BRANCH $V_OID"
       MERGED=$((MERGED+1))
     else

@@ -528,17 +528,37 @@ set -e
 check "merge-configured-base-allowed" "$code" "0"
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-configured-base-merged" "yes" "yes"; else check "merge-configured-base-merged" "missing" "pr merge"; fi
 
-# 10. pr-merge honours --reviewer-agent/--reviewer-model overrides.
+# 10. pr-merge honours --reviewer-agent/--reviewer-model overrides (t1 has
+# build + review dispatch rows, so evidence passes; agent must be plan).
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-15"
 printf 'dev' >"$FAKE_DIR/base-15"
 set +e
-main_pr_merge o/r 15 --reviewer-agent build --reviewer-model custom/m >/dev/null 2>&1; code=$?
+main_pr_merge o/r 15 --reviewer-agent plan --reviewer-model custom/m >/dev/null 2>&1; code=$?
 set -e
 check "merge-reviewer-override-exit" "$code" "0"
 case "$(cat "$FAKE_DIR/edited-body-15")" in
-  *"Reviewer: opencode / build / custom/m"*) check "merge-reviewer-override" "yes" "yes" ;;
-  *) check "merge-reviewer-override" "$(cat "$FAKE_DIR/edited-body-15")" "*Reviewer: opencode / build / custom/m*" ;;
+  *"Reviewer: opencode / plan / custom/m"*) check "merge-reviewer-override" "yes" "yes" ;;
+  *) check "merge-reviewer-override" "$(cat "$FAKE_DIR/edited-body-15")" "*Reviewer: opencode / plan / custom/m*" ;;
 esac
+
+# 10b. Explicit reviewer flags never substitute for review evidence: ticket
+# tdes1 has no review-lane row, so the override merge must refuse.
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: tdes1
+' >"$FAKE_DIR/body-29"
+printf 'dev' >"$FAKE_DIR/base-29"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 29 --reviewer-agent plan --reviewer-model custom/m 2>&1)"; code=$?
+set -e
+check "merge-explicit-no-evidence-refused" "$code" "1"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-explicit-no-evidence-no-merge" "merged" "not-merged"; else check "merge-explicit-no-evidence-no-merge" "yes" "yes"; fi
 
 # 11. pr-merge is idempotent when the reviewer is already correct.
 printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-16"

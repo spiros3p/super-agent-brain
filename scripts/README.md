@@ -30,7 +30,7 @@
 | `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
 | `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.md` |
 | `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder for open tickets and mark 72h tickets `stale` |
-| `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges) |
+| `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges via `pr-merge.sh`; patch-only proven from the PR diff, dep files only) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
