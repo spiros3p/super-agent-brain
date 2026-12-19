@@ -27,9 +27,21 @@ arsenal.
    - Did any lane exhaust its pool? (routing tweak proposal -> ROUTING.md)
    - Did the human ask the same clarification twice? (the answer belongs
      in the brain, not in chat history)
-3. **Write ONE brain-updates PR**: each change with a one-line rationale +
+3. **Probe before adopting (evidence-only v1)**: for each proposed
+   brain/skill/guard change, record three fields: hypothesis (what changes
+   and why), evidence citation (before/after PR or commit, reviewer
+   finding, review-plan file when present, or fresh `run-tests.sh`
+   output), contrast-or-defer (what differed, or defer as unproven).
+   `dispatch-log.tsv` is dispatch metadata, not outcome evidence;
+   `.opencode-exec/<ticket>` state is ephemeral/gitignored, not a ledger.
+   No contrast evidence -> defer; v1 spends no extra probe dispatches.
+4. **Adopt lessons**: lesson candidates noted in PR/review/ticket text at
+   merge become rows in `LESSONS.md` in this run's brain-updates PR
+   (evidence + `recheck-by` required). Prune rows past `recheck-by`:
+   re-prove, renew, or delete.
+5. **Write ONE brain-updates PR**: each change with a one-line rationale +
    the evidence that motivated it. Small, reviewable, honest.
-4. **Report to the human**: 3 lines max - what improved, what needs their
+6. **Report to the human**: 3 lines max - what improved, what needs their
    merge, what you deliberately did NOT touch.
 
 ## Guardrails
@@ -37,5 +49,8 @@ arsenal.
 - `AUTONOMY.md` and the never-list are NEVER self-edited. Proposals only,
   human merge required, always.
 - No change without evidence. "Feels better" is not a rationale.
+- No adoption without the three Probe fields (hypothesis, evidence
+  citation, contrast-or-defer). Missing contrast = deferred, recorded
+  as unproven, never silently dropped.
 - Git history of the brain is the learning history - every improvement is
   visible, attributable, and revertable.

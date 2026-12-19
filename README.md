@@ -6,7 +6,7 @@ A project-agnostic, plug-and-play **multi-repository platform orchestrator works
 
 ## Core Architecture
 
-1. **The Brain (Markdown)** — The platform knowledge base (`AGENTS.md`, `INIT.md`, `ORCHESTRATOR.md`, `ROUTING.md`, `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `ACCESS.md`, `COMMS.md`, `RISK-LOG.md`, `ATTENTION.md`, `DECISIONS/`, `RUNBOOKS/`). It outlives any individual model or coding harness.
+1. **The Brain (Markdown)** — The platform knowledge base (`AGENTS.md`, `INIT.md`, `ORCHESTRATOR.md`, `ROUTING.md`, `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `ACCESS.md`, `COMMS.md`, `RISK-LOG.md`, `LESSONS.md`, `ATTENTION.md`, `DECISIONS/`, `RUNBOOKS/`). It outlives any individual model or coding harness.
 2. **Swappable Seats (Harnesses & Models)** — By default, **dsh** (DeepSeek Harness) runs the orchestrator seat and **opencode** runs isolated per-ticket executor sessions (`build` agent for code edits, read-only `plan` agent for reviews, audits, and decisions). During `SETUP.md`, the agent suggests our default harness and model table (model slugs are not live-probed; treat them as a starting point) and lets you customize any harness, provider, or per-lane model.
 3. **Deterministic Guardrails (`scripts/`)** — Shell and Python scripts enforce single-local execution locks, per-repo review-first queues, pre-dispatch validation (`dispatch-guard.sh`), orchestrator action classification (`orchestrator-governor.sh`), cross-family reviewer diversity and table/lane parity (`check-model-routing.sh`), secret scanning (`check-brief-secrets.sh`), fail-closed PR provenance with per-role path scope (`pr-create.sh`, `pr-merge.sh`, `check-pr-provenance.sh`, `role-scope.sh`), and release gates (`release-guard.sh`).
 4. **Zero Worktrees, Main-Checkout Queued Execution** — Every associated platform repository lives as a plain git clone inside the workspace root (ignored by the workspace's `.gitignore`). Executors attach branch `opencode/<ticket>` directly in each repo's main checkout, serialized per repo via `scripts/repo-queue.sh`.
@@ -126,6 +126,7 @@ All skills needed to initialize, operate, review, and continuously improve the w
 | `ACCESS.md` | Rights matrix and token custody (`~/.config/<workspace-slug>/`) |
 | `COMMS.md` | Optional one-way outbound notification categories and ticket reply protocol |
 | `RISK-LOG.md` | Audit ledger of authoritative `R1/R2/R3` actions and rollback commands |
+| `LESSONS.md` | Evidence-backed lessons adopted by continuous-improvement (probe contrast required) |
 | `ATTENTION.md` | Human decision queue |
 | `TICKETS.example.json` | Format template for gitignored operational `TICKETS.json` (legacy `TICKETS.md` migrates on first read) |
 | `DECISIONS/` | Architecture Decision Records (`ADR-001` through `ADR-011`) |

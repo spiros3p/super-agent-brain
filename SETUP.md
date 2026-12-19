@@ -62,6 +62,7 @@ Follow this script phase by phase.
    - Check credentials without printing keys (`jq 'keys' ~/.local/share/opencode/auth.json` and `gh auth status`). If `gh` is unauthenticated, ask the user to run `gh auth login` in their terminal.
    - If the user chose custom providers outside `opencode-go` / `nvidia`, record `# ALLOWED_PROVIDERS=<comma-separated-providers>` at the top of `scripts/workspace.conf`.
 
+   - **Harness component audit** (present/absent per component; absent = record the gap, do not invent machinery): system prompt (`AGENTS.md` + skills), guardrails (`scripts/` gates), memory (brain markdown + `LESSONS.md`), tool guidance (`.agents/tools/`, `ROUTING.md`), subagents (lanes in `opencode/models/`), skills (`.agents/skills/`), scripts (`scripts/`), plugins (none shipped in this template - known gap).
 ---
 
 ## Phase 3 - Platform Mission & Business Invariants
