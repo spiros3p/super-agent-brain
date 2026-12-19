@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 TICKETS = ROOT / "TICKETS.json"
-LEGACY_TICKETS = ROOT / "TICKETS.md"
 LOCK = ROOT / "TICKETS.json.lock"
 
 
