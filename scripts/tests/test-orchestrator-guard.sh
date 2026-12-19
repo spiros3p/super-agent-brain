@@ -10,7 +10,12 @@ JOBS="$HERE/orchestrator-jobs.sh"
 
 export ORCHESTRATOR_JOBS_FILE="$(mktemp /tmp/orchestrator-jobs-test.XXXXXX.tsv)"
 export OPENCODE_EXEC_STATE="$(mktemp -d /tmp/orchestrator-gov-test.XXXXXX)"
-trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"; rm -rf "$OPENCODE_EXEC_STATE"' EXIT INT TERM
+export GOVERNOR_ALLOW_TESTS=1
+FORGED_STATE="$(mktemp -d /tmp/orchestrator-gov-forged.XXXXXX)"
+trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"; rm -rf "$OPENCODE_EXEC_STATE" "$FORGED_STATE"' EXIT INT TERM
+# Forged log: a build row minted outside the real dispatch log.
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$FORGED_STATE/dispatch-log.tsv"
+printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\tforged-ticket-1\tbuild\t-\n' >>"$FORGED_STATE/dispatch-log.tsv"
 # Governor evidence log: build rows for the tickets allowed to merge/transport.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
 for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0; do
@@ -64,6 +69,12 @@ expect_exit "read-only-ticketless-allowed" 0 pat:ALLOW \
 # 6b3. missing dispatch log denies merge (fail closed, no evidence).
 expect_exit "merge-missing-log-denied" 64 pat:DENY \
   env OPENCODE_EXEC_STATE=/nonexistent-gov-state bash "$GOVERNOR" --action merge --ticket windmill-users
+# 6b3b. forged state dir ignored without GOVERNOR_ALLOW_TESTS=1 (denied);
+# honoured with it (allowed). Pins audit2 #1: env must not mint evidence.
+expect_exit "merge-forged-state-ignored" 64 pat:"no build dispatch-log evidence for ticket forged-ticket-1" \
+  env -u GOVERNOR_ALLOW_TESTS OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
+expect_exit "merge-forged-state-testmode" 0 pat:ALLOW \
+  env GOVERNOR_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
 # 6b4. transport without ticket denied at the evidence gate.
 expect_exit "transport-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action transport
