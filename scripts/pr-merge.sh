@@ -1,6 +1,6 @@
 #!/bin/sh
 # Merge a PR via the agent token after stamping the reviewer into the footer.
-# Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]
+# Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
 # line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
 # the brain-markdown allowlist (or its file list cannot be fetched), the
@@ -228,12 +228,13 @@ model_family() { # <model>: lowercase family prefix after provider (claude, muse
 }
 
 main_pr_merge() {
-  REPO=""; PR=""; R_AGENT=""; R_MODEL=""
+  REPO=""; PR=""; R_AGENT=""; R_MODEL=""; EXPECT_HEAD=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reviewer-agent) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-agent needs a value" >&2; return 64; }; R_AGENT="$2"; shift 2 ;;
       --reviewer-model) [ $# -ge 2 ] || { echo "pr-merge: --reviewer-model needs a value" >&2; return 64; }; R_MODEL="$2"; shift 2 ;;
-      -h|--help) echo "usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>]"; return 0 ;;
+      --expect-head) [ $# -ge 2 ] || { echo "pr-merge: --expect-head needs a value" >&2; return 64; }; EXPECT_HEAD="$2"; shift 2 ;;
+      -h|--help) echo "usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]"; return 0 ;;
       --*) echo "pr-merge: unknown arg $1" >&2; return 64 ;;
       *)
         if [ -z "$REPO" ]; then REPO="$1";
@@ -260,6 +261,10 @@ main_pr_merge() {
   HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
+    return 1
+  fi
+  if [ -n "$EXPECT_HEAD" ] && [ "$EXPECT_HEAD" != "$HEAD_SHA" ]; then
+    echo "pr-merge: $REPO#$PR head moved since scan (expected $EXPECT_HEAD, now $HEAD_SHA), refusing (fail closed)" >&2
     return 1
   fi
   if [ "$BASE" = "production" ]; then
@@ -301,7 +306,14 @@ main_pr_merge() {
     echo "pr-merge: $REPO#$PR Ticket '$TICKET' not in dispatch-log.tsv, refusing (fail closed)" >&2
     return 1
   fi
-  if [ "$ROLE" = "designer" ] || [ "$ROLE" = "tester" ]; then
+  if [ "$ROLE" = "build" ]; then
+    # Build needs an actual build-lane dispatch for the ticket; an
+    # audits/review/smoke row alone does not prove build provenance.
+    if ! log_has_role_lane "$(merge_log_file)" "$TICKET" "build"; then
+      echo "pr-merge: $REPO#$PR Role 'build' has no build-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
+      return 1
+    fi
+  else
     if ! log_latest_role_lane_ok "$(merge_log_file)" "$TICKET" "$ROLE"; then
       echo "pr-merge: $REPO#$PR Role '$ROLE' is not the latest builder-lane dispatch for ticket '$TICKET' in dispatch-log.tsv, refusing (fail closed)" >&2
       return 1
@@ -309,10 +321,6 @@ main_pr_merge() {
   fi
   role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
 
-  EXPLICIT=0
-  if [ -n "$R_AGENT" ] && [ -n "$R_MODEL" ]; then
-    EXPLICIT=1
-  fi
   if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
     [ -f "$REVIEW_JSON" ] || { echo "pr-merge: missing $REVIEW_JSON" >&2; return 1; }
     [ -n "$R_AGENT" ] || R_AGENT="$(review_field agent)"
@@ -322,11 +330,16 @@ main_pr_merge() {
     echo "pr-merge: reviewer agent/model unresolved" >&2
     return 1
   fi
-  if [ "$EXPLICIT" = "0" ]; then
-    if ! log_has_review_ticket "$TICKET"; then
-      echo "pr-merge: refusing to stamp default reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review) - pass --reviewer-agent/--reviewer-model explicitly" >&2
-      return 1
-    fi
+  # Explicit --reviewer-* only names the reviewer; it never substitutes for
+  # review-lane dispatch evidence. The review lane runs the read-only plan
+  # agent, so any other agent name is a forged stamp.
+  if [ "$R_AGENT" != "plan" ]; then
+    echo "pr-merge: reviewer agent '$R_AGENT' refused: review lane agent must be 'plan'" >&2
+    return 1
+  fi
+  if ! log_has_review_ticket "$TICKET"; then
+    echo "pr-merge: refusing to stamp reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review)" >&2
+    return 1
   fi
   BUILDER_MODEL="${BUILDER##* / }"
   BF="$(model_family "$BUILDER_MODEL")"

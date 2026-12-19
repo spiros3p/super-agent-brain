@@ -437,7 +437,7 @@ case "$_off_out" in *"AGENTS.md"*) check "scope-offenders-hides-allowed" "leaked
 # Merge fixtures: dispatch log with build + review rows for ticket t1.
 # Required so the default reviewer stamp has evidence (lane review).
 Tstate="$(mktemp -d)"
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n' >"$Tstate/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 6. pr-merge refuses a body without the footer (no edit, no merge).
@@ -528,17 +528,83 @@ set -e
 check "merge-configured-base-allowed" "$code" "0"
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-configured-base-merged" "yes" "yes"; else check "merge-configured-base-merged" "missing" "pr merge"; fi
 
-# 10. pr-merge honours --reviewer-agent/--reviewer-model overrides.
+# 10. pr-merge honours --reviewer-agent/--reviewer-model overrides (t1 has
+# build + review dispatch rows, so evidence passes; agent must be plan).
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-15"
 printf 'dev' >"$FAKE_DIR/base-15"
 set +e
-main_pr_merge o/r 15 --reviewer-agent build --reviewer-model custom/m >/dev/null 2>&1; code=$?
+main_pr_merge o/r 15 --reviewer-agent plan --reviewer-model custom/m >/dev/null 2>&1; code=$?
 set -e
 check "merge-reviewer-override-exit" "$code" "0"
 case "$(cat "$FAKE_DIR/edited-body-15")" in
-  *"Reviewer: opencode / build / custom/m"*) check "merge-reviewer-override" "yes" "yes" ;;
-  *) check "merge-reviewer-override" "$(cat "$FAKE_DIR/edited-body-15")" "*Reviewer: opencode / build / custom/m*" ;;
+  *"Reviewer: opencode / plan / custom/m"*) check "merge-reviewer-override" "yes" "yes" ;;
+  *) check "merge-reviewer-override" "$(cat "$FAKE_DIR/edited-body-15")" "*Reviewer: opencode / plan / custom/m*" ;;
 esac
+
+# 10b. Explicit reviewer flags never substitute for review evidence: ticket
+# tdes1 has no review-lane row, so the override merge must refuse.
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: tbuild3
+' >"$FAKE_DIR/body-29"
+printf 'dev' >"$FAKE_DIR/base-29"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 29 --reviewer-agent plan --reviewer-model custom/m 2>&1)"; code=$?
+set -e
+check "merge-explicit-no-evidence-refused" "$code" "1"
+case "$out" in *"review evidence"*) check "merge-explicit-no-evidence-message" "yes" "yes" ;; *) check "merge-explicit-no-evidence-message" "$out" "*review evidence*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-explicit-no-evidence-no-merge" "merged" "not-merged"; else check "merge-explicit-no-evidence-no-merge" "yes" "yes"; fi
+
+# 10c. Non-plan reviewer agent refused even with evidence present (t1).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-30"
+printf 'dev' >"$FAKE_DIR/base-30"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 30 --reviewer-agent build --reviewer-model custom/m 2>&1)"; code=$?
+set -e
+check "merge-nonplan-agent-refused" "$code" "1"
+case "$out" in *"must be 'plan'"*) check "merge-nonplan-agent-message" "yes" "yes" ;; *) check "merge-nonplan-agent-message" "$out" "*must be 'plan'*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-nonplan-no-merge" "merged" "not-merged"; else check "merge-nonplan-no-merge" "yes" "yes"; fi
+
+# 10d. Role build with only an audits-lane row refused (build-lane gate).
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: taudit1
+' >"$FAKE_DIR/body-33"
+printf 'dev' >"$FAKE_DIR/base-33"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 33 2>&1)"; code=$?
+set -e
+check "merge-build-audits-only-refused" "$code" "1"
+case "$out" in *"no build-lane dispatch"*) check "merge-build-audits-only-message" "yes" "yes" ;; *) check "merge-build-audits-only-message" "$out" "*no build-lane dispatch*" ;; esac
+
+# 10e. --expect-head pins the scanned head: mismatch refuses, match merges.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-34"
+printf 'dev' >"$FAKE_DIR/base-34"
+printf 'matchsha34' >"$FAKE_DIR/sha-34"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 34 --expect-head wrongsha 2>&1)"; code=$?
+set -e
+check "merge-expect-head-mismatch-refused" "$code" "1"
+case "$out" in *"head moved"*) check "merge-expect-head-mismatch-message" "yes" "yes" ;; *) check "merge-expect-head-mismatch-message" "$out" "*head moved*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-expect-head-mismatch-no-merge" "merged" "not-merged"; else check "merge-expect-head-mismatch-no-merge" "yes" "yes"; fi
+set +e
+out="$(main_pr_merge o/r 34 --expect-head matchsha34 2>&1)"; code=$?
+set -e
+check "merge-expect-head-match-ok" "$code" "0"
 
 # 11. pr-merge is idempotent when the reviewer is already correct.
 printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-16"
@@ -854,7 +920,7 @@ check "pr-create-missing-builderdsh-value" "$c2" "64"
 check "pr-create-missing-repo-value" "$c3" "64"
 
 # Provenance fixtures: ensure dispatch log has ticket t1 (build + review).
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n' >"$Tstate/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 12. provenance passes on a clean footer.

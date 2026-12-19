@@ -13,8 +13,9 @@ trap cleanup EXIT INT TERM
 
 # Dispatch log admits every opencode/<short> branch except the no-ticket one.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
-for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint; do
+for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tbuild\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
+  printf '1763630001\t2026-11-20T00:00:01Z\treview\tplan\topencode-go/glm-5.3-flash\thigh\t%s\treview\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
 done
 
 # Stub gh: fixed PR list + per-PR detail fixtures.
@@ -40,9 +41,22 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
   {"number": 113},
   {"number": 114},
   {"number": 115},
-  {"number": 116}
+  {"number": 116},
+  {"number": 117},
+  {"number": 118}
 ]
 JSON
+  exit 0
+fi
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "diff" ]; then
+  num="${3:-}"
+  old="1.2.3"; new="1.2.4"
+  case "$num" in
+    102) new="1.3.0" ;;
+    103) new="2.0.0" ;;
+  esac
+  printf -- "--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,2 +1,2 @@\n-      \"version\": \"%s\",\n+      \"version\": \"%s\",\n" "$old" "$new"
+  if [ "$num" = "118" ]; then printf -- "+ note: upstream payments wording\n"; fi
   exit 0
 fi
 if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
@@ -74,6 +88,8 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
     114) branch="opencode/dep-mass"; files='[{"path":"notes/mass-send.txt"}]'; oid="a114a114a114a114a114a114a114a114a114a114" ;;
     115) branch="opencode/dep-prodwm"; files='[{"path":"windmill/prod_windmill.json"}]'; oid="b115b115b115b115b115b115b115b115b115b115" ;;
     116) branch="opencode/dep-revint"; files='[{"path":"docs/review-integrity.md"}]'; oid="c116c116c116c116c116c116c116c116c116c116" ;;
+    117) branch="opencode/dep-scope"; files='[{"path":"package.json"},{"path":".opencode-scope.json"}]'; oid="d117d117d117d117d117d117d117d117d117d117" ;;
+    118) branch="opencode/dep-payments"; oid="e118e118e118e118e118e118e118e118e118e118" ;;
     *) echo "stub: unknown PR $num" >&2; exit 1 ;;
   esac
   python3 - "$num" "$title" "$body" "$branch" "$oid" "$add" "$dele" "$rev" "$checks" "$files" <<'PY'
@@ -119,6 +135,15 @@ export DISPATCH_LOG="$TMP/dispatch-log.tsv"
 export STUB_MERGED="$TMP/merged.txt"
 : >"$TMP/merged.txt"
 
+# pr-merge stub: merges must route through the gate, never gh directly.
+cat >"$TMP/pr-merge-stub" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s %s %s\n' "${1:-}" "${2:-}" "${3:-}" "${4:-}" >>"$STUB_MERGED"
+EOF
+chmod +x "$TMP/pr-merge-stub"
+export PR_MERGE_BIN="$TMP/pr-merge-stub"
+
 PASS=0; FAIL_COUNT=0
 check_contains() { # <name> <file> <pattern>
   if grep -qF -- "$3" "$2"; then
@@ -158,6 +183,8 @@ check_contains "dry-never-prod-windmill" "$TMP/dry.txt" "SKIP #115 never-list-hi
 check_contains "dry-never-review-integrity" "$TMP/dry.txt" "SKIP #116 never-list-hit"
 check_contains "dry-missing-ci" "$TMP/dry.txt" "SKIP #109 missing-ci"
 check_contains "dry-missing-head-oid" "$TMP/dry.txt" "SKIP #111 missing-head-oid"
+check_contains "dry-non-dep-scope-file" "$TMP/dry.txt" "SKIP #117 non-dep-files"
+check_contains "dry-payments-never-hit" "$TMP/dry.txt" "SKIP #118 never-list-hit"
 check_absent "dry-no-merge-in-dryrun" "$TMP/dry.txt" "MERGED #"
 if [ -s "$TMP/merged.txt" ]; then
   echo "NOT OK: dry-run must not call gh merge:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -176,12 +203,12 @@ check_contains "apply-merged-101" "$TMP/apply.txt" "MERGED #101"
 check_contains "apply-merged-110" "$TMP/apply.txt" "MERGED #110"
 check_contains "apply-still-skips-minor" "$TMP/apply.txt" "SKIP #102 refusing-minor-bump"
 check_contains "apply-still-skips-noci" "$TMP/apply.txt" "SKIP #109 missing-ci"
-if grep -qF "101:a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
-  && grep -qF "110:d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
+if grep -qF "acme/app 101 --expect-head a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
+  && grep -qF "acme/app 110 --expect-head d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
   && [ "$(wc -l <"$TMP/merged.txt")" = "2" ]; then
-  echo "ok: merges pinned to reviewed head oids"; PASS=$((PASS+1))
+  echo "ok: merges routed through pr-merge.sh stub (101+110)"; PASS=$((PASS+1))
 else
-  echo "NOT OK: merged.txt should hold 101+110 with pinned oids, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: merged.txt should hold acme/app 101+110, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
 # 3. empty PR list exits 0 with a clear line.
