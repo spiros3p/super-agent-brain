@@ -4,4 +4,4 @@ Answer first: a lesson enters only with contrast evidence (before/after PR, revi
 
 | date | lesson | evidence | adopted-in | recheck-by | status |
 |---|---|---|---|---|---|
-| 2026-12-19 | Pin the scanned head at merge time; a gate that re-reads state after scanning merges unscanned work | review #7 on PR #7 (CHANGES-REQUESTED probe showed scan→merge TOCTOU) | `scripts/pr-merge.sh` `--expect-head`; `scripts/auto-merge-deps.sh` passes scanned SHA | 2027-06-19 | active |
+| 2026-12-19 | Pin the scanned head at merge time; a gate that re-reads state after scanning merges unscanned work | review of PR #7 (merge-gates-hardening) CHANGES-REQUESTED probe showed scan→merge TOCTOU; closed by `test-pr-provenance.sh` 10e + `auto-merge-deps.test.sh` pinned-head assertions | `scripts/pr-merge.sh` `--expect-head`; `scripts/auto-merge-deps.sh` passes scanned SHA | 2027-06-19 | active |

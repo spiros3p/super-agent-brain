@@ -30,7 +30,7 @@ arsenal.
 3. **Probe before adopting (evidence-only v1)**: for each proposed
    brain/skill/guard change, record three fields: hypothesis (what changes
    and why), evidence citation (before/after PR or commit, reviewer
-   finding, review-plan file when present, or fresh `run-tests.sh`
+   finding, or fresh `run-tests.sh`
    output), contrast-or-defer (what differed, or defer as unproven).
    `dispatch-log.tsv` is dispatch metadata, not outcome evidence;
    `.opencode-exec/<ticket>` state is ephemeral/gitignored, not a ledger.
