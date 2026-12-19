@@ -464,6 +464,11 @@ if [ "$_restored_current" = "$BRANCH" ] && [ -z "$_restored_dirty" ]; then
   case "$RESTORE_BRANCH" in
     ""|opencode/*) RESTORE_BRANCH="$BASE" ;;
   esac
-  git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || true
+  _restore_rc=0
+  git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
+  if [ "$_restore_rc" -ne 0 ]; then
+    echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on $BRANCH" >&2
+    exit 1
+  fi
 fi
 exit "$rc"

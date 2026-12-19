@@ -269,15 +269,17 @@ else
   fi
 fi
 
-# Smoke then batch: --batch requires a prior smoke row for the ticket.
+# Smoke then batch: --batch requires a recent smoke row for the ticket
+# (within 24h; the log has no repo/dir column, so recency is the bound).
 if [ "$BATCH" = "1" ]; then
   case "$LANE" in
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
   LOG_FILE="$ROOT/.opencode-exec/dispatch-log.tsv"
   [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
-  if ! awk -F'\t' -v t="$TICKET" '$3 == "smoke" && $7 == t { found=1 } END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
-    fail "refusing --batch: no smoke row for ticket $TICKET in $LOG_FILE; run smoke first"
+  _smoke_min=$(( $(date +%s) - 86400 ))
+  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" '$3 == "smoke" && $7 == t && ($1+0) >= min { found=1 } END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
+    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET in $LOG_FILE; run smoke first"
   fi
 fi
 

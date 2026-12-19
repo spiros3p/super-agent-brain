@@ -34,6 +34,14 @@ ensure_file() {
   [ -f "$JOBS_FILE" ] || printf '%s\n' "$HEADER" >"$JOBS_FILE"
 }
 
+# Serialize every read-prune-write cycle: two concurrent records must not
+# both observe an empty ledger. Lock lives beside the ledger; released at exit.
+acquire_lock() {
+  command -v flock >/dev/null 2>&1 || fail_state "missing flock (util-linux): cannot lock jobs ledger"
+  exec {JOBS_LOCK_FD}>"$JOBS_FILE.lock"
+  flock "$JOBS_LOCK_FD" || fail_state "cannot acquire jobs ledger lock"
+}
+
 # Drop rows whose recorded pid is dead. Rows without a pid stay active.
 prune_stale() {
   local tmp="$JOBS_FILE.prune.$$"
@@ -83,6 +91,7 @@ case "$CMD" in
     fi
     case "$JOB_ID$TICKET$LANE" in *$'\t'*|*$'\n'*) fail_policy "fields must not contain tabs or newlines" ;; esac
     ensure_file
+    acquire_lock
     prune_stale
     EXISTING="$(active_row || true)"
     if [ -n "$EXISTING" ]; then
@@ -101,6 +110,7 @@ case "$CMD" in
     ;;
   list)
     ensure_file
+    acquire_lock
     prune_stale
     EXISTING="$(active_row || true)"
     if [ -z "$EXISTING" ]; then
@@ -122,7 +132,18 @@ case "$CMD" in
       esac
     done
     ensure_file
+    acquire_lock
     if [ "$CLEAR_ALL" = "1" ]; then
+      # Refuse to free the slot under a live executor; dead rows were the
+      # watchdog's kill-then-clear path, alive rows must clear by job-id.
+      _live=""
+      while IFS=$'\t' read -r _jid _t _l _pid _e _i; do
+        [ -n "${_jid:-}" ] || continue
+        if [ -n "${_pid:-}" ] && [ "$_pid" != "-" ] && kill -0 "$_pid" 2>/dev/null; then
+          _live="$_live $_jid(pid=$_pid)"
+        fi
+      done < <(tail -n +2 "$JOBS_FILE")
+      [ -z "$_live" ] || fail_policy "clear --all refused: live job(s) running:$_live (kill then clear by --job-id)"
       printf '%s\n' "$HEADER" >"$JOBS_FILE"
       echo "orchestrator-jobs: cleared all (slot free)"
       exit 0
