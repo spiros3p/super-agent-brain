@@ -58,6 +58,15 @@ expect_exit "merge-no-evidence-denied" 64 pat:DENY \
   bash "$GOVERNOR" --action merge --ticket ghost-1
 expect_exit "merge-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action merge
+# 6b2. read-only ticketless allowed (stateless checks carve-out, pinned).
+expect_exit "read-only-ticketless-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action read-only
+# 6b3. missing dispatch log denies merge (fail closed, no evidence).
+expect_exit "merge-missing-log-denied" 64 pat:DENY \
+  env OPENCODE_EXEC_STATE=/nonexistent-gov-state bash "$GOVERNOR" --action merge --ticket windmill-users
+# 6b4. transport without ticket denied at the evidence gate.
+expect_exit "transport-no-ticket-denied" 64 pat:evidence \
+  bash "$GOVERNOR" --action transport
 # 6c. transport with non-release ticket denied even with a build row.
 expect_exit "transport-nonrelease-denied" 64 pat:DENY \
   bash "$GOVERNOR" --action transport --ticket windmill-users
