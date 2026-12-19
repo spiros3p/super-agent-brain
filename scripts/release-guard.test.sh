@@ -20,7 +20,7 @@ cleanup() {
     rm -f "$PLAT_LOG"
     rmdir "$PLATFORM_ROOT/.opencode-exec" 2>/dev/null || true
   elif [ -f "$PLAT_LOG" ]; then
-    awk -F'\t' 'NR==1 || $7 !~ /^release-r[0-9]+-v0\.15\.0(-rc1)?$/' "$PLAT_LOG" >"$TMP/clean.tsv" && cat "$TMP/clean.tsv" >"$PLAT_LOG" || true
+    awk -F'\t' 'NR==1 || $7 !~ /^release-r[0-9]+-v0\.15\.0(-[A-Za-z0-9.-]*)?$/' "$PLAT_LOG" >"$TMP/clean.tsv" && cat "$TMP/clean.tsv" >"$PLAT_LOG" || true
   fi
   rm -rf "$TMP"
 }
@@ -162,7 +162,7 @@ R11="$(make_repo r11)"
 T11="release-r11-v0.15.0-rc1"
 write_log_row "$PLAT_LOG" "$T11"
 printf '# Runbook\n\n- step\n' >"$R11/docs/RELEASE_RUNBOOK.md"
-expect_fail "version-rc-arg" "$R11" "prerelease -rc not allowed" "$T11" "v0.15.0-rc1"
+expect_fail "version-rc-arg" "$R11" "prerelease suffix not allowed" "$T11" "v0.15.0-rc1"
 
 # 12. lock root mismatch (committed: guard reads HEAD)
 R12="$(make_repo r12)"; seed_ticket "$R12"
@@ -308,6 +308,24 @@ else
     FAIL_COUNT=$((FAIL_COUNT+1))
   fi
 fi
+
+# 27. version arg with -beta suffix rejected (any prerelease, not just -rc)
+R27="$(make_repo r27)"
+T27="release-r27-v0.15.0-beta.1"
+write_log_row "$PLAT_LOG" "$T27"
+printf '# Runbook\n\n- step\n' >"$R27/docs/RELEASE_RUNBOOK.md"
+expect_fail "version-beta-arg" "$R27" "prerelease suffix not allowed" "$T27" "v0.15.0-beta.1"
+
+# 28. large rename range still caught (name-status output exceeds pipe buffer;
+# the old `git diff | grep -q .` pipeline died 141 under pipefail and continued).
+R28="$(make_repo r28)"; seed_ticket "$R28"
+mkdir -p "$R28/olddir"
+python3 -c "import pathlib; [pathlib.Path('$R28/olddir/f%05d.txt'%i).write_text('x\n') for i in range(5000)]"
+git -C "$R28" add -A; git -C "$R28" commit -qm "base+bulk"
+git -C "$R28" update-ref refs/remotes/origin/dev HEAD
+git -C "$R28" mv olddir newdir
+git -C "$R28" commit -qm "bulk rename"
+expect_fail "large-rename-range" "$R28" "rename/copy not allowed"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
