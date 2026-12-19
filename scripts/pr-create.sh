@@ -59,7 +59,7 @@ ORCH_MODEL="${OPENCODE_ORCHESTRATOR_MODEL:-${DEF_PROV:+ $DEF_PROV/$DEF_MOD}}"
 ORCH_MODEL="${ORCH_MODEL# }"
 ORCH_MODEL="${ORCH_MODEL:-opencode-go/deepseek-v4.1-flash}"
 ORCH_VARIANT="${OPENCODE_ORCHESTRATOR_VARIANT:-${DEF_EFF:-high}}"
-TICKET="${OPENCODE_TICKET:-${PR_TICKET:-not recorded}}"
+TICKET="${OPENCODE_TICKET:-${PR_TICKET:-}}"
 
 dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are all brain markdown
   _dsc_mb="$(git merge-base "refs/remotes/origin/$1" HEAD 2>/dev/null)" || {
@@ -293,6 +293,14 @@ else
     exit 64
   fi
   BUILDER="opencode / ${OPENCODE_AGENT} / ${OPENCODE_MODEL}"
+fi
+# Fail closed on an unresolved ticket: stamping 'Ticket: not recorded'
+# mints a PR that can never merge (merge requires the ticket in the
+# dispatch log). The executor wrapper exports OPENCODE_TICKET; manual
+# (dsh brain-only) runs must set OPENCODE_TICKET or PR_TICKET explicitly.
+if [ -z "$(printf '%s' "$TICKET" | tr -d '[:space:]')" ] || [ "$TICKET" = "not recorded" ]; then
+  echo "pr-create: ticket unresolved (set OPENCODE_TICKET or PR_TICKET); refusing to stamp 'Ticket: not recorded'" >&2
+  exit 64
 fi
 role_scope_check "$BASE" || exit 1
 

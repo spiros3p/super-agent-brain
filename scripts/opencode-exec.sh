@@ -470,5 +470,10 @@ if [ "$_restored_current" = "$BRANCH" ] && [ -z "$_restored_dirty" ]; then
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on $BRANCH" >&2
     exit 1
   fi
+elif [ "$_restored_current" = "$BRANCH" ]; then
+  # Dirty finish (normal for build agents): restore skipped, but never
+  # silent — the next dispatch would otherwise die on an unexplained
+  # dirty tree / wrong branch. Executor exit code is preserved.
+  echo "opencode-exec: WARN: checkout left on $BRANCH in $REAL_DIR (uncommitted changes after run); branch restore skipped — commit, stash, or check out manually before the next dispatch" >&2
 fi
 exit "$rc"

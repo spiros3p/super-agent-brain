@@ -195,6 +195,76 @@ else
 fi
 rm -rf "$STORE_TMP"
 
+# 6. Corrupt TICKETS.json: quarantined (preserved verbatim, never deleted),
+#    loud exit 1, and no silent empty rewrite of the store.
+CORRUPT_TMP="$(mktemp -d /tmp/ticket-lib-corrupt.XXXXXX)"
+printf '{"Ticket": "truncated' >"$CORRUPT_TMP/TICKETS.json"
+if TICKET_STORE="$CORRUPT_TMP" LIBDIR="$HERE" python3 - <<'PY' >"$TMP/corrupt.out" 2>"$TMP/corrupt.err"
+import os, pathlib, sys
+sys.path.insert(0, os.environ.get("LIBDIR", "."))
+import ticket_lib
+d = pathlib.Path(os.environ["TICKET_STORE"])
+ticket_lib.TICKETS = d / "TICKETS.json"
+try:
+    ticket_lib.read_rows()
+except SystemExit as exc:
+    assert exc.code == 1, exc.code
+else:
+    raise SystemExit("read_rows should have exited 1 on corrupt JSON")
+assert not (d / "TICKETS.json").exists(), "corrupt file must be quarantined away, not rewritten empty"
+quarantined = sorted(d.glob("TICKETS.json.corrupt-*"))
+assert len(quarantined) == 1, [p.name for p in d.iterdir()]
+assert len(list(d.iterdir())) == 1, [p.name for p in d.iterdir()]
+assert quarantined[0].read_text() == '{"Ticket": "truncated', "quarantined content must be preserved verbatim"
+# Dict without a 'tickets' key is a non-list top level: quarantine it too —
+# reading it as [] would let the next write silently erase the object.
+(d / "TICKETS.json").write_text('{"foo": "bar"}')
+try:
+    ticket_lib.read_rows()
+except SystemExit as exc:
+    assert exc.code == 1, exc.code
+else:
+    raise SystemExit("dict-without-tickets should have exited 1")
+qs = sorted(d.glob("TICKETS.json.corrupt-*"))
+assert len(qs) == 2 and any(p.read_text() == '{"foo": "bar"}' for p in qs), [p.name for p in qs]
+# Rename failure: corrupt file stays in place, still exit 1, message names it.
+import contextlib, io
+(d / "TICKETS.json").write_text('{"Ticket": "truncated')
+orig_rename = pathlib.Path.rename
+def _boom(self, target):
+    raise OSError("forced rename failure")
+pathlib.Path.rename = _boom
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        try:
+            ticket_lib.read_rows()
+        except SystemExit as exc:
+            assert exc.code == 1, exc.code
+        else:
+            raise SystemExit("rename failure should have exited 1")
+finally:
+    pathlib.Path.rename = orig_rename
+assert "quarantine rename failed" in err.getvalue(), err.getvalue()
+assert (d / "TICKETS.json").read_text() == '{"Ticket": "truncated', "unrenamed corrupt file must stay in place"
+# Valid dict-with-tickets shape still reads normally after the .get change.
+(d / "TICKETS.json").write_text('{"tickets": [{"Ticket": "x#1", "Summary": "hi"}]}')
+rows = ticket_lib.read_rows()
+assert [r["Ticket"] for r in rows] == ["x#1"], rows
+assert len(list(d.glob("TICKETS.json.corrupt-*"))) == 2
+print("corrupt json quarantined + loud exit ok")
+PY
+then
+  if grep -qF "corrupt" "$TMP/corrupt.err" && grep -qF "quarantined" "$TMP/corrupt.err"; then
+    ok "corrupt TICKETS.json quarantined with loud failure"
+  else
+    not_ok "corrupt TICKETS.json quarantined with loud failure (stderr)"; cat "$TMP/corrupt.err"
+  fi
+else
+  not_ok "corrupt TICKETS.json quarantined with loud failure"; cat "$TMP/corrupt.out"; cat "$TMP/corrupt.err"
+fi
+rm -rf "$CORRUPT_TMP"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -353,6 +353,32 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-restore-fail >/dev/null 2>&1 || true
 
+# (m) dirty finish: restore skipped loudly (WARN names branch + dir),
+# executor exit code preserved, checkout visibly stranded on ticket branch.
+cat >"$TMP/stub-dirty.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'dirty-change\n' >>file.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-dirty.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+if OPENCODE_BIN="$TMP/stub-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-dirty-warn --dir "$SVC" --task-class planning -- "dirty finish check" >/dev/null 2>"$TMP/dirty-warn.err"; then
+  dirty_rc=0
+else
+  dirty_rc=$?
+fi
+if [ "$dirty_rc" -eq 0 ] && [ "$(cur "$SVC")" = "opencode/t-dirty-warn" ] \
+    && grep -qF "WARN" "$TMP/dirty-warn.err" && grep -qF "opencode/t-dirty-warn" "$TMP/dirty-warn.err" \
+    && grep -qF "$SVC" "$TMP/dirty-warn.err" && grep -qF "uncommitted" "$TMP/dirty-warn.err"; then
+  echo "ok: dirty-finish-warns-and-strands-loudly"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty-finish rc=$dirty_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/dirty-warn.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-dirty-warn >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -147,6 +147,18 @@ out="$(env -u OPENCODE_AGENT -u OPENCODE_MODEL \
 set -e
 check "pr-create-missing-both-refused" "$code" "64"
 
+# 3b. pr-create fails closed when no ticket is resolvable (never stamps 'not recorded').
+set +e
+out="$(env -u OPENCODE_TICKET -u PR_TICKET OPENCODE_AGENT=build OPENCODE_MODEL=opencode-go/muse-spark-1.3-contributor \
+  bash "$HERE/pr-create.sh" --repo o/r --base dev --head opencode/t --title x --body y 2>&1)"; code=$?
+set -e
+check "pr-create-missing-ticket-refused" "$code" "64"
+case "$out" in *OPENCODE_TICKET*) check "pr-create-missing-ticket-names-env" "yes" "yes" ;; *) check "pr-create-missing-ticket-names-env" "$out" "*OPENCODE_TICKET*" ;; esac
+
+# Positive pr-create runs below stamp a ticket footer line (3b pins the
+# fail-closed path); export one for the rest of this file.
+export OPENCODE_TICKET=t1
+
 # 4. pr-create passes the gate and stamps a lane-label builder via GH_AGENT.
 cat >"$Tworking/fake-create.sh" <<'FAKEC'
 #!/bin/sh
