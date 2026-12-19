@@ -95,6 +95,7 @@ export FAKE_DIR FAKE_LOG
 source "$HERE/pr-merge.sh"
 # shellcheck disable=SC1091
 source "$HERE/check-pr-provenance.sh"
+EXPECT_REVIEWER="opencode / $(review_field agent) / $(review_field model)"
 
 # 0. footer_value_of reads only inside the ## Agents & models section (decoy above ignored).
 BODY_DECOY='body
@@ -121,6 +122,8 @@ GOOD_BODY='Fix things
 - Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
 - Ticket: t1
 '
+GOOD_BODY="$(printf '%s' "$GOOD_BODY" | sed "s#- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5#- Reviewer: $EXPECT_REVIEWER#"; printf 'XEND')"
+GOOD_BODY="${GOOD_BODY%XEND}"
 
 # 1. pr-create fails closed without OPENCODE_AGENT.
 set +e
@@ -504,7 +507,7 @@ out="$(main_pr_merge o/r 14 2>&1)"; code=$?
 set -e
 check "merge-reviewer-stamped" "$code" "0"
 check "merge-commit-printed" "$out" "cafef00d"
-EXPECT_REVIEWER="opencode / plan / opencode-go/claude-haiku-5-5"
+# EXPECT_REVIEWER derived above from opencode/models/review.json
 case "$(cat "$FAKE_DIR/edited-body-14")" in
   *"Reviewer: $EXPECT_REVIEWER"*) check "merge-reviewer-replaced" "yes" "yes" ;;
   *) check "merge-reviewer-replaced" "$(cat "$FAKE_DIR/edited-body-14")" "*Reviewer: $EXPECT_REVIEWER*" ;;
@@ -569,7 +572,7 @@ main_pr_merge o/r 17 >/dev/null 2>&1; code=$?
 set -e
 check "merge-append-reviewer-exit" "$code" "0"
 case "$(cat "$FAKE_DIR/edited-body-17")" in
-  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-append-reviewer" "yes" "yes" ;;
+  *"Reviewer: $EXPECT_REVIEWER"*) check "merge-append-reviewer" "yes" "yes" ;;
   *) check "merge-append-reviewer" "$(cat "$FAKE_DIR/edited-body-17")" "*Reviewer: opencode / plan /...*" ;;
 esac
 
