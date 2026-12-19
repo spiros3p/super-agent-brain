@@ -10,7 +10,9 @@
 # Evidence-bound ALLOW: merge requires a build/build-fallback dispatch-log
 # row for --ticket; transport additionally requires a release-<slug>-vX.Y.Z
 # ticket. read-only needs none (stateless checks are often ticketless).
-# Log path: ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/dispatch-log.tsv.
+# Log path: <root>/.opencode-exec/dispatch-log.tsv. OPENCODE_EXEC_STATE is
+# honoured only under GOVERNOR_ALLOW_TESTS=1 (tests), never in production:
+# pointing the evidence log at a forged state dir must not mint ALLOW.
 # This is a pre-check: the governor cannot inspect the actual command, so
 # dispatch-guard.sh / pr-merge.sh / release-guard.sh remain the enforcement
 # points at dispatch, merge, and transport time.
@@ -138,7 +140,11 @@ case "$CLASS" in
       [[ "$TICKET" =~ ^release-[a-z0-9][a-z0-9-]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
         || deny_evidence "transport ticket must match release-<slug>-vX.Y.Z"
     fi
-    GOV_LOG="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-log.tsv"
+    GOV_STATE="$ROOT/.opencode-exec"
+    if [ "${GOVERNOR_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
+      GOV_STATE="$OPENCODE_EXEC_STATE"
+    fi
+    GOV_LOG="$GOV_STATE/dispatch-log.tsv"
     if ! { [ -f "$GOV_LOG" ] && awk -F'\t' -v t="$TICKET" '$3=="build" || $3=="build-fallback" { if ($7==t) f=1 } END { exit !f }' "$GOV_LOG"; }; then
       deny_evidence "no build dispatch-log evidence for ticket $TICKET in $GOV_LOG"
     fi
