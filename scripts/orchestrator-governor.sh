@@ -7,6 +7,13 @@
 #     [--ticket <short>] [--class <task-class>] [--lane <lane>] [--job-id <id>]
 # Categories: read-only, merge, transport (allowed, exit 0);
 #   task, owner-only (denied, exit 64 + executor command template).
+# Evidence-bound ALLOW: merge requires a build/build-fallback dispatch-log
+# row for --ticket; transport additionally requires a release-<slug>-vX.Y.Z
+# ticket. read-only needs none (stateless checks are often ticketless).
+# Log path: ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/dispatch-log.tsv.
+# This is a pre-check: the governor cannot inspect the actual command, so
+# dispatch-guard.sh / pr-merge.sh / release-guard.sh remain the enforcement
+# points at dispatch, merge, and transport time.
 # Free text is fail-closed and NEVER allows: keyword-scanned only to pick
 # the denial class (owner-only on prod/secret-disclosure signals, else
 # task). Mentions of read-only/merge/transport words in free text still
@@ -118,8 +125,27 @@ CTX=""
 [ -n "$TASK_CLASS" ] && CTX="$CTX class=$TASK_CLASS"
 [ -n "$JOB_ID" ] && CTX="$CTX job-id=$JOB_ID"
 
+deny_evidence() { # <msg>
+  echo "orchestrator-governor: DENY: class=$CLASS reason=$1$CTX" >&2
+  echo "orchestrator-governor: evidence required before acting directly; dispatch/record first, then retry" >&2
+  exit 64
+}
+
 case "$CLASS" in
-  read-only|merge|transport)
+  merge|transport)
+    [ -n "$TICKET" ] || deny_evidence "--ticket required for $CLASS evidence"
+    if [ "$CLASS" = "transport" ]; then
+      [[ "$TICKET" =~ ^release-[a-z0-9][a-z0-9-]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || deny_evidence "transport ticket must match release-<slug>-vX.Y.Z"
+    fi
+    GOV_LOG="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-log.tsv"
+    if ! { [ -f "$GOV_LOG" ] && awk -F'\t' -v t="$TICKET" '$3=="build" || $3=="build-fallback" { if ($7==t) f=1 } END { exit !f }' "$GOV_LOG"; }; then
+      deny_evidence "no build dispatch-log evidence for ticket $TICKET in $GOV_LOG"
+    fi
+    echo "orchestrator-governor: ALLOW: class=$CLASS reason=$REASON (dispatch-log evidence for $TICKET)$CTX"
+    exit 0
+    ;;
+  read-only)
     echo "orchestrator-governor: ALLOW: class=$CLASS reason=$REASON$CTX"
     exit 0
     ;;

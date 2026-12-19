@@ -9,7 +9,13 @@ GOVERNOR="$HERE/orchestrator-governor.sh"
 JOBS="$HERE/orchestrator-jobs.sh"
 
 export ORCHESTRATOR_JOBS_FILE="$(mktemp /tmp/orchestrator-jobs-test.XXXXXX.tsv)"
-trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"' EXIT INT TERM
+export OPENCODE_EXEC_STATE="$(mktemp -d /tmp/orchestrator-gov-test.XXXXXX)"
+trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"; rm -rf "$OPENCODE_EXEC_STATE"' EXIT INT TERM
+# Governor evidence log: build rows for the tickets allowed to merge/transport.
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
+for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0; do
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\t%s\tbuild\t-\n' "$gt" >>"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
+done
 
 PASS=0; FAIL_COUNT=0
 expect_exit() { # <name> <want-exit> [pattern] <args...>
@@ -44,9 +50,26 @@ expect_exit "windmill-freetext-denied" 64 pat:Windmill \
 # 5. read-only allowed.
 expect_exit "read-only-allowed" 0 pat:ALLOW \
   bash "$GOVERNOR" --action read-only --ticket wm-1
-# 6. transport allowed.
+# 6. transport allowed (release ticket form + build evidence row).
 expect_exit "transport-allowed" 0 pat:ALLOW \
-  bash "$GOVERNOR" --action transport --ticket rel-1
+  bash "$GOVERNOR" --action transport --ticket release-app-v0.16.0
+# 6b. merge without build evidence denied; merge without ticket denied.
+expect_exit "merge-no-evidence-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action merge --ticket ghost-1
+expect_exit "merge-no-ticket-denied" 64 pat:evidence \
+  bash "$GOVERNOR" --action merge
+# 6b2. read-only ticketless allowed (stateless checks carve-out, pinned).
+expect_exit "read-only-ticketless-allowed" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action read-only
+# 6b3. missing dispatch log denies merge (fail closed, no evidence).
+expect_exit "merge-missing-log-denied" 64 pat:DENY \
+  env OPENCODE_EXEC_STATE=/nonexistent-gov-state bash "$GOVERNOR" --action merge --ticket windmill-users
+# 6b4. transport without ticket denied at the evidence gate.
+expect_exit "transport-no-ticket-denied" 64 pat:evidence \
+  bash "$GOVERNOR" --action transport
+# 6c. transport with non-release ticket denied even with a build row.
+expect_exit "transport-nonrelease-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action transport --ticket windmill-users
 # 7. prod free text denied as owner-only.
 expect_exit "prod-freetext-denied" 64 pat:owner-only \
   bash "$GOVERNOR" --action "merge prod to production" --ticket p-1

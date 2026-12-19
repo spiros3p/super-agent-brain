@@ -1,6 +1,6 @@
 # ORCHESTRATOR_GUARD.md - 3-step loop that enforces the orchestrator boundary
 
-Hard gates, not prose, prevent the orchestrator from drifting into direct task implementation or concurrent local executor runs.
+Hard gates, not prose, prevent the orchestrator from drifting into direct task implementation or concurrent local executor runs. Honest scope: the governor is a **pre-check** — it cannot see the actual command. `dispatch-guard.sh` (dispatch), `pr-merge.sh` (merge), and `release-guard.sh` (transport) are the enforcement points.
 
 ## The loop: classify, dispatch, ledger
 
@@ -8,6 +8,7 @@ Hard gates, not prose, prevent the orchestrator from drifting into direct task i
    `scripts/orchestrator-governor.sh --action <read-only|merge|transport|task|owner-only|free-text> [--ticket <short>] [--class <task-class>] [--lane <lane>] [--job-id <id>]`.
    - Exit `0` (`read-only`, `merge`, `transport`) means act directly.
    - Exit `64` (`task`, `owner-only`, or any free-text description) means stop; output prints the exact executor command template.
+   - Evidence-bound: `merge` ALLOW requires a build/build-fallback row for `--ticket` in `.opencode-exec/dispatch-log.tsv`; `transport` additionally requires a `release-<slug>-vX.Y.Z` ticket. Missing evidence denies (exit 64). `read-only` needs no evidence.
 2. **Dispatch** denied task work — never do it directly:
    - Run `scripts/dispatch-guard.sh` preflight.
    - Launch `scripts/opencode-exec.sh` (local) or `scripts/remote-opencode-exec.sh` (if remote runner is configured and healthy).
