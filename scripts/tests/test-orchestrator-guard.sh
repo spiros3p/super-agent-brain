@@ -154,6 +154,29 @@ expect_exit "jobs-leading-hyphen" 64 pat:kebab-case \
 expect_exit "jobs-newline" 64 pat:kebab-case \
   bash "$JOBS" record --job-id job-bad6 --ticket "$(printf 'a\nb')" --lane build
 
+# 18. clear --all refuses while a recorded PID is alive; per-job clear works.
+expect_exit "record-live-pid" 0 pat:recorded \
+  bash "$JOBS" record --job-id job-live --ticket live-1 --lane build --pid "$$"
+expect_exit "clear-all-live-refused" 64 pat:"live job" \
+  bash "$JOBS" clear --all
+expect_exit "clear-live-by-id" 0 pat:cleared \
+  bash "$JOBS" clear --job-id job-live
+expect_exit "clear-all-empty-ok" 0 pat:"cleared all" \
+  bash "$JOBS" clear --all
+
+# 19. concurrent records: exactly one wins under the ledger lock.
+bash "$JOBS" record --job-id race-a --ticket race-a --lane build >/dev/null 2>&1 & ra=$!
+bash "$JOBS" record --job-id race-b --ticket race-b --lane build >/dev/null 2>&1 & rb=$!
+ca=0; cb=0; wait "$ra" || ca=$?; wait "$rb" || cb=$?
+race_wins=0; [ "$ca" -eq 0 ] && race_wins=$((race_wins+1)); [ "$cb" -eq 0 ] && race_wins=$((race_wins+1))
+if [ "$race_wins" -eq 1 ]; then
+  echo "ok: concurrent-record-one-wins"; PASS=$((PASS+1))
+else
+  echo "NOT OK: concurrent records ca=$ca cb=$cb want exactly one win"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+bash "$JOBS" clear --job-id race-a >/dev/null 2>&1 || true
+bash "$JOBS" clear --job-id race-b >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -330,6 +330,29 @@ run_exec "tester-positive" --lane tester --ticket t-role-ok-t --dir "$SVC" --tas
 grep -qF -- "env lane=tester role=tester" "$STUB_LOG" || { echo "NOT OK: tester run missing OPENCODE_ROLE=tester"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: tester-positive-role-env"; PASS=$((PASS+1))
 
+# (l) branch-restore failure surfaces (exit nonzero + message), never silent.
+REAL_GIT="$(command -v git)"
+mkdir -p "$TMP/fakebin"
+cat >"$TMP/fakebin/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout --quiet main"*) echo "fake-git: restore refused" >&2; exit 1 ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+if PATH="$TMP/fakebin:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-restore-fail --dir "$SVC" --task-class planning -- "restore failure check" >/dev/null 2>"$TMP/restore-fail.err"; then
+  echo "NOT OK: restore-failure should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "could not restore branch main" "$TMP/restore-fail.err"; then
+  echo "ok: restore-failure-surfaces"; PASS=$((PASS+1))
+else
+  echo "NOT OK: restore-failure wrong stderr:"; cat "$TMP/restore-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-restore-fail >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

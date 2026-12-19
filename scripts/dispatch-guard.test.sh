@@ -43,7 +43,8 @@ cat >"$TMP/opencode/models/seo.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/deepseek-v4.1-flash", "variant": "high"}
 EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
-printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tstale-smoke-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
 
 # Main-dir fixtures: workspace.conf + helper copy + two service main dirs.
 cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
@@ -144,11 +145,13 @@ expect_fail "remote-with-dir" "no local dir" --lane build --ticket abc-123 --tas
 # 16. remote build with exact lane model passes (narrow exception, no worktree flag)
 expect_pass "remote-ok" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
 # 17. batch without smoke row fails
-expect_fail "batch-no-smoke" "no smoke row" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
+expect_fail "batch-no-smoke" "no recent (24h) smoke row" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
 # 18. batch with smoke row passes
 expect_pass "batch-ok" --lane build --ticket smoked-ticket --task-class build --dir "$REPO" --batch
 # 19. batch on smoke lane fails
 expect_fail "batch-on-smoke" "--batch on smoke" --lane smoke --ticket smoked-ticket --task-class build --dir "$REPO" --batch
+# 19b. batch with only a stale (>24h) smoke row fails
+expect_fail "batch-stale-smoke" "no recent (24h) smoke row" --lane build --ticket stale-smoke-ticket --task-class build --dir "$REPO" --batch
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
 # 21. platform root passes (brain tickets run at the root)
