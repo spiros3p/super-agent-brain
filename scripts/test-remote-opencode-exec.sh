@@ -1477,8 +1477,14 @@ pr_base_check production >/dev/null 2>&1; code=$?
 set -e
 check "pr-base-production-refused" "$code" "64"
 check "push-classify-pushed" \
-  "$(classify_push_reply "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01" t1)" \
+  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01')" t1)" \
   "pushed"
+check "push-classify-refusal-mentions-branch" \
+  "$(classify_push_reply "refusing to push opencode/t1 abcdef0123456789abcdef0123456789abcdef01" t1)" \
+  "unknown"
+check "push-classify-short-sha-not-pushed" \
+  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0')" t1)" \
+  "unknown"
 check "push-classify-no-changes" \
   "$(classify_push_reply "no changes" t1)" \
   "no-changes"
@@ -1547,7 +1553,7 @@ run_push_state="$(mktemp -d)"
   api_get() { printf '{}'; }
   last_assistant_text() {
     if grep -q "stage all changes" "$RUN_WT_STATE/prompts.txt" 2>/dev/null; then
-      printf 'branch opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'
+      printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'
     else
       printf 'did the work'
     fi
@@ -1646,7 +1652,7 @@ set +e
 # Round 2: remote-verified push, dev-only PR reuse, wrapper branch
 # enforcement, re-run-safe prep.
 check "push-classify-pushed-then-no-changes" \
-  "$(classify_push_reply "branch opencode/t1 abcdef0123456789abcdef0123456789abcdef01 no changes" t1)" \
+  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01\nno changes')" t1)" \
   "pushed"
 check "push-classify-exact-no-changes-trimmed" \
   "$(classify_push_reply "  No Changes  " t1)" \
@@ -1662,9 +1668,10 @@ set +e
 ( remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
 set -e
 check "verify-push-sha-mismatch-rejected" "$code" "1"
-check "verify-short-sha-prefix-ok" \
-  "$(remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0 && printf ok)" \
-  "ok"
+set +e
+( remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0 >/dev/null 2>&1 ); code=$?
+set -e
+check "verify-short-sha-rejected" "$code" "1"
 set +e
 ( remote_sha_of() { printf ''; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 >/dev/null 2>&1 ); code=$?
 set -e
@@ -1700,7 +1707,7 @@ set +e
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'branch opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'; }
+  do_push_commit() { printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'; }
   remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }
   out_tmp="$(mktemp)"
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1

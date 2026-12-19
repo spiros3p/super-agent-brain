@@ -608,10 +608,11 @@ pr_base_check() {
 }
 
 # Classify a push-session reply: no-changes | blocked | pushed | unknown.
-# no-changes is the EXACT reply token (trimmed, case-insensitive): a reply
-# that also carries the opencode/<ticket> branch token is pushed, never a
-# no-op. BLOCKED wins over everything. pushed requires the opencode/<ticket>
-# branch token; anything without it (or with BLOCKED) fails verification.
+# pushed requires the EXACT reply shape the push prompt specifies: one line
+# that is exactly the opencode/<ticket> branch (trimmed) AND a full 40-hex
+# SHA somewhere in the reply. Prose merely mentioning the branch (e.g. a
+# refusal sentence) is NOT pushed. no-changes is the EXACT reply token
+# (trimmed, case-insensitive). BLOCKED wins over everything.
 classify_push_reply() {
   local msg="${1:-}" ticket="${2:-}"
   case "$msg" in
@@ -619,9 +620,14 @@ classify_push_reply() {
   esac
   local branch
   branch="$(maindir_branch_of "$ticket" 2>/dev/null)" || { printf 'unknown'; return 0; }
-  case "$msg" in
-    *"$branch"*) printf 'pushed'; return 0 ;;
-  esac
+  local _line _found_branch=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _line="$(printf '%s' "$_line" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [ "$_line" = "$branch" ]; then _found_branch=1; break; fi
+  done <<<"$msg"
+  if [ "$_found_branch" = "1" ] && printf '%s' "$msg" | grep -qE '[0-9a-f]{40}'; then
+    printf 'pushed'; return 0
+  fi
   local trimmed lowered
   trimmed="$(printf '%s' "$msg" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   lowered="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
@@ -629,13 +635,11 @@ classify_push_reply() {
   printf 'unknown'; return 0
 }
 
-# First hex SHA in a push reply (40-hex full, else 7-40 short).
+# First full 40-hex SHA in a push reply. Short prefixes are never
+# accepted: verification requires the exact remote ref SHA.
 push_sha_of() {
   local msg="${1:-}" sha
   sha="$(printf '%s' "$msg" | grep -oE '[0-9a-f]{40}' | head -n 1 || true)"
-  if [ -z "$sha" ]; then
-    sha="$(printf '%s' "$msg" | grep -oE '[0-9a-f]{7,40}' | head -n 1 || true)"
-  fi
   printf '%s' "$sha"
 }
 
@@ -664,19 +668,11 @@ verify_push_sha() {
   case "$sha" in
     *[!0-9a-fA-F]*) return 1 ;;
   esac
-  local len="${#sha}"
-  [ "$len" -ge 7 ] && [ "$len" -le 40 ] || return 1
+  [ "${#sha}" -eq 40 ] || return 1
   local remote
   remote="$(remote_sha_of "$repo" "$branch")"
   [ -n "$remote" ] || return 1
-  if [ "$len" -eq 40 ]; then
-    [ "$remote" = "$sha" ] && return 0
-    return 1
-  fi
-  case "$remote" in
-    "$sha"*) return 0 ;;
-    *) return 1 ;;
-  esac
+  [ "$remote" = "$sha" ]
 }
 
 # Shared commit+push session in the same clone (agent build). Prints the full
