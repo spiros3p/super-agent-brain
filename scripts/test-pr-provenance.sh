@@ -704,6 +704,29 @@ set -e
 check "merge-dsh-brain-only" "$code" "0"
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-brain-only-merged" "yes" "yes"; else check "merge-dsh-brain-only-merged" "missing" "pr merge"; fi
 
+# 11e2. dsh builder + ticket with NO build row (review row only) merges:
+# the lane-row requirement is executor-only; path-scope + ticket-in-log
+# gate dsh brain PRs. (tdsh1 row appended here; audit 15a2 reuses it.)
+printf '1700000009\t2026-01-01T00:00:09Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\ttdsh1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
+- Reviewer: none yet
+- Ticket: tdsh1
+' >"$FAKE_DIR/body-65"
+printf 'dev' >"$FAKE_DIR/base-65"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-65"
+: >"$FAKE_LOG"
+export FAKE_SHA="dshnorow1"
+set +e
+out="$(main_pr_merge o/r 65 2>&1)"; code=$?
+set -e
+check "merge-dsh-no-build-row" "$code" "0"
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-dsh-no-build-row-merged" "yes" "yes"; else check "merge-dsh-no-build-row-merged" "missing" "pr merge"; fi
+
 # 11f. pr-merge with a dsh builder + scripts/ file refuses, never merges.
 DSHB_NONE='body
 
@@ -1000,6 +1023,42 @@ set +e
 out="$(main_check_provenance o/r 61 2>&1)"; code=$?
 set -e
 check "provenance-dsh-pass" "$code" "0"
+
+# 15a2. dsh builder + review-only ticket passes audit: no executor lane row
+# can exist for dsh-dispatched work (brain path-scope above is the gate).
+# (Audit section re-fixtured the log above, so re-append the tdsh1 row.)
+printf '1700000009\t2026-01-01T00:00:09Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\ttdsh1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: dsh / orchestrator / opencode-go/deepseek-v4.1-flash
+- Role: build
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: tdsh1
+' >"$FAKE_DIR/body-69"
+printf 'AGENTS.md\n' >"$FAKE_DIR/files-69"
+set +e
+out="$(main_check_provenance o/r 69 2>&1)"; code=$?
+set -e
+check "provenance-dsh-no-build-row-pass" "$code" "0"
+case "$out" in *"role-lane-mismatch"*) check "provenance-dsh-no-build-row-line" "mismatch" "absent" ;; *) check "provenance-dsh-no-build-row-line" "yes" "yes" ;; esac
+
+# 15a3. opencode builder + audits-only ticket still trips role-lane-mismatch.
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: taudit1
+' >"$FAKE_DIR/body-79"
+set +e
+out="$(main_check_provenance o/r 79 2>&1)"; code=$?
+set -e
+check "provenance-opencode-no-build-row-fail" "$code" "1"
+case "$out" in *"role-lane-mismatch"*) check "provenance-opencode-no-build-row-line" "yes" "yes" ;; *) check "provenance-opencode-no-build-row-line" "$out" "*role-lane-mismatch*" ;; esac
 
 # 15b. provenance fails a dsh builder with a scripts/ file.
 printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-62"
