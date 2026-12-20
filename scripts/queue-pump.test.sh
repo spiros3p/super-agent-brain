@@ -18,6 +18,7 @@ cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
 cp "$HERE/repo-queue.sh" "$TMP/scripts/repo-queue.sh"
 cp "$HERE/queue-pump.sh" "$TMP/scripts/queue-pump.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
+cp "$HERE/queue-supervisor.sh" "$TMP/scripts/queue-supervisor.sh"
 cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
 cp "$HERE/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
@@ -171,6 +172,11 @@ done
 [ -n "$child_pid" ] || { echo "NOT OK: executor sidecar never appeared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 kill -9 "$pump_pid" 2>/dev/null || true
 wait "$pump_pid" 2>/dev/null || true
+# The supervisor overwrites the sidecar with the executor pid right after
+# spawn; re-read the settled pid before probing liveness.
+sleep 0.5
+new_child="$(cut -f1 "$pidfile" 2>/dev/null || true)"
+[ -n "$new_child" ] && child_pid="$new_child"
 kill -0 "$child_pid" 2>/dev/null || { echo "NOT OK: child died with pump (fixture broken)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 sweep_out="$(bash "$Q" stale-sweep 2>&1)"
 [ "$(row_status svc-a pd1)" = "running" ] \
@@ -188,17 +194,20 @@ case "$probe_out" in
   *) echo "NOT OK: child appears to hold pump lock: $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
 esac
 exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
-# Child finishes (success, but pump is gone so no done,0 marker was written).
+# Child is killed: the supervisor records failed,143 itself, so the sweep
+# BLOCKS (like the live pump path) instead of re-running failed work.
 kill "$child_pid" 2>/dev/null || true
-sleep 0.2
+sleep 0.5
 bash "$Q" stale-sweep >/dev/null 2>&1
-[ "$(row_status svc-a pd1)" = "queued" ] \
-  || { echo "NOT OK: pd1 should requeue after confirmed child death (got [$(row_status svc-a pd1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a pd1)" = "blocked" ] \
+  || { echo "NOT OK: pd1 should block after recorded child failure (got [$(row_status svc-a pd1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] \
   || { echo "NOT OK: second exec ran concurrently"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -f "$pidfile" ] || { echo "NOT OK: sidecar not cleaned on sweep"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$pidfile" ] || { echo "NOT OK: sidecar evidence removed on sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "unblock-pd1" bash "$Q" unblock --repo svc-a --ticket pd1
 expect_pass "pump-after-death" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a pd1)" = "done" ] || { echo "NOT OK: pd1 not done after redrive"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$pidfile" ] || { echo "NOT OK: sidecar left behind after redrive finish"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 8. PID-reuse guard: sidecar points at a LIVE process (this test shell) but
 # with a bogus starttime. kill -0 would say alive; the starttime pin must
@@ -273,6 +282,30 @@ printf -- '--lane\n\nbuild\n' >"$TMP/state/queue/svc-a__bad2.args"
 expect_pass "pump-blank-args" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a bad2)" = "blocked" ] || { echo "NOT OK: bad2 not blocked on blank-line args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite malformed args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 12. pump death while the executor runs to success: the supervisor records
+# done,0 itself, stale-sweep finishes the row, work never re-runs (audit3 #2).
+bash "$Q" enqueue --repo svc-a --ticket pd2 --lane build --task-class build --dir "$TMP/svc-a" --brief "pump death success" >/dev/null
+PUMP_EXEC_SLEEP=2 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>&1 &
+pump_pid=$!
+pidfile2="$TMP/state/queue/svc-a__pd2.running"
+for _ in $(seq 1 100); do [ -f "$pidfile2" ] && break; sleep 0.1; done
+[ -f "$pidfile2" ] || { echo "NOT OK: pd2 sidecar never appeared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+kill -9 "$pump_pid" 2>/dev/null || true
+wait "$pump_pid" 2>/dev/null || true
+# Poll for the supervisor's done,0 marker instead of a fixed sleep.
+for _ in $(seq 1 100); do
+  [ "$(cut -f4 "$pidfile2" 2>/dev/null || true)" = "done,0" ] && break
+  sleep 0.1
+done
+bash "$Q" stale-sweep >/dev/null 2>&1
+[ "$(row_status svc-a pd2)" = "done" ] || { echo "NOT OK: pd2 should be done via supervisor marker (got [$(row_status svc-a pd2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+runs_pd2="$(grep -c -- '--ticket pd2' "$PUMP_EXEC_LOG" || true)"
+[ "$runs_pd2" = "1" ] || { echo "NOT OK: pd2 executor ran $runs_pd2 times (want 1)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$pidfile2" ] || { echo "NOT OK: pd2 sidecar left behind"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+case "$(row_status svc-a pd2)" in
+  done) if [ "$runs_pd2" = "1" ]; then echo "ok: pump-death-success-finishes-once"; PASS=$((PASS+1)); fi ;;
+esac
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

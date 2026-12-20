@@ -107,6 +107,12 @@ git -C "$R2" checkout -qb "opencode/$(ticket_for "$R2")"
 printf '# Runbook\n\n- v0.15.0 step\n' >"$R2/docs/RELEASE_RUNBOOK.md"
 expect_pass "pass-ticket-branch" "$R2"
 
+# 2b. build-fallback row passes (audit3 #4: governor/role-scope accept it).
+R29="$(make_repo r29)"
+printf '1763630000\t2026-11-20T00:00:00Z\tbuild-fallback\tbuild\tnvidia/stepfun-ai/step-5-preview\thigh\t%s\tconfig\t-\n' "$(ticket_for "$R29")" >>"$PLAT_LOG"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$R29/docs/RELEASE_RUNBOOK.md"
+expect_pass "pass-build-fallback" "$R29"
+
 # 3. pass fully committed (clean tree, committed range only allowed files)
 R3="$(make_repo r3)"; seed_ticket "$R3"
 printf '# Runbook\n\n- v0.15.0 step\n' >"$R3/docs/RELEASE_RUNBOOK.md"

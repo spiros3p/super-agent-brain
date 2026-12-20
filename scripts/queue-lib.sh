@@ -9,6 +9,20 @@ queue_slug() { # <repo> -> slug with / replaced by __
   printf '%s' "$1" | sed 's|/|__|g'
 }
 
+# /proc/<pid>/stat -> "<state> <starttime>" (fields 3 and 22). The (comm)
+# field may contain spaces/parens, so whitespace field indexing shifts:
+# parse only the tokens after the LAST ") " (state is token 1 of the rest,
+# starttime token 20). Nonzero when the stat line is missing/short.
+proc_state_start() { # <pid>
+  local stat rest
+  stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+  rest="${stat##*) }"
+  # Word-splitting intentional: the rest is fixed numeric tokens.
+  local -a f=($rest)
+  [ "${#f[@]}" -ge 20 ] || return 1
+  printf '%s %s\n' "${f[0]}" "${f[19]}"
+}
+
 # Process liveness pinned to a Linux /proc starttime, not just kill -0:
 # a dead pid's number can be recycled by an unrelated process. pid_alive
 # <pid> <starttime-field22> -> 0 only when /proc/<pid> exists AND still
@@ -21,6 +35,6 @@ pid_alive() {
   local cur state
   # state (field 3) Z = zombie: dead even though /proc still has an entry
   # (an orphaned child can linger as a zombie until PID 1 reaps it).
-  read -r state cur <<<"$(awk '{print $3, $22}' "/proc/$pid/stat" 2>/dev/null || true)"
+  read -r state cur <<<"$(proc_state_start "$pid" 2>/dev/null || true)"
   [ "$state" != "Z" ] && [ -n "$cur" ] && [ "$cur" = "$start" ]
 }
