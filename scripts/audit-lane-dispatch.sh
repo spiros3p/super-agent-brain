@@ -46,8 +46,11 @@ awk -F'\t' '
 NR==1 && $1=="ts_epoch" { next }
 {
   lane=$3; model=$5; ticket=$7; tc=$8
+  # Reason is col 9 ONLY: cols 10/11 are the optional repo/dir written by
+  # opencode-exec.sh (audit #11). Joining them in made every new row look
+  # reasoned and silently disabled the no-reason guard below. Writers
+  # strip tabs from the reason, so col 9 is the whole reason.
   reason=$9
-  for (i=10; i<=NF; i++) reason=reason "\t" $i
   r=reason; gsub(/^[ \t]+|[ \t]+$/, "", r)
   is_arch=(lane=="architect")
   is_flag=(index(tolower(model), "gemini-4-argon")>0)

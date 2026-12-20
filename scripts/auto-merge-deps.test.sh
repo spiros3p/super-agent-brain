@@ -13,10 +13,13 @@ trap cleanup EXIT INT TERM
 
 # Dispatch log admits every opencode/<short> branch except the no-ticket one.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
-for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments bump-foo-1.2.4; do
+for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments bump-foo-1.2.4 dep-revf1; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tbuild\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
   printf '1763630001\t2026-11-20T00:00:01Z\treview\tplan\topencode-go/glm-5.3-flash\thigh\t%s\treview\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
 done
+# dep-revf1 evidence is build + review-FALLBACK only (strip its review row).
+grep -vP '^\d+\t.*\treview\tplan\t.*\tdep-revf1\t' "$TMP/dispatch-log.tsv" >"$TMP/dl.tmp" && mv "$TMP/dl.tmp" "$TMP/dispatch-log.tsv"
+printf '1763630002\t2026-11-20T00:00:02Z\treview-fallback\tplan\tnvidia/minimaxai/minimax-m3.1-flash\tthinking\tdep-revf1\treview\t-\n' >>"$TMP/dispatch-log.tsv"
 
 # Stub gh: fixed PR list + per-PR detail fixtures.
 cat >"$TMP/gh-stub" <<'EOF'
@@ -44,7 +47,8 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
   {"number": 116},
   {"number": 117},
   {"number": 118},
-  {"number": 119}
+  {"number": 119},
+  {"number": 120}
 ]
 JSON
   exit 0
@@ -92,6 +96,7 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
     117) branch="opencode/dep-scope"; files='[{"path":"package.json"},{"path":".opencode-scope.json"}]'; oid="d117d117d117d117d117d117d117d117d117d117" ;;
     118) branch="opencode/dep-payments"; oid="e118e118e118e118e118e118e118e118e118e118" ;;
     119) branch="opencode/bump-foo-1.2.4"; oid="f119f119f119f119f119f119f119f119f119f119" ;;
+    120) branch="opencode/dep-revf1"; oid="a120a120a120a120a120a120a120a120a120a120" ;;
     *) echo "stub: unknown PR $num" >&2; exit 1 ;;
   esac
   python3 - "$num" "$title" "$body" "$branch" "$oid" "$add" "$dele" "$rev" "$checks" "$files" <<'PY'
@@ -171,6 +176,7 @@ fi
 check_contains "dry-ready-101" "$TMP/dry.txt" "READY #101"
 check_contains "dry-ready-110-multiline" "$TMP/dry.txt" "READY #110"
 check_contains "dry-ready-119-dotted" "$TMP/dry.txt" "READY #119"
+check_contains "dry-ready-120-revf" "$TMP/dry.txt" "READY #120"
 check_contains "dry-would-merge" "$TMP/dry.txt" "WOULD-MERGE"
 check_contains "dry-refuse-minor" "$TMP/dry.txt" "SKIP #102 refusing-minor-bump"
 check_contains "dry-refuse-major" "$TMP/dry.txt" "SKIP #103 refusing-major-bump"
@@ -205,15 +211,17 @@ fi
 check_contains "apply-merged-101" "$TMP/apply.txt" "MERGED #101"
 check_contains "apply-merged-110" "$TMP/apply.txt" "MERGED #110"
 check_contains "apply-merged-119-dotted" "$TMP/apply.txt" "MERGED #119"
+check_contains "apply-merged-120-revf" "$TMP/apply.txt" "MERGED #120"
 check_contains "apply-still-skips-minor" "$TMP/apply.txt" "SKIP #102 refusing-minor-bump"
 check_contains "apply-still-skips-noci" "$TMP/apply.txt" "SKIP #109 missing-ci"
 if grep -qF "acme/app 101 --expect-head a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
   && grep -qF "acme/app 110 --expect-head d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
   && grep -qF "acme/app 119 --expect-head f119f119f119f119f119f119f119f119f119f119" "$TMP/merged.txt" \
-  && [ "$(wc -l <"$TMP/merged.txt")" = "3" ]; then
-  echo "ok: merges routed through pr-merge.sh stub (101+110+119)"; PASS=$((PASS+1))
+  && grep -qF "acme/app 120 --expect-head a120a120a120a120a120a120a120a120a120a120" "$TMP/merged.txt" \
+  && [ "$(wc -l <"$TMP/merged.txt")" = "4" ]; then
+  echo "ok: merges routed through pr-merge.sh stub (101+110+119+120)"; PASS=$((PASS+1))
 else
-  echo "NOT OK: merged.txt should hold acme/app 101+110+119, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: merged.txt should hold acme/app 101+110+119+120, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
 # 3. empty PR list exits 0 with a clear line.

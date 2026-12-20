@@ -159,6 +159,13 @@ expect_fail "batch-crossrepo-smoke-refused" "no recent (24h) smoke row" --lane b
 expect_pass "batch-crossrepo-own-repo-ok" --lane build --ticket crossrepo-ticket --task-class build --dir "$TMP/svc" --batch
 printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tlegacy9-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
 expect_pass "batch-legacy-9col-smoke-ok" --lane build --ticket legacy9-ticket --task-class build --dir "$REPO" --batch
+# 19d. Remote --batch: owner/repo resolves to the workspace dir slug stamped
+# by local smoke rows (conf: repo|...:org/repo.git). Matching slug admits,
+# another repo's slug refuses.
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke1\tbuild\t-\trepo\t%s/repo\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+expect_pass "batch-remote-smoke-ok" --lane build --ticket rsmoke1 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke2\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+expect_fail "batch-remote-crossrepo-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke2 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
 # 21. platform root passes (brain tickets run at the root)

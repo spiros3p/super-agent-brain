@@ -307,11 +307,13 @@ cmd_stale_sweep() {
       #   1. no live executor child (sidecar pid pinned to /proc starttime),
       #   2. no active job-ledger row (would refuse a second local anyway).
       # Otherwise leave the row running: a live executor keeps its claim.
-      local pidfile cp cs cj active_jobs jobs_bin
+      local pidfile cp cs cj _cresult active_jobs jobs_bin jpids jpid jstate
       pidfile="$QDIR/$(queue_slug "$r")__$t.running"
       cp=""; cs=""; cj=""
       if [ -f "$pidfile" ]; then
-        IFS=$'\t' read -r cp cs cj <"$pidfile" || true
+        # 4th field (outcome marker) into a discard var: bare `read a b c`
+        # puts "<c>\t<marker>" into c and breaks the job_id clear below.
+        IFS=$'\t' read -r cp cs cj _cresult <"$pidfile" || true
       fi
       if [ -n "$cp" ] && pid_alive "$cp" "$cs"; then
         echo "repo-queue: sweep skip repo=$r ticket=$t (executor pid=$cp alive after pump death)" >&2
@@ -333,13 +335,26 @@ cmd_stale_sweep() {
           continue
         fi
       fi
+      # Scoped liveness: only THIS ticket's job (sidecar job_id, else any
+      # ledger row for this ticket) blocks the sweep — an unrelated stale
+      # row must not wedge every dead-pump ticket forever. A row blocks
+      # only when its pid is truly alive (kill -0 AND not a zombie; the
+      # ledger's own prune only knows kill -0).
       jobs_bin="$ROOT/scripts/orchestrator-jobs.sh"
-      active_jobs=""
+      jpids=""
       if [ -x "$jobs_bin" ]; then
-        active_jobs="$(bash "$jobs_bin" list 2>/dev/null | tail -n +2 | awk -F'\t' 'NF >= 3 && $1 != ""' || true)"
+        jpids="$(bash "$jobs_bin" list 2>/dev/null | tail -n +2 | awk -F'\t' -v j="$cj" -v t="$t" 'NF >= 4 && (j != "" ? $1 == j : $2 == t) { print $4 }' || true)"
       fi
+      active_jobs=""
+      for jpid in $jpids; do
+        case "$jpid" in ''|*[!0-9]*) continue ;; esac
+        if kill -0 "$jpid" 2>/dev/null; then
+          jstate="$(awk '{print $3}' "/proc/$jpid/stat" 2>/dev/null || true)"
+          [ "$jstate" = "Z" ] || active_jobs="$jpid"
+        fi
+      done
       if [ -n "$active_jobs" ]; then
-        echo "repo-queue: sweep skip repo=$r ticket=$t (active local executor job present)" >&2
+        echo "repo-queue: sweep skip repo=$r ticket=$t (active local executor job pid=$active_jobs present)" >&2
         continue
       fi
       rewrite_status "$r" "$t" "queued" "-"

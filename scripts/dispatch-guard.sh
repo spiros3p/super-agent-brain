@@ -281,7 +281,19 @@ if [ "$BATCH" = "1" ]; then
   [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
   _smoke_repo=""
   if [ "$REMOTE" = "1" ]; then
-    _smoke_repo="$REPO"
+    # Smoke runs are local-only and stamp col 10 with the workspace-relative
+    # main dir. Resolve owner/repo to that dir slug via workspace.conf
+    # (dir|url rows; url ends /owner/repo[.git]). Unresolvable remote-only
+    # repos stay unbound (empty repo matches any stamped row).
+    if [ -r "$ROOT/scripts/workspace.conf" ]; then
+      _smoke_repo="$(awk -F'|' -v want="$REPO" '
+        NF >= 2 {
+          url=$2; sub(/\.git$/, "", url)
+          if (url ~ ("/" want "$") || url ~ (":" want "$")) {
+            d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); print d; exit
+          }
+        }' "$ROOT/scripts/workspace.conf" 2>/dev/null || true)"
+    fi
   elif [ "$REAL_DIR" = "$ROOT" ]; then
     _smoke_repo="platform"
   else
@@ -289,7 +301,7 @@ if [ "$BATCH" = "1" ]; then
   fi
   _smoke_min=$(( $(date +%s) - 86400 ))
   if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
-    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
+    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || repo == "" || $10 == repo) { found=1 }
     END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
     fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
   fi

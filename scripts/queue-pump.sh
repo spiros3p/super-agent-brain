@@ -163,21 +163,36 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # /proc starttime (never the pump's own $$): stale-sweep requeueing a live
   # executor was the audit-#11 double-run window. If the pump dies here, the
   # child still runs and the sidecar + job row keep the ticket un-sweepable.
-  local exec_pid start_ts pidfile exec_code=0 JOB_ID
+  local exec_pid start_ts pidfile exec_code=0 JOB_ID _stat_fields
   JOB_ID="queue-pump-$$-$(date +%s)"
+  # Sidecar path computed BEFORE spawn; written immediately after $! with
+  # bash builtins only (no forks): a kill -9 in a fork window here would
+  # leave a live executor with no sidecar and no job row for stale-sweep
+  # to see (the double-run window).
+  pidfile="$(exec_pidfile "$repo" "$ticket")"
   # Close the pump singleton lock FD in the child: an executor must not
   # inherit it (a dead pump would otherwise leave the lock held by the
   # executor's whole process tree, wedging every future pump). Executor
   # liveness is tracked by the sidecar + jobs ledger, not this lock.
-  bash "$EXEC_BIN" "${ARGS[@]}" -- "$(cat "$brief")" {PUMP_LOCK_FD}>&- &
+  # setsid: the executor leads its own process group so a record-refusal
+  # kill reaches the whole tree (wrapper + opencode), not just the wrapper.
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash "$EXEC_BIN" "${ARGS[@]}" -- "$(cat "$brief")" {PUMP_LOCK_FD}>&- &
+  else
+    bash "$EXEC_BIN" "${ARGS[@]}" -- "$(cat "$brief")" {PUMP_LOCK_FD}>&- &
+  fi
   exec_pid=$!
-  start_ts="$(proc_starttime "$exec_pid")"
-  pidfile="$(exec_pidfile "$repo" "$ticket")"
+  start_ts=""
+  if [ -r "/proc/$exec_pid/stat" ]; then
+    read -ra _stat_fields </proc/"$exec_pid"/stat 2>/dev/null || true
+    start_ts="${_stat_fields[21]:-}"
+  fi
   printf '%s\t%s\t%s\n' "$exec_pid" "$start_ts" "$JOB_ID" >"$pidfile"
 
   if ! bash "$JOBS_BIN" record --job-id "$JOB_ID" --ticket "$ticket" --lane "${lane:-build}" --pid "$exec_pid" >/dev/null; then
-    # Second local somewhere: do not leave our spawned child running loose.
-    kill "$exec_pid" 2>/dev/null || true
+    # Second local somewhere: kill the executor's whole process group
+    # (negative pid; falls back to the wrapper pid) — never leave it loose.
+    kill -TERM -- "-$exec_pid" 2>/dev/null || kill "$exec_pid" 2>/dev/null || true
     wait "$exec_pid" 2>/dev/null || true
     rm -f "$pidfile"
     bash "$QUEUE_BIN" requeue --repo "$repo" --ticket "$ticket" >/dev/null

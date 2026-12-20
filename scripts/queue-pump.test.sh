@@ -51,13 +51,18 @@ cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
 printf '<%s>\n' "$@" >>"${PUMP_EXEC_ARGS_LOG:-/dev/null}"
+if [ -n "${PUMP_EXEC_PIDFILE:-}" ]; then printf '%s' "$$" >"$PUMP_EXEC_PIDFILE"; fi
 if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
 exit 0
 EOF
 # Logging jobs-ledger wrapper: record argv, delegate to the real ledger.
+# Refuses record when $PUMP_REFUSE_FILE exists (record-refusal test).
 cat >"$TMP/scripts/orchestrator-jobs.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${PUMP_JOBS_LOG:?missing PUMP_JOBS_LOG}"
+if [ -n "${PUMP_REFUSE_FILE:-}" ] && [ -f "$PUMP_REFUSE_FILE" ] && [ "${1:-}" = "record" ]; then
+  echo "orchestrator-jobs stub: refused (second local)" >&2; exit 64
+fi
 exec bash "$(dirname "${BASH_SOURCE[0]}")/orchestrator-jobs.real.sh" "$@"
 EOF
 chmod +x "$TMP/scripts/"*.sh
@@ -174,6 +179,14 @@ case "$sweep_out" in
   *"executor pid=$child_pid alive"*) echo "ok: sweep-skips-live-child"; PASS=$((PASS+1)) ;;
   *) echo "NOT OK: sweep did not name live child: $sweep_out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
 esac
+# 7b. pump singleton lock FD must NOT be inherited by the executor child:
+# while the child still lives (pump dead), a fresh pump acquires the lock
+# and drains-quiet instead of reporting "another pump holds the lock".
+probe_out="$(bash "$PUMP" --root "$TMP" --max 1 2>&1)"
+case "$probe_out" in
+  *"queue drained"*) echo "ok: child-does-not-hold-pump-lock"; PASS=$((PASS+1)) ;;
+  *) echo "NOT OK: child appears to hold pump lock: $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
+esac
 exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
 # Child finishes (success, but pump is gone so no done,0 marker was written).
 kill "$child_pid" 2>/dev/null || true
@@ -205,6 +218,46 @@ printf '999998\t1\tqueue-pump-dead-2\tdone,0\n' >"$TMP/state/queue/svc-a__fin1.r
 bash "$Q" stale-sweep >/dev/null 2>&1
 [ "$(row_status svc-a fin1)" = "done" ] \
   || { echo "NOT OK: fin1 not finished by sweep (got [$(row_status svc-a fin1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# Drain pr1 left queued by section 8 so later sections see an empty queue.
+expect_pass "pump-drain-pr1" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a pr1)" = "done" ] || { echo "NOT OK: pr1 not drained (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 10. jobs record refusal: pump kills the spawned executor TREE (group),
+# requeues, stops. Child pid captured from the stub must be dead after.
+bash "$Q" enqueue --repo svc-a --ticket rr1 --lane build --task-class build --dir "$TMP/svc-a" --brief "refusal" >/dev/null
+export PUMP_REFUSE_FILE="$TMP/refuse-record"
+export PUMP_EXEC_PIDFILE="$TMP/rr1.pid"
+: >"$PUMP_REFUSE_FILE"; rm -f "$PUMP_EXEC_PIDFILE"
+PUMP_EXEC_SLEEP=30 expect_pass "pump-record-refused-stops" bash "$PUMP" --root "$TMP" --max 1
+# The refusal is instant, so the group kill can land before the stub's
+# first line runs; the recorded --pid in the jobs log is the spawned child.
+rr_pid="$(grep -- "--ticket rr1" "$PUMP_JOBS_LOG" | grep -o -- '--pid [0-9]*' | tail -n 1 | awk '{print $2}')"
+[ -n "$rr_pid" ] || rr_pid="$(cat "$PUMP_EXEC_PIDFILE" 2>/dev/null || true)"
+sleep 0.3
+[ -n "$rr_pid" ] || { echo "NOT OK: refusal child never ran"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ -n "$rr_pid" ] && kill -0 "$rr_pid" 2>/dev/null; then
+  rr_state="$(awk '{print $3}' "/proc/$rr_pid/stat" 2>/dev/null || true)"
+  [ "$rr_state" = "Z" ] || { echo "NOT OK: refusal child $rr_pid still alive (group kill failed)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+fi
+[ "$(row_status svc-a rr1)" = "queued" ] || { echo "NOT OK: rr1 not requeued after refusal (got [$(row_status svc-a rr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__rr1.running" ] || { echo "NOT OK: refusal sidecar left behind"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$PUMP_REFUSE_FILE"
+unset PUMP_REFUSE_FILE PUMP_EXEC_PIDFILE
+expect_pass "pump-post-refusal-drains" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a rr1)" = "done" ] || { echo "NOT OK: rr1 not done after refusal cleared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 11. malformed args files block without exec: missing args, blank line.
+bash "$Q" enqueue --repo svc-a --ticket bad1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no args" >/dev/null
+rm -f "$TMP/state/queue/svc-a__bad1.args"
+exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
+expect_pass "pump-missing-args" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a bad1)" = "blocked" ] || { echo "NOT OK: bad1 not blocked on missing args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket bad2 --lane build --task-class build --dir "$TMP/svc-a" --brief "blank args" >/dev/null
+printf -- '--lane\n\nbuild\n' >"$TMP/state/queue/svc-a__bad2.args"
+expect_pass "pump-blank-args" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a bad2)" = "blocked" ] || { echo "NOT OK: bad2 not blocked on blank-line args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite malformed args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
