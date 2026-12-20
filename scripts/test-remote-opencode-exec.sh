@@ -91,6 +91,15 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-architect-fallback-requires-reason" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --architect-reason "blocker build cannot solve" --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
 check "lane-architect-fallback-accepted-with-reason" "$code" "2"
+# --task-class threads through cmd_run (audit3 #1): enum + flagship class gate.
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class architecture --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+check "task-class-architect-accepted" "$code" "2"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class build --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+check "task-class-architect-build-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --task-class bogus --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+check "task-class-bogus-rejected" "$code" "64"
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --task-class fix --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
+check "task-class-fix-accepted" "$code" "2"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
 check "gemini-requires-reason" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --ticket t1 --model opencode-go/minimax-m3.1-flash --architect-reason "x" -- 'do it' 2>&1)"; code=$?
@@ -1534,6 +1543,39 @@ else
   check "run-no-push-suppresses-push" "suppressed" "suppressed"
 fi
 rm -rf "$run_nopush_state"
+# --task-class + architect reason thread end-to-end (audit3 #1): prompt
+# header, dispatch-log task_class/reason columns, and last-run all carry them.
+set +e
+run_tc_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_tc_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { printf '%s' "$6" >"$RUN_WT_STATE/tc.txt"; printf '%s' "$7" >"$RUN_WT_STATE/reason.txt"; }
+  write_last_run() { printf '%s' "$8" >"$RUN_WT_STATE/lr.txt"; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'arch-sid-9'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { printf '%s' "$2" >>"$RUN_WT_STATE/prompts.txt"; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'findings'; }
+  fetch_diff() { printf ''; }
+  cmd_run "owner/repo" --lane architect --task-class architecture --architect-reason "blocker build cannot solve" --ticket t1 --no-push --model opencode-go/minimax-m4 -- "investigate" >/dev/null 2>&1
+); code=$?
+set -e
+check "run-task-class-exit-zero" "$code" "0"
+check "run-task-class-logged" "$(cat "$run_tc_state/tc.txt" 2>/dev/null)" "architecture"
+check "run-task-class-reason-logged" "$(cat "$run_tc_state/reason.txt" 2>/dev/null)" "blocker build cannot solve"
+check "run-task-class-last-run" "$(cat "$run_tc_state/lr.txt" 2>/dev/null)" "architecture"
+case "$(cat "$run_tc_state/prompts.txt" 2>/dev/null)" in
+  *"task-class=architecture"*) check "run-task-class-in-prompt" "yes" "yes" ;;
+  *) check "run-task-class-in-prompt" "$(cat "$run_tc_state/prompts.txt" 2>/dev/null)" "*task-class=architecture*" ;;
+esac
+rm -rf "$run_tc_state"
 # Build run passes push intent: stubbed push session sees the push prompt.
 set +e
 run_push_state="$(mktemp -d)"

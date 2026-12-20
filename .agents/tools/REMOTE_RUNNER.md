@@ -14,7 +14,7 @@ network or behind a TLS/reverse-proxy tunnel.
 ```sh
 scripts/remote-opencode-exec.sh health
 scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-ember-1.1 [--variant high]
-scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 [--variant high] [--no-push] --prompt "<task>"
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 [--variant high] [--task-class <class>] [--no-push] --prompt "<task>"
 scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 -- "<task>"
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```

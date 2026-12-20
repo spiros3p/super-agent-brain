@@ -160,6 +160,9 @@ notes:
     Prep for every run is mandatory (see run): fetch, clean check, safe-attach.
   - run: build/build-fallback plus the read-only audits/architect lanes
     (audits/audits-fallback, architect/architect-fallback; default build).
+    --task-class <class> threads into the prompt header + dispatch log
+    (default build, architecture for architect lanes; flagship/architect
+    runs require architecture|planning|unknown and log their reason).
     Review, planning, decisions lanes (and fallbacks) are rejected
     (exit 64); review/planning/decisions stay local. --ticket is required: every run first
     fetches the repo, then runs a mandatory main-dir prep session at the
@@ -1085,7 +1088,7 @@ cmd_run() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
   REMOTE_LOG_REPO="$repo"
-  local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag="" architect_reason="" no_push=0
+  local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag="" architect_reason="" no_push=0 task_class="" task_class_given=0
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
     case "$1" in
@@ -1117,6 +1120,8 @@ cmd_run() {
       --no-push) no_push=1; shift ;;
       --ticket) ticket_flag="${2:?--ticket needs a value}"; shift 2 ;;
       --ticket=*) ticket_flag="${1#--ticket=}"; shift ;;
+      --task-class) task_class="${2:?--task-class needs a value}"; task_class_given=1; shift 2 ;;
+      --task-class=*) task_class="${1#--task-class=}"; task_class_given=1; shift ;;
       --) shift; prompt="$*"; break ;;
       -h|--help) usage; exit 0 ;;
       -*) echo "remote-opencode-exec: unknown flag $1" >&2; exit 64 ;;
@@ -1154,6 +1159,30 @@ cmd_run() {
   if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
     echo "remote-opencode-exec: refusing --architect-reason/--flagship-reason on non-flagship run (lane=$lane model=$model)" >&2; exit 64
   fi
+  # Task class (parity with local opencode-exec.sh/dispatch-guard.sh): threaded
+  # into the prompt header and every dispatch-log row; defaults preserve the
+  # historical rows (build, architecture for architect lanes).
+  if [ "$task_class_given" = "0" ]; then
+    case "$lane" in
+      architect|architect-*) task_class="architecture" ;;
+      *) task_class="build" ;;
+    esac
+  fi
+  case "$task_class" in
+    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
+    *) echo "remote-opencode-exec: --task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $task_class" >&2; exit 64 ;;
+  esac
+  if [ "$NEEDS_REASON" = "1" ]; then
+    case "$task_class" in
+      architecture|planning|unknown) ;;
+      *) echo "remote-opencode-exec: --task-class must be architecture|planning|unknown for flagship/architect dispatch (got: $task_class)" >&2; exit 64 ;;
+    esac
+  fi
+  # Dispatch-log reason for this run: the architect reason when present (the
+  # audit evidence audit-lane-dispatch.sh checks), else the status string.
+  remote_run_reason() { # <status-or-empty>
+    if [ -n "${architect_reason:-}" ]; then printf '%s' "${architect_reason//$'\t'/ }"; else printf '%s' "$1"; fi
+  }
   local lane_file agent lane_variant variant full_prompt
   lane_file="$(lane_file_of "$lane")"
   [ -f "$lane_file" ] || { echo "remote-opencode-exec: unknown lane: $lane (missing $lane_file)" >&2; exit 64; }
@@ -1175,7 +1204,7 @@ cmd_run() {
   maindir_branch_of "$ticket_flag" >/dev/null || { echo "remote-opencode-exec: run needs --ticket <short> (main-dir prep is mandatory)" >&2; exit 64; }
   maindir_ref_check "$ref" || exit 64
   local header_ticket="$ticket_flag"
-  full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "$prompt")" || exit 64
+  full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$prompt")" || exit 64
   full_prompt="$full_prompt
 Work only in this main checkout directory. Do not commit; leave changes uncommitted for the review handoff."
   check_prompt_for_secrets "$prompt" || exit 64
@@ -1187,10 +1216,10 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   local out dir sid msg diff prep_code=0 wait_code=0
   out="$(fetch_prep_dir_of "$repo" "$ref" "$ticket_flag" "$model" "$variant")" || prep_code=$?
   if [ "$prep_code" -eq 2 ]; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
     exit 2
   elif [ "$prep_code" -ne 0 ]; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason timeout)"
     exit "$prep_code"
   fi
   dir="${out#* }"
@@ -1200,10 +1229,10 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   send_prompt "$sid" "$full_prompt"
   wait_session "$sid" || wait_code=$?
   if [ "$wait_code" -eq 2 ]; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
     exit 2
   elif [ "$wait_code" -ne 0 ]; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason timeout)"
     exit "$wait_code"
   fi
   msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
@@ -1212,7 +1241,7 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   if [ -z "$msg" ]; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "timeout"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason timeout)"
     die "run: empty assistant reply (session $sid)" 1
   fi
   printf '%s\n' "$msg"
@@ -1222,8 +1251,8 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   fi
   # Read-only lanes and --no-push stop here (no commit, no push, no PR).
   if [ "$no_push" -eq 1 ] || ! lane_allows_push "$lane"; then
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" ""
-    write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "")"
+    write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
     return 0
   fi
   # Build lanes: commit+push session in the same clone, verify, open dev PR.
@@ -1233,9 +1262,9 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   push_msg="$(do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
     local push_code=$?
     if [ "$push_code" -eq 2 ]; then
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "blocked"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
     else
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-timeout"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-timeout)"
     fi
     return "$push_code"
   }
@@ -1251,28 +1280,28 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     if ! maindir_verify_branch "$ticket_flag" "$reported_branch" >/dev/null 2>&1; then
       printf '%s\n' "$push_msg" >&2
       echo "remote-opencode-exec: BLOCKED push (wrong branch in push reply, session $LAST_PUSH_SID)" >&2
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
       return 1
     fi
   fi
   case "$push_state" in
     no-changes)
       printf 'no changes (nothing to push)\n'
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "no-changes"
-      write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason no-changes)"
+      write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
       return 0 ;;
     pushed) ;;
     *)
       printf '%s\n' "$push_msg" >&2
       echo "remote-opencode-exec: BLOCKED push (session $LAST_PUSH_SID)" >&2
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
       return 1 ;;
   esac
   push_sha="$(push_sha_of "$push_msg")"
   if [ -z "$push_sha" ]; then
     printf '%s\n' "$push_msg" >&2
     echo "remote-opencode-exec: BLOCKED push (no SHA in push reply, session $LAST_PUSH_SID)" >&2
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
     return 1
   fi
   # Remote verification: the reported SHA must equal
@@ -1280,7 +1309,7 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   if ! verify_push_sha "$repo" "$branch" "$push_sha"; then
     printf '%s\n' "$push_msg" >&2
     echo "remote-opencode-exec: BLOCKED push (remote ref mismatch for $branch sha $push_sha, session $LAST_PUSH_SID)" >&2
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
     return 1
   fi
   pr_base="dev"
@@ -1295,18 +1324,18 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     pr_url="$(OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")" || pr_code=$?
     if [ "$pr_code" -ne 0 ]; then
       echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
-      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
       return 1
     fi
   fi
   if [ -z "$pr_url" ]; then
     echo "remote-opencode-exec: BLOCKED push (PR creation failed for $pr_head)" >&2
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "push-blocked"
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
     return 1
   fi
   printf 'branch %s sha %s\nPR %s\n' "$branch" "$push_sha" "$pr_url"
-  log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "build" "pushed $push_sha $pr_url"
-  write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "build"
+  log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "pushed $push_sha $pr_url")"
+  write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
 }
 
 cmd_review_handoff() {

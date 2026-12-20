@@ -13,7 +13,34 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 JOBS_FILE="${ORCHESTRATOR_JOBS_FILE:-$ROOT/.opencode-exec/orchestrator-jobs.tsv}"
-HEADER="job_id	ticket	lane	pid	started_epoch	started_iso"
+HEADER="job_id	ticket	lane	pid	started_epoch	started_iso	pid_starttime"
+# Shared /proc liveness (queue-lib.sh: pid_alive/proc_state_start). Sourcing
+# is side-effect free; when absent, job_pid_alive falls back to a zombie check.
+if [ -f "$ROOT/scripts/queue-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/queue-lib.sh"
+fi
+
+# Liveness for a ledger row: with a recorded starttime, pin pid+starttime
+# (a recycled PID or a zombie reads dead); legacy rows without one fall back
+# to kill -0 plus the zombie check. Rows without a pid stay active (caller
+# handles pid "-" before calling).
+job_pid_alive() { # <pid> <pid_starttime-or-empty>
+  local pid="$1" pstart="${2:-}"
+  if [ -n "$pstart" ] && type pid_alive >/dev/null 2>&1; then
+    pid_alive "$pid" "$pstart"
+    return $?
+  fi
+  kill -0 "$pid" 2>/dev/null || return 1
+  local state=""
+  if type proc_state_start >/dev/null 2>&1; then
+    state="$(proc_state_start "$pid" 2>/dev/null | awk '{print $1}' || true)"
+  else
+    state="$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || true)"
+  fi
+  # Empty state = the pid vanished mid-check: read dead, never alive.
+  [ -n "$state" ] && [ "$state" != "Z" ]
+}
 
 usage() {
   cat <<EOF >&2
@@ -36,28 +63,40 @@ ensure_file() {
 
 # Serialize every read-prune-write cycle: two concurrent records must not
 # both observe an empty ledger. Lock lives beside the ledger; released at exit.
+# The ledger directory is created BEFORE the lock file is opened; the header
+# itself is written by ensure_file only after the lock is held, so two
+# concurrent first records cannot truncate each other's rows.
 acquire_lock() {
   command -v flock >/dev/null 2>&1 || fail_state "missing flock (util-linux): cannot lock jobs ledger"
+  mkdir -p "$(dirname "$JOBS_FILE")"
   exec {JOBS_LOCK_FD}>"$JOBS_FILE.lock"
   flock "$JOBS_LOCK_FD" || fail_state "cannot acquire jobs ledger lock"
 }
 
-# Drop rows whose recorded pid is dead. Rows without a pid stay active.
+# Drop rows whose recorded pid is dead (zombie or recycled-PID aware via
+# job_pid_alive). Rows without a pid stay active. Legacy 6-column rows read
+# pid_starttime as empty and keep the zombie-aware fallback.
 prune_stale() {
   local tmp="$JOBS_FILE.prune.$$"
   local header_line
   header_line="$(head -n 1 "$JOBS_FILE")"
+  # Normalize a legacy 6-column (or blank bootstrap) header to the current
+  # schema under the lock; rows below may carry the trailing starttime.
+  case "$header_line" in
+    "$HEADER") ;;
+    *) header_line="$HEADER" ;;
+  esac
   printf '%s\n' "$header_line" >"$tmp"
-  tail -n +2 "$JOBS_FILE" | while IFS=$'\t' read -r jid ticket lane pid epoch iso; do
+  tail -n +2 "$JOBS_FILE" | while IFS=$'\t' read -r jid ticket lane pid epoch iso pstart; do
     [ -n "${jid:-}" ] || continue
     if [ -n "${pid:-}" ] && [ "$pid" != "-" ]; then
-      if kill -0 "$pid" 2>/dev/null; then
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" >>"$tmp"
+      if job_pid_alive "$pid" "${pstart:-}"; then
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp"
       else
         echo "orchestrator-jobs: pruned stale job_id=$jid ticket=$ticket pid=$pid" >&2
       fi
     else
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" >>"$tmp"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp"
     fi
   done
   mv "$tmp" "$JOBS_FILE"
@@ -90,8 +129,8 @@ case "$CMD" in
       [[ "$PID" =~ ^[0-9]+$ ]] || fail_policy "--pid must be numeric: $PID"
     fi
     case "$JOB_ID$TICKET$LANE" in *$'\t'*|*$'\n'*) fail_policy "fields must not contain tabs or newlines" ;; esac
-    ensure_file
     acquire_lock
+    ensure_file
     prune_stale
     EXISTING="$(active_row || true)"
     if [ -n "$EXISTING" ]; then
@@ -105,19 +144,23 @@ case "$CMD" in
     fi
     TS_EPOCH="$(date +%s)"
     TS_ISO="$(date -u +%FT%TZ)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$JOB_ID" "$TICKET" "$LANE" "$PID" "$TS_EPOCH" "$TS_ISO" >>"$JOBS_FILE"
+    PID_START=""
+    if [ "$PID" != "-" ] && type proc_state_start >/dev/null 2>&1; then
+      PID_START="$(proc_state_start "$PID" 2>/dev/null | awk '{print $2}' || true)"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$JOB_ID" "$TICKET" "$LANE" "$PID" "$TS_EPOCH" "$TS_ISO" "$PID_START" >>"$JOBS_FILE"
     echo "orchestrator-jobs: recorded job_id=$JOB_ID ticket=$TICKET lane=$LANE"
     ;;
   list)
-    ensure_file
     acquire_lock
+    ensure_file
     prune_stale
     EXISTING="$(active_row || true)"
     if [ -z "$EXISTING" ]; then
       echo "orchestrator-jobs: empty (no active local executor)"
       exit 0
     fi
-    printf 'job_id\tticket\tlane\tpid\tstarted_epoch\tstarted_iso\n'
+    printf '%s\n' "$HEADER"
     printf '%s\n' "$EXISTING"
     ;;
   clear)
@@ -131,15 +174,15 @@ case "$CMD" in
         *) fail_policy "unexpected arg $1" ;;
       esac
     done
-    ensure_file
     acquire_lock
+    ensure_file
     if [ "$CLEAR_ALL" = "1" ]; then
       # Refuse to free the slot under a live executor; dead rows were the
       # watchdog's kill-then-clear path, alive rows must clear by job-id.
       _live=""
-      while IFS=$'\t' read -r _jid _t _l _pid _e _i; do
+      while IFS=$'\t' read -r _jid _t _l _pid _e _i _ps; do
         [ -n "${_jid:-}" ] || continue
-        if [ -n "${_pid:-}" ] && [ "$_pid" != "-" ] && kill -0 "$_pid" 2>/dev/null; then
+        if [ -n "${_pid:-}" ] && [ "$_pid" != "-" ] && job_pid_alive "$_pid" "${_ps:-}"; then
           _live="$_live $_jid(pid=$_pid)"
         fi
       done < <(tail -n +2 "$JOBS_FILE")
@@ -153,7 +196,7 @@ case "$CMD" in
       fail_state "no such job_id=$CLEAR_JID"
     fi
     tmp="$JOBS_FILE.clear.$$"
-    head -n 1 "$JOBS_FILE" >"$tmp"
+    printf '%s\n' "$HEADER" >"$tmp"
     awk -F'\t' -v j="$CLEAR_JID" 'NR == 1 || $1 != j' "$JOBS_FILE" | tail -n +2 >>"$tmp" || true
     mv "$tmp" "$JOBS_FILE"
     echo "orchestrator-jobs: cleared job_id=$CLEAR_JID (slot free)"

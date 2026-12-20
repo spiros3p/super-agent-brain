@@ -46,13 +46,14 @@ export REPO_QUEUE_STATE="$STATE"
 QUEUE_BIN="$ROOT/scripts/repo-queue.sh"
 GUARD_BIN="$ROOT/scripts/dispatch-guard.sh"
 EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
+SUP_BIN="$ROOT/scripts/queue-supervisor.sh"
 MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
 
-for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$MODE_BIN" "$JOBS_BIN"; do
+for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 
@@ -112,11 +113,20 @@ arg_value() { # <flag> -> value following the flag in ARGS, empty when absent
 }
 
 # Running-executor sidecar (shared convention with repo-queue.sh stale-sweep):
-# queue/<slug>__<ticket>.running holds "child_pid<TAB>starttime<TAB>job_id".
-# Written right after spawn, removed on clean finish. A dead pump leaves it
-# behind, which is exactly the evidence stale-sweep needs.
+# queue/<slug>__<ticket>.running holds "child_pid<TAB>starttime<TAB>job_id"
+# plus an optional outcome marker field. Removed on clean finish; a dead
+# pump leaves it behind, which is exactly the evidence stale-sweep needs.
+# queue-supervisor.sh is the sole sidecar writer (atomic tmp+mv, sequential
+# in one process): it records itself pre-spawn, the executor pid after
+# spawn, and done,0/failed,N itself, so the marker survives pump death. The
+# pump writes only a fallback marker when the supervisor died unwritten.
 exec_pidfile() { # <repo> <ticket> -> sidecar path
   printf '%s' "$STATE/queue/$(queue_slug "$1")__$2.running"
+}
+
+write_sidecar_marker() { # <pidfile> <pid> <start> <job> <marker>: atomic (tmp+mv)
+  local tmp="$1.tmp.$$"
+  printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >"$tmp" && mv "$tmp" "$1"
 }
 
 run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
@@ -138,7 +148,13 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   fi
   lane="$(arg_value --lane)"
 
-  if ! bash "$QUEUE_BIN" start --repo "$repo" --ticket "$ticket" --pid "$$"; then
+  # Pin the pump pid to its /proc starttime in the queue row: stale-sweep
+  # must not trust a bare kill -0 (a recycled PID would keep a dead pump's
+  # row "running" forever).
+  local pump_pstart="-" _psline=""
+  _psline="$(proc_state_start "$$" 2>/dev/null || true)"
+  [ -n "$_psline" ] && pump_pstart="${_psline##* }"
+  if ! bash "$QUEUE_BIN" start --repo "$repo" --ticket "$ticket" --pid "$$" --pump-starttime "$pump_pstart"; then
     return 2 # repo busy (or lost race): skip this repo this pass
   fi
 
@@ -158,31 +174,35 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # /proc starttime (never the pump's own $$): stale-sweep requeueing a live
   # executor was the audit-#11 double-run window. If the pump dies here, the
   # child still runs and the sidecar + job row keep the ticket un-sweepable.
-  local exec_pid start_ts pidfile exec_code=0 JOB_ID _stat_fields
+  local exec_pid start_ts pidfile exec_code=0 JOB_ID
   JOB_ID="queue-pump-$$-$(date +%s)"
-  # Sidecar path computed BEFORE spawn; written immediately after $! with
-  # bash builtins only (no forks): a kill -9 in a fork window here would
-  # leave a live executor with no sidecar and no job row for stale-sweep
-  # to see (the double-run window).
+  # Sidecar path computed BEFORE spawn and handed to the supervisor via env:
+  # it records itself there before spawning the executor, so even a pump
+  # kill in the spawn window leaves sweep-visible evidence (no sidecar yet
+  # also means no executor exists yet — safe to requeue).
   pidfile="$(exec_pidfile "$repo" "$ticket")"
   # Close the pump singleton lock FD in the child: an executor must not
   # inherit it (a dead pump would otherwise leave the lock held by the
   # executor's whole process tree, wedging every future pump). Executor
   # liveness is tracked by the sidecar + jobs ledger, not this lock.
-  # setsid: the executor leads its own process group so a record-refusal
-  # kill reaches the whole tree (wrapper + opencode), not just the wrapper.
+  # The direct child is queue-supervisor.sh, which spawns the executor and
+  # writes the sidecar outcome itself (see sidecar comment above).
+  # setsid: the supervisor leads its own process group so a record-refusal
+  # kill reaches the whole tree (supervisor + wrapper + opencode).
   if command -v setsid >/dev/null 2>&1; then
-    setsid bash "$EXEC_BIN" "${ARGS[@]}" -- "$(cat "$brief")" {PUMP_LOCK_FD}>&- &
+    QP_EXEC_BIN="$EXEC_BIN" QP_PIDFILE="$pidfile" QP_JOB_ID="$JOB_ID" QP_BRIEF_FILE="$brief" \
+      setsid bash "$SUP_BIN" "${ARGS[@]}" {PUMP_LOCK_FD}>&- &
   else
-    bash "$EXEC_BIN" "${ARGS[@]}" -- "$(cat "$brief")" {PUMP_LOCK_FD}>&- &
+    QP_EXEC_BIN="$EXEC_BIN" QP_PIDFILE="$pidfile" QP_JOB_ID="$JOB_ID" QP_BRIEF_FILE="$brief" \
+      bash "$SUP_BIN" "${ARGS[@]}" {PUMP_LOCK_FD}>&- &
   fi
   exec_pid=$!
   start_ts=""
-  if [ -r "/proc/$exec_pid/stat" ]; then
-    read -ra _stat_fields </proc/"$exec_pid"/stat 2>/dev/null || true
-    start_ts="${_stat_fields[21]:-}"
-  fi
-  printf '%s\t%s\t%s\n' "$exec_pid" "$start_ts" "$JOB_ID" >"$pidfile"
+  _psline="$(proc_state_start "$exec_pid" 2>/dev/null || true)"
+  [ -n "$_psline" ] && start_ts="${_psline##* }"
+  # No pump sidecar write here: the supervisor records itself pre-spawn and
+  # is the sole writer, so initial/marker writes can never clobber each
+  # other. start_ts is only the fallback marker identity (below).
 
   if ! bash "$JOBS_BIN" record --job-id "$JOB_ID" --ticket "$ticket" --lane "${lane:-build}" --pid "$exec_pid" >/dev/null; then
     # Second local somewhere: kill the executor's whole process group
@@ -197,19 +217,29 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
 
   wait "$exec_pid" || exec_code=$?
 
-  # Record the outcome in the sidecar BEFORE clearing the job slot: if the
-  # pump dies in this window, stale-sweep can still finish (done,0) or
-  # requeue (failed,N / no marker) without re-running known-good work.
-  if [ "$exec_code" -eq 0 ]; then
-    printf '%s\t%s\t%s\t%s\n' "$exec_pid" "$start_ts" "$JOB_ID" "done,0" >"$pidfile"
+  # Outcome marker BEFORE clearing the job slot: normally the supervisor
+  # already wrote it (executor pid, atomic). Only when it died before
+  # writing does the pump write the fallback, preserving the sidecar's
+  # recorded pid/start/job identity.
+  _marker_now="$(cut -f4 "$pidfile" 2>/dev/null || true)"
+  if [ -z "$_marker_now" ]; then
+    local _cp="" _cs="" _cj="" _cm=""
+    IFS=$'\t' read -r _cp _cs _cj _cm <"$pidfile" || true
+    [ -n "$_cp" ] || _cp="$exec_pid"
+    [ -n "$_cs" ] || _cs="$start_ts"
+    [ -n "$_cj" ] || _cj="$JOB_ID"
+    if [ "$exec_code" -eq 0 ]; then
+      write_sidecar_marker "$pidfile" "$_cp" "$_cs" "$_cj" "done,0"
+    else
+      write_sidecar_marker "$pidfile" "$_cp" "$_cs" "$_cj" "failed,$exec_code"
+    fi
   fi
 
   bash "$JOBS_BIN" clear --job-id "$JOB_ID" >/dev/null 2>&1 || true
   bash "$MODE_BIN" stop-local >/dev/null 2>&1 || true
 
   if [ "$exec_code" -ne 0 ]; then
-    # Sidecar kept with the nonzero code: crash evidence for stale-sweep.
-    printf '%s\t%s\t%s\t%s\n' "$exec_pid" "$start_ts" "$JOB_ID" "failed,$exec_code" >"$pidfile"
+    # Sidecar kept with the recorded failure: crash evidence for stale-sweep.
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: exec exited $exec_code" >/dev/null
     echo "queue-pump: exec failed for $ticket (exit $exec_code); blocked, continuing" >&2
     return 2

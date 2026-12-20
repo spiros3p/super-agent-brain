@@ -177,7 +177,7 @@ PLATFORM_ROOT="$SCRIPT_ROOT"
 FOUND_LOG="$PLATFORM_ROOT/.opencode-exec/dispatch-log.tsv"
 [ -f "$FOUND_LOG" ] \
   || fail "no dispatch-log.tsv at platform root: $FOUND_LOG (repo-top logs not consulted)"
-if ! awk -F'\t' -v t="$TICKET" '$3 == "build" && $7 == t { found=1 } END { exit(found ? 0 : 1) }' "$FOUND_LOG"; then
+if ! awk -F'\t' -v t="$TICKET" '($3 == "build" || $3 == "build-fallback") && $7 == t { found=1 } END { exit(found ? 0 : 1) }' "$FOUND_LOG"; then
   fail "no build row for ticket $TICKET in $FOUND_LOG (platform-root only; repo-top logs not consulted)"
 fi
 

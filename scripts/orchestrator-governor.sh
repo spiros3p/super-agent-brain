@@ -137,7 +137,7 @@ case "$CLASS" in
   merge|transport)
     [ -n "$TICKET" ] || deny_evidence "--ticket required for $CLASS evidence"
     if [ "$CLASS" = "transport" ]; then
-      [[ "$TICKET" =~ ^release-[a-z0-9][a-z0-9-]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+      [[ "$TICKET" =~ ^release-[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
         || deny_evidence "transport ticket must match release-<slug>-vX.Y.Z"
     fi
     GOV_STATE="$ROOT/.opencode-exec"

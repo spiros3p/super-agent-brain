@@ -138,6 +138,42 @@ expect_pass "finish-xrepo-a" finish --repo svc-a --ticket shared-1
 expect_pass "finish-xrepo-b" finish --repo svc-b --ticket shared-1
 [ ! -e "$TMP/state/queue/svc-a__shared-1.brief" ] && [ ! -e "$TMP/state/queue/svc-b__shared-1.brief" ] || { echo "NOT OK: xrepo payloads not cleaned"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
+# 25. pump starttime pin (audit3 #5): a live pid with a bogus recorded
+#     pump starttime requeues; the real starttime keeps the row running.
+# shellcheck disable=SC1091
+. "$TMP/scripts/queue-lib.sh"
+my_line="$(proc_state_start "$$")"
+real_start="${my_line##* }"
+expect_pass "enqueue-pstart" enqueue --repo svc-a --ticket pstart-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "pin"
+expect_pass "start-pstart-bogus" start --repo svc-a --ticket pstart-1 --pid "$$" --pump-starttime 1
+expect_pass "sweep-pstart-bogus" stale-sweep
+grep -qP "^svc-a\tpstart-1\t.*\tqueued\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: bogus-starttime row not requeued"; cat "$TMP/state/repo-queue.tsv"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "start-pstart-real" start --repo svc-a --ticket pstart-1 --pid "$$" --pump-starttime "$real_start"
+expect_pass "sweep-pstart-real" stale-sweep
+grep -qP "^svc-a\tpstart-1\t.*\trunning\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: real-starttime row swept"; cat "$TMP/state/repo-queue.tsv"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "finish-pstart" finish --repo svc-a --ticket pstart-1
+expect_fail "pump-starttime-alpha" "must be numeric" start --repo svc-a --ticket pstart-1 --pid "$$" --pump-starttime abc
+
+# 26. proc_state_start with spaces/parens in comm (audit3 #7): state and
+#     starttime still parse to the post-last-')' tokens.
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import ctypes,time; ctypes.CDLL("libc.so.6").prctl(15, b"a b (x)", 0, 0, 0); time.sleep(20)' &
+  cpid=$!
+  sleep 0.5
+  got_line="$(proc_state_start "$cpid")"
+  got_state="${got_line%% *}"; got_start="${got_line##* }"
+  want_start="$(awk '{i=index($0,")"); s=substr($0,i+2); n=split(s,a," "); print a[20]}' "/proc/$cpid/stat")"
+  if [ "$got_state" = "S" ] && [ "$got_start" = "$want_start" ] && [ -n "$got_start" ] && pid_alive "$cpid" "$got_start"; then
+    echo "ok: proc-stat-comm-spaces"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: comm-space parse got [$got_line] want S $want_start"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  kill "$cpid" 2>/dev/null || true
+  wait "$cpid" 2>/dev/null || true
+else
+  echo "skip: proc-stat-comm-spaces (no python3)"
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

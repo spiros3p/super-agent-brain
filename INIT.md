@@ -23,4 +23,4 @@ Children: [FILL: populated during `SETUP.md` from `SERVICES.md` and `scripts/wor
 
 ## RUNTIME
 
-Runs locally or on an always-on VPS. Scheduled checks run via system cron (daily digest 09:00, weekly digest Monday 09:00, ticket reminders 09:05 and 21:05 in your configured timezone). The digest runs in a headless read-only orchestrator session (`scripts/digest.sh`). Git is the persistence layer: end every work session by committing and pushing feature branches. `TICKETS.md` is gitignored operational state; do not commit it.
+Runs locally or on an always-on VPS. Scheduled checks run via system cron (daily digest 09:00, weekly digest Monday 09:00, ticket reminders 09:05 and 21:05 in your configured timezone). The digest runs in a headless read-only orchestrator session (`scripts/digest.sh`). Git is the persistence layer: end every work session by committing and pushing feature branches. `TICKETS.json` is gitignored operational state; do not commit it.

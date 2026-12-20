@@ -52,7 +52,7 @@ NR==1 && $1=="ts_epoch" { next }
   # strip tabs from the reason, so col 9 is the whole reason.
   reason=$9
   r=reason; gsub(/^[ \t]+|[ \t]+$/, "", r)
-  is_arch=(lane=="architect")
+  is_arch=(lane=="architect" || lane ~ /^architect-/)
   is_flag=(index(tolower(model), "gemini-4-argon")>0)
   if ((is_arch || is_flag) && r=="") {
     printf "VIOLATION no-reason lane=%s model=%s ticket=%s task_class=%s\n", lane, model, ticket, tc

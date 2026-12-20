@@ -18,7 +18,7 @@ printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treaso
 printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\tforged-ticket-1\tbuild\t-\n' >>"$FORGED_STATE/dispatch-log.tsv"
 # Governor evidence log: build rows for the tickets allowed to merge/transport.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
-for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0; do
+for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0 release-my.app-v0.16.0; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\t%s\tbuild\t-\n' "$gt" >>"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
 done
 
@@ -58,6 +58,10 @@ expect_exit "read-only-allowed" 0 pat:ALLOW \
 # 6. transport allowed (release ticket form + build evidence row).
 expect_exit "transport-allowed" 0 pat:ALLOW \
   bash "$GOVERNOR" --action transport --ticket release-app-v0.16.0
+# 6a. transport with a dotted repo slug allowed (audit3 #8: release-guard
+#     derives the slug from the checkout dir basename, dots included).
+expect_exit "transport-dotted-slug" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action transport --ticket release-my.app-v0.16.0
 # 6b. merge without build evidence denied; merge without ticket denied.
 expect_exit "merge-no-evidence-denied" 64 pat:DENY \
   bash "$GOVERNOR" --action merge --ticket ghost-1
@@ -187,6 +191,59 @@ else
 fi
 bash "$JOBS" clear --job-id race-a >/dev/null 2>&1 || true
 bash "$JOBS" clear --job-id race-b >/dev/null 2>&1 || true
+
+# 20. recycled PID pruned (audit3 #3): live pid ($$) with a bogus recorded
+#     starttime must not block the slot.
+bash "$JOBS" record --job-id recyc-1 --ticket recyc-1 --lane build --pid "$$" >/dev/null
+awk -F'\t' -v OFS='\t' '$1=="recyc-1" { $7 = 1 } { print }' "$ORCHESTRATOR_JOBS_FILE" >"$ORCHESTRATOR_JOBS_FILE.tmp" \
+  && cat "$ORCHESTRATOR_JOBS_FILE.tmp" >"$ORCHESTRATOR_JOBS_FILE"
+expect_exit "recycled-pid-pruned" 0 pat:recorded \
+  bash "$JOBS" record --job-id recyc-2 --ticket recyc-2 --lane build --pid "$$"
+bash "$JOBS" clear --job-id recyc-2 >/dev/null 2>&1 || true
+
+# 21. zombie pid pruned (audit3 #3): a python parent holds an exited child
+#     unreaped; kill -0 says alive, the state check must say dead.
+if command -v python3 >/dev/null 2>&1; then
+  zfile="$(mktemp /tmp/orchestrator-zombie.XXXXXX)"
+  python3 - "$zfile" <<'PY' &
+import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+with open(sys.argv[1], "w") as f:
+    f.write(str(pid))
+time.sleep(30)
+PY
+  zpy=$!
+  sleep 0.5
+  zpid="$(cat "$zfile")"
+  bash "$JOBS" record --job-id zjob --ticket zomb-1 --lane build --pid "$zpid" >/dev/null
+  expect_exit "zombie-pid-pruned" 0 pat:recorded \
+    bash "$JOBS" record --job-id zjob2 --ticket zomb-2 --lane build --pid "$$"
+  bash "$JOBS" clear --job-id zjob2 >/dev/null 2>&1 || true
+  kill "$zpy" 2>/dev/null || true
+  wait "$zpy" 2>/dev/null || true
+  rm -f "$zfile"
+else
+  echo "skip: zombie pruned (no python3)"
+fi
+
+# 22. missing ledger: concurrent first records leave header + exactly one
+#     row (audit3 #6: header written under the lock, never truncating).
+miss_file="$(mktemp -u /tmp/orchestrator-jobs-missing.XXXXXX.tsv)"
+rm -f "$miss_file"
+( ORCHESTRATOR_JOBS_FILE="$miss_file" bash "$JOBS" record --job-id conc-a --ticket conc-1 --lane build >/dev/null 2>&1 ) & ma=$!
+( ORCHESTRATOR_JOBS_FILE="$miss_file" bash "$JOBS" record --job-id conc-b --ticket conc-2 --lane build >/dev/null 2>&1 ) & mb=$!
+wait "$ma" || true; wait "$mb" || true
+if [ -f "$miss_file" ] \
+  && [ "$(wc -l <"$miss_file")" = "2" ] \
+  && head -n 1 "$miss_file" | grep -q '^job_id' \
+  && [ "$(awk -F'\t' '$1=="conc-a" || $1=="conc-b" { n++ } END { print n+0 }' "$miss_file")" = "1" ]; then
+  echo "ok: concurrent-first-record-header-safe"; PASS=$((PASS+1))
+else
+  echo "NOT OK: concurrent first records corrupted missing ledger:"; cat "$miss_file" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -f "$miss_file"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

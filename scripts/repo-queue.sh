@@ -4,7 +4,7 @@
 # opencode-exec.sh flock + orchestrator-jobs.sh). This file is the waiting
 # room, not the lock: `start` refuses when the repo already has a running row.
 # State: ${REPO_QUEUE_STATE:-<root>/.opencode-exec}/repo-queue.tsv (flock-guarded)
-#   columns: repo | ticket | lane | task-class | status | enqueued_epoch | updated_epoch | pid
+#   columns: repo | ticket | lane | task-class | status | enqueued_epoch | updated_epoch | pid | pump_starttime
 #   status in queued | running | done | blocked. Brief + args live at
 #   queue/<repo_slug>__<ticket>.brief (raw multi-line brief) and
 #   queue/<repo_slug>__<ticket>.args (one dispatch arg per line), where
@@ -38,7 +38,7 @@ STATE="${REPO_QUEUE_STATE:-$ROOT/.opencode-exec}"
 QFILE="$STATE/repo-queue.tsv"
 QDIR="$STATE/queue"
 LOCK="$STATE/queue.lock"
-HEADER="repo	ticket	lane	task-class	status	enqueued_epoch	updated_epoch	pid"
+HEADER="repo	ticket	lane	task-class	status	enqueued_epoch	updated_epoch	pid	pump_starttime"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
@@ -63,7 +63,14 @@ need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "repo-queue: ERROR: missi
 
 ensure_state() {
   mkdir -p "$STATE" "$QDIR"
-  [ -f "$QFILE" ] || printf '%s\n' "$HEADER" >"$QFILE"
+  if [ ! -f "$QFILE" ]; then
+    printf '%s\n' "$HEADER" >"$QFILE"
+  elif [ "$(head -n 1 "$QFILE")" != "$HEADER" ]; then
+    # Migrate a pre-pump_starttime header under the queue lock (held for the
+    # whole command): rows keep their fields, only line 1 is rewritten.
+    local htmp="$QFILE.header.$$"
+    { printf '%s\n' "$HEADER"; tail -n +2 "$QFILE"; } >"$htmp" && mv "$htmp" "$QFILE"
+  fi
 }
 
 check_lane() {
@@ -94,12 +101,12 @@ repo_running() { # <repo> -> ticket or empty
   awk -F'\t' -v r="$1" 'NR > 1 && $1 == r && $5 == "running" { print $2; exit 0 }' "$QFILE"
 }
 
-rewrite_status() { # <repo> <ticket> <new-status> <pid>
-  local r="$1" t="$2" s="$3" p="$4" now tmp
+rewrite_status() { # <repo> <ticket> <new-status> <pid> [<pump-starttime>]
+  local r="$1" t="$2" s="$3" p="$4" ps="${5:--}" now tmp
   now="$(date +%s)"
   tmp="$QFILE.rewrite.$$"
-  awk -F'\t' -v r="$r" -v t="$t" -v s="$s" -v p="$p" -v now="$now" \
-    'BEGIN { OFS="\t" } NR == 1 { print; next } { if ($1 == r && $2 == t) { $5 = s; $7 = now; $8 = p } print }' \
+  awk -F'\t' -v r="$r" -v t="$t" -v s="$s" -v p="$p" -v ps="$ps" -v now="$now" \
+    'BEGIN { OFS="\t" } NR == 1 { print; next } { if ($1 == r && $2 == t) { $5 = s; $7 = now; $8 = p; $9 = ps } print }' \
     "$QFILE" >"$tmp"
   mv "$tmp" "$QFILE"
 }
@@ -156,8 +163,8 @@ cmd_enqueue() {
   esac
   local now prefix
   now="$(date +%s)"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$repo" "$ticket" "$lane" "$tclass" "queued" "$now" "$now" "-" >>"$QFILE"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$repo" "$ticket" "$lane" "$tclass" "queued" "$now" "$now" "-" "-" >>"$QFILE"
   prefix="$(queue_prefix "$repo" "$ticket")"
   printf '%s' "$brief" >"$prefix.brief"
   # One arg per line (no shell quoting/word-splitting): queue-pump.sh reads
@@ -167,12 +174,13 @@ cmd_enqueue() {
 }
 
 cmd_start() {
-  local repo="" ticket="" pid="" pid_given=0
+  local repo="" ticket="" pid="" pid_given=0 pstart="-"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
       --ticket) ticket="${2:?--ticket needs a value}"; shift 2 ;;
       --pid) pid="${2:?--pid needs a value}"; pid_given=1; shift 2 ;;
+      --pump-starttime) pstart="${2:?--pump-starttime needs a value}"; shift 2 ;;
       -h|--help) usage; exit 64 ;;
       -*) fail "unknown flag $1" ;;
       *) fail "unexpected arg $1" ;;
@@ -185,13 +193,16 @@ cmd_start() {
     -|"") fail "--pid must be numeric: $pid" ;;
   esac
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail "--pid must be numeric: $pid"
+  if [ "$pstart" != "-" ]; then
+    [[ "$pstart" =~ ^[0-9]+$ ]] || fail "--pump-starttime must be numeric or '-': $pstart"
+  fi
   ensure_state
   local st busy
   st="$(row_status "$repo" "$ticket")"
   [ "$st" = "queued" ] || fail "cannot start ticket $ticket for repo $repo (status: ${st:-missing}; need queued)"
   busy="$(repo_running "$repo")"
   [ -z "$busy" ] || fail "repo $repo already running ticket $busy; start waits until it finishes"
-  rewrite_status "$repo" "$ticket" "running" "$pid"
+  rewrite_status "$repo" "$ticket" "running" "$pid" "$pstart"
   echo "repo-queue: started repo=$repo ticket=$ticket pid=$pid"
 }
 
@@ -296,11 +307,23 @@ cmd_unblock() {
 cmd_stale_sweep() {
   [ "$#" -eq 0 ] || fail "stale-sweep takes no flags"
   ensure_state
-  local swept=0 r t p
-  while IFS=$'\t' read -r r t _lane _class s _enq _upd p; do
+  local swept=0 r t p ps pump_alive pstate
+  while IFS=$'\t' read -r r t _lane _class s _enq _upd p ps; do
     [ -n "${r:-}" ] || continue
     [ "$s" = "running" ] || continue
-    if [ -z "${p:-}" ] || [ "$p" = "-" ] || ! kill -0 "$p" 2>/dev/null; then
+    # Pump liveness: pin the pump pid to its recorded starttime when present
+    # (a recycled PID must not keep a dead pump's row running forever);
+    # legacy rows without one fall back to zombie-aware kill -0.
+    pump_alive=0
+    if [ -n "${p:-}" ] && [ "$p" != "-" ]; then
+      if [ -n "${ps:-}" ] && [ "$ps" != "-" ]; then
+        if pid_alive "$p" "$ps"; then pump_alive=1; fi
+      elif kill -0 "$p" 2>/dev/null; then
+        pstate="$(proc_state_start "$p" 2>/dev/null | cut -d' ' -f1 || true)"
+        [ -n "$pstate" ] && [ "$pstate" != "Z" ] && pump_alive=1
+      fi
+    fi
+    if [ "$pump_alive" = "0" ]; then
       # Pump PID is dead — but that alone is NOT proof the executor died
       # (audit #11): queue-pump spawns the executor as a child and can be
       # killed while the child keeps running. Requeue ONLY when both:
@@ -334,6 +357,17 @@ cmd_stale_sweep() {
           echo "repo-queue: sweep finished repo=$r ticket=$t (executor exited 0 after pump death)" >&2
           continue
         fi
+        case "$result" in
+          failed,*)
+            # Recorded failure (supervisor marker): block like the live pump
+            # path instead of re-running known-failed work. Sidecar kept as
+            # crash evidence; a human unblocks after inspecting.
+            rewrite_status "$r" "$t" "blocked" "-"
+            printf '%s\n' "sweep: executor $result recorded before pump death" >"$(queue_prefix "$r" "$t").blocked"
+            echo "repo-queue: sweep blocked repo=$r ticket=$t (executor $result after pump death)" >&2
+            continue
+            ;;
+        esac
       fi
       # Scoped liveness: only THIS ticket's job (sidecar job_id, else any
       # ledger row for this ticket) blocks the sweep — an unrelated stale
@@ -349,8 +383,8 @@ cmd_stale_sweep() {
       for jpid in $jpids; do
         case "$jpid" in ''|*[!0-9]*) continue ;; esac
         if kill -0 "$jpid" 2>/dev/null; then
-          jstate="$(awk '{print $3}' "/proc/$jpid/stat" 2>/dev/null || true)"
-          [ "$jstate" = "Z" ] || active_jobs="$jpid"
+          jstate="$(proc_state_start "$jpid" 2>/dev/null | cut -d' ' -f1 || true)"
+          if [ -n "$jstate" ] && [ "$jstate" != "Z" ]; then active_jobs="$jpid"; fi
         fi
       done
       if [ -n "$active_jobs" ]; then

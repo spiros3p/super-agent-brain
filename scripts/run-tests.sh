@@ -27,6 +27,7 @@ suites=(
   scripts/ticket-lib.test.sh
   scripts/tests/test-opencode-exec-lock.sh
   scripts/tests/test-orchestrator-guard.sh
+  scripts/audit-lane-dispatch.test.sh
 )
 
 failed=()
