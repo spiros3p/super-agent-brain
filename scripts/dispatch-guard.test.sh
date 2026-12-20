@@ -166,6 +166,12 @@ printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free
 expect_pass "batch-remote-smoke-ok" --lane build --ticket rsmoke1 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
 printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke2\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
 expect_fail "batch-remote-crossrepo-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke2 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
+# 19e. Unresolvable remote repo (not in workspace.conf): another repo's
+# stamped row must NOT admit it (fail closed); a legacy unstamped row does.
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke3\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+expect_fail "batch-remote-unresolved-stamped-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke3 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke4\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+expect_pass "batch-remote-unresolved-legacy-ok" --lane build --ticket rsmoke4 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
 # 21. platform root passes (brain tickets run at the root)

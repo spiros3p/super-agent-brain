@@ -284,7 +284,7 @@ if [ "$BATCH" = "1" ]; then
     # Smoke runs are local-only and stamp col 10 with the workspace-relative
     # main dir. Resolve owner/repo to that dir slug via workspace.conf
     # (dir|url rows; url ends /owner/repo[.git]). Unresolvable remote-only
-    # repos stay unbound (empty repo matches any stamped row).
+    # repos resolve to empty and admit only legacy unstamped smoke rows.
     if [ -r "$ROOT/scripts/workspace.conf" ]; then
       _smoke_repo="$(awk -F'|' -v want="$REPO" '
         NF >= 2 {
@@ -300,8 +300,12 @@ if [ "$BATCH" = "1" ]; then
     _smoke_repo="${REAL_DIR#"$ROOT"/}"
   fi
   _smoke_min=$(( $(date +%s) - 86400 ))
+  # Binding: a row stamped with a repo (col 10) must match the resolved
+  # repo slug; legacy rows (no col 10 / empty) admit by ticket+recency.
+  # An UNRESOLVED remote repo (repo="") therefore admits only legacy rows —
+  # never another repo's stamped smoke row (fail closed, review #18).
   if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
-    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || repo == "" || $10 == repo) { found=1 }
+    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
     END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
     fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
   fi

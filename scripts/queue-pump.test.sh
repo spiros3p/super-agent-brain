@@ -219,6 +219,21 @@ bash "$Q" stale-sweep >/dev/null 2>&1
 [ "$(row_status svc-a fin1)" = "done" ] \
   || { echo "NOT OK: fin1 not finished by sweep (got [$(row_status svc-a fin1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
+# 9b. done,0 sweep must clear the ticket's REAL job-ledger row (pins the
+# 4-field sidecar parse: a 3-var read put "<job_id>\tdone,0" in cj and the
+# clear silently failed). Live pid ($$) so ledger pruning cannot mask it.
+bash "$Q" enqueue --repo svc-a --ticket fin2 --lane build --task-class build --dir "$TMP/svc-a" --brief "finish clears job" >/dev/null
+bash "$Q" start --repo svc-a --ticket fin2 --pid 999996 >/dev/null
+bash "$TMP/scripts/orchestrator-jobs.sh" record --job-id realjob1 --ticket fin2 --lane build --pid "$$" >/dev/null
+printf '999996\t1\trealjob1\tdone,0\n' >"$TMP/state/queue/svc-a__fin2.running"
+bash "$Q" stale-sweep >/dev/null 2>&1
+[ "$(row_status svc-a fin2)" = "done" ] || { echo "NOT OK: fin2 not finished by sweep (got [$(row_status svc-a fin2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+jobs_now="$(bash "$TMP/scripts/orchestrator-jobs.sh" list 2>/dev/null)"
+case "$jobs_now" in
+  *realjob1*) echo "NOT OK: realjob1 row survived done,0 sweep clear"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
+  *) echo "ok: sweep-clears-real-job-row"; PASS=$((PASS+1)) ;;
+esac
+
 # Drain pr1 left queued by section 8 so later sections see an empty queue.
 expect_pass "pump-drain-pr1" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a pr1)" = "done" ] || { echo "NOT OK: pr1 not drained (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }

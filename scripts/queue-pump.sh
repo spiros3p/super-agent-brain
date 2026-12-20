@@ -119,11 +119,6 @@ exec_pidfile() { # <repo> <ticket> -> sidecar path
   printf '%s' "$STATE/queue/$(queue_slug "$1")__$2.running"
 }
 
-proc_starttime() { # <pid> -> /proc/<pid>/stat field 22 (empty when gone)
-  [ -r "/proc/$1/stat" ] || { printf ''; return 0; }
-  awk '{print $22}' "/proc/$1/stat" 2>/dev/null || true
-}
-
 run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   local repo="$1" ticket="$2" brief
   if ! read_args "$repo" "$ticket"; then
