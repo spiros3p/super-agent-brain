@@ -7,7 +7,7 @@
 #   columns: repo | ticket | lane | task-class | status | enqueued_epoch | updated_epoch | pid
 #   status in queued | running | done | blocked. Brief + args live at
 #   queue/<repo_slug>__<ticket>.brief (raw multi-line brief) and
-#   queue/<repo_slug>__<ticket>.args (single-line dispatch args), where
+#   queue/<repo_slug>__<ticket>.args (one dispatch arg per line), where
 #   repo_slug replaces every "/" with "__" so two repos sharing a ticket
 #   name never overwrite each other (e.g. web-app/mobile ticket t1 ->
 #   web-app__mobile__t1.brief). Blocked reasons live at
@@ -160,7 +160,9 @@ cmd_enqueue() {
     "$repo" "$ticket" "$lane" "$tclass" "queued" "$now" "$now" "-" >>"$QFILE"
   prefix="$(queue_prefix "$repo" "$ticket")"
   printf '%s' "$brief" >"$prefix.brief"
-  printf '%s' "--lane $lane --ticket $ticket --task-class $tclass --dir $REAL_DIR" >"$prefix.args"
+  # One arg per line (no shell quoting/word-splitting): queue-pump.sh reads
+  # this with mapfile into an argv array, so paths with spaces survive.
+  printf '%s\n' "--lane" "$lane" "--ticket" "$ticket" "--task-class" "$tclass" "--dir" "$REAL_DIR" >"$prefix.args"
   echo "repo-queue: enqueued repo=$repo ticket=$ticket lane=$lane task_class=$tclass"
 }
 
@@ -299,7 +301,49 @@ cmd_stale_sweep() {
     [ -n "${r:-}" ] || continue
     [ "$s" = "running" ] || continue
     if [ -z "${p:-}" ] || [ "$p" = "-" ] || ! kill -0 "$p" 2>/dev/null; then
+      # Pump PID is dead — but that alone is NOT proof the executor died
+      # (audit #11): queue-pump spawns the executor as a child and can be
+      # killed while the child keeps running. Requeue ONLY when both:
+      #   1. no live executor child (sidecar pid pinned to /proc starttime),
+      #   2. no active job-ledger row (would refuse a second local anyway).
+      # Otherwise leave the row running: a live executor keeps its claim.
+      local pidfile cp cs cj active_jobs jobs_bin
+      pidfile="$QDIR/$(queue_slug "$r")__$t.running"
+      cp=""; cs=""; cj=""
+      if [ -f "$pidfile" ]; then
+        IFS=$'\t' read -r cp cs cj <"$pidfile" || true
+      fi
+      if [ -n "$cp" ] && pid_alive "$cp" "$cs"; then
+        echo "repo-queue: sweep skip repo=$r ticket=$t (executor pid=$cp alive after pump death)" >&2
+        continue
+      fi
+      # Child gone: a recorded successful exit finishes the row (never
+      # re-run finished work). Reap its job row first so the next pump can
+      # record; jobs list prunes dead-pid rows itself.
+      if [ -f "$pidfile" ] && [ -n "$cj" ] && [ -x "$ROOT/scripts/orchestrator-jobs.sh" ]; then
+        bash "$ROOT/scripts/orchestrator-jobs.sh" clear --job-id "$cj" >/dev/null 2>&1 || true
+      fi
+      if [ -f "$pidfile" ]; then
+        local result=""
+        result="$(cut -f4 "$pidfile" 2>/dev/null || true)"
+        if [ "$result" = "done,0" ]; then
+          rewrite_status "$r" "$t" "done" "-"
+          rm -f "$QDIR/$(queue_slug "$r")__$t.brief" "$QDIR/$(queue_slug "$r")__$t.args" "$pidfile"
+          echo "repo-queue: sweep finished repo=$r ticket=$t (executor exited 0 after pump death)" >&2
+          continue
+        fi
+      fi
+      jobs_bin="$ROOT/scripts/orchestrator-jobs.sh"
+      active_jobs=""
+      if [ -x "$jobs_bin" ]; then
+        active_jobs="$(bash "$jobs_bin" list 2>/dev/null | tail -n +2 | awk -F'\t' 'NF >= 3 && $1 != ""' || true)"
+      fi
+      if [ -n "$active_jobs" ]; then
+        echo "repo-queue: sweep skip repo=$r ticket=$t (active local executor job present)" >&2
+        continue
+      fi
       rewrite_status "$r" "$t" "queued" "-"
+      rm -f "$pidfile"
       echo "repo-queue: swept stale repo=$r ticket=$t pid=${p:--}" >&2
       swept=$((swept + 1))
     fi

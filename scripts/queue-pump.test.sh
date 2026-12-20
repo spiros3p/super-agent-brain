@@ -46,9 +46,12 @@ case "${1:-}" in
 esac
 EOF
 # Stub opencode-exec: log argv, succeed (no real executor runs).
+# Per-arg log catches word-splitting regressions (paths with spaces).
 cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
+printf '<%s>\n' "$@" >>"${PUMP_EXEC_ARGS_LOG:-/dev/null}"
+if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
 exit 0
 EOF
 # Logging jobs-ledger wrapper: record argv, delegate to the real ledger.
@@ -65,7 +68,8 @@ export REPO_QUEUE_STATE="$TMP/state"
 export DISPATCH_GUARD_ROOT="$TMP"
 export PUMP_EXEC_LOG="$TMP/exec.log"
 export PUMP_JOBS_LOG="$TMP/jobs.log"
-: >"$PUMP_EXEC_LOG"; : >"$PUMP_JOBS_LOG"
+export PUMP_EXEC_ARGS_LOG="$TMP/exec-args.log"
+: >"$PUMP_EXEC_LOG"; : >"$PUMP_JOBS_LOG"; : >"$PUMP_EXEC_ARGS_LOG"
 
 PASS=0; FAIL_COUNT=0
 expect_pass() { # <name> <args...>
@@ -123,6 +127,84 @@ expect_pass "pump-xrepo" bash "$PUMP" --root "$TMP"
 grep -q -- "--dir $TMP/svc-a" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec never ran svc-a dir"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -q -- "--dir $TMP/svc-b" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec never ran svc-b dir"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__shared-1.brief" ] && [ ! -e "$TMP/state/queue/svc-b__shared-1.brief" ] || { echo "NOT OK: xrepo payloads not cleaned"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 6. args file is one-per-line and paths with spaces reach the executor as
+# ONE argv word (audit #11 item 2). Separate fixture root containing spaces.
+SP="$TMP/space root"
+mkdir -p "$SP/opencode" "$SP/svcspace"
+cp -a "$TMP/scripts" "$SP/scripts"
+cp -a "$TMP/opencode/models" "$SP/opencode/models"
+printf 'svcspace|git@example.com:org/svc-space.git\n' >"$SP/scripts/workspace.conf"
+git init -q "$SP/svcspace" 2>/dev/null
+git -C "$SP/svcspace" config user.email "test@example.com"
+git -C "$SP/svcspace" config user.name "test"
+git -C "$SP/svcspace" config commit.gpgsign false
+printf 'x\n' >"$SP/svcspace/file.txt"
+git -C "$SP/svcspace" add -A
+git -C "$SP/svcspace" commit -qm init
+REPO_QUEUE_STATE="$SP/state" bash "$SP/scripts/repo-queue.sh" enqueue \
+  --repo svcspace --ticket space-1 --lane build --task-class build \
+  --dir "$SP/svcspace" --brief "spaced brief" >/dev/null
+DISPATCH_GUARD_ROOT="$SP" REPO_QUEUE_STATE="$SP/state" \
+  expect_pass "pump-spaces" bash "$SP/scripts/queue-pump.sh" --root "$SP"
+grep -qxF -- "<$SP/svcspace>" "$PUMP_EXEC_ARGS_LOG" \
+  || { echo "NOT OK: spaced dir split into multiple args"; grep -n "svc" "$PUMP_EXEC_ARGS_LOG" | tail -8; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(REPO_QUEUE_STATE="$SP/state" bash "$SP/scripts/repo-queue.sh" list | awk -F'\t' '$2=="space-1"{print $5}')" = "done" ] \
+  || { echo "NOT OK: space-1 not done"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 7. pump death with a LIVE executor child: stale-sweep must NOT requeue
+# (audit #11 item 1: the double-run-in-one-checkout window).
+bash "$Q" enqueue --repo svc-a --ticket pd1 --lane build --task-class build --dir "$TMP/svc-a" --brief "pump death" >/dev/null
+PUMP_EXEC_SLEEP=30 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>&1 &
+pump_pid=$!
+pidfile="$TMP/state/queue/svc-a__pd1.running"
+child_pid=""
+for _ in $(seq 1 100); do
+  [ -f "$pidfile" ] && child_pid="$(cut -f1 "$pidfile" 2>/dev/null)" && [ -n "$child_pid" ] && break
+  sleep 0.1
+done
+[ -n "$child_pid" ] || { echo "NOT OK: executor sidecar never appeared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+kill -9 "$pump_pid" 2>/dev/null || true
+wait "$pump_pid" 2>/dev/null || true
+kill -0 "$child_pid" 2>/dev/null || { echo "NOT OK: child died with pump (fixture broken)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+sweep_out="$(bash "$Q" stale-sweep 2>&1)"
+[ "$(row_status svc-a pd1)" = "running" ] \
+  || { echo "NOT OK: pd1 requeued while child alive (got [$(row_status svc-a pd1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+case "$sweep_out" in
+  *"executor pid=$child_pid alive"*) echo "ok: sweep-skips-live-child"; PASS=$((PASS+1)) ;;
+  *) echo "NOT OK: sweep did not name live child: $sweep_out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
+esac
+exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
+# Child finishes (success, but pump is gone so no done,0 marker was written).
+kill "$child_pid" 2>/dev/null || true
+sleep 0.2
+bash "$Q" stale-sweep >/dev/null 2>&1
+[ "$(row_status svc-a pd1)" = "queued" ] \
+  || { echo "NOT OK: pd1 should requeue after confirmed child death (got [$(row_status svc-a pd1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] \
+  || { echo "NOT OK: second exec ran concurrently"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$pidfile" ] || { echo "NOT OK: sidecar not cleaned on sweep"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "pump-after-death" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a pd1)" = "done" ] || { echo "NOT OK: pd1 not done after redrive"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 8. PID-reuse guard: sidecar points at a LIVE process (this test shell) but
+# with a bogus starttime. kill -0 would say alive; the starttime pin must
+# prove it is not our executor, so the row requeues.
+bash "$Q" enqueue --repo svc-a --ticket pr1 --lane build --task-class build --dir "$TMP/svc-a" --brief "pid reuse" >/dev/null
+bash "$Q" start --repo svc-a --ticket pr1 --pid 999999 >/dev/null
+printf '%s\t%s\t%s\n' "$$" "1" "queue-pump-dead-1" >"$TMP/state/queue/svc-a__pr1.running"
+bash "$Q" stale-sweep >/dev/null 2>&1
+[ "$(row_status svc-a pr1)" = "queued" ] \
+  || { echo "NOT OK: pid-reuse row not requeued (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 9. pump finished-but-killed-before-finish: done,0 marker makes the sweep
+# finish the row instead of re-running successful work.
+bash "$Q" enqueue --repo svc-a --ticket fin1 --lane build --task-class build --dir "$TMP/svc-a" --brief "finish sweep" >/dev/null
+bash "$Q" start --repo svc-a --ticket fin1 --pid 999998 >/dev/null
+printf '999998\t1\tqueue-pump-dead-2\tdone,0\n' >"$TMP/state/queue/svc-a__fin1.running"
+bash "$Q" stale-sweep >/dev/null 2>&1
+[ "$(row_status svc-a fin1)" = "done" ] \
+  || { echo "NOT OK: fin1 not finished by sweep (got [$(row_status svc-a fin1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

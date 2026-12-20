@@ -270,16 +270,28 @@ else
 fi
 
 # Smoke then batch: --batch requires a recent smoke row for the ticket
-# (within 24h; the log has no repo/dir column, so recency is the bound).
+# (within 24h), bound to the target repo when the log row carries the
+# optional repo column (col 10; writers since audit #11 stamp it). Legacy
+# 9-col rows fall back to ticket+recency only.
 if [ "$BATCH" = "1" ]; then
   case "$LANE" in
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
   LOG_FILE="$ROOT/.opencode-exec/dispatch-log.tsv"
   [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
+  _smoke_repo=""
+  if [ "$REMOTE" = "1" ]; then
+    _smoke_repo="$REPO"
+  elif [ "$REAL_DIR" = "$ROOT" ]; then
+    _smoke_repo="platform"
+  else
+    _smoke_repo="${REAL_DIR#"$ROOT"/}"
+  fi
   _smoke_min=$(( $(date +%s) - 86400 ))
-  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" '$3 == "smoke" && $7 == t && ($1+0) >= min { found=1 } END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
-    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET in $LOG_FILE; run smoke first"
+  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
+    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
+    END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
+    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
   fi
 fi
 
