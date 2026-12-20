@@ -449,7 +449,7 @@ case "$_off_out" in *"AGENTS.md"*) check "scope-offenders-hides-allowed" "leaked
 # Merge fixtures: dispatch log with build + review rows for ticket t1.
 # Required so the default reviewer stamp has evidence (lane review).
 Tstate="$(mktemp -d)"
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n' >"$Tstate/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n1700000010\t2026-01-01T00:00:10Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttrevf1\tbuild\t\n1700000011\t2026-01-01T00:00:11Z\treview-fallback\tplan\tnvidia/minimaxai/minimax-m3.1-flash\tthinking\ttrevf1\treview\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 6. pr-merge refuses a body without the footer (no edit, no merge).
@@ -601,6 +601,29 @@ out="$(main_pr_merge o/r 33 2>&1)"; code=$?
 set -e
 check "merge-build-audits-only-refused" "$code" "1"
 case "$out" in *"no build-lane dispatch"*) check "merge-build-audits-only-message" "yes" "yes" ;; *) check "merge-build-audits-only-message" "$out" "*no build-lane dispatch*" ;; esac
+
+# 10d2. review-fallback row counts as review evidence (chain rung): ticket
+# trevf1 has build + review-fallback rows and NO review row; merge with the
+# fallback reviewer named explicitly succeeds and stamps that reviewer.
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: trevf1
+' >"$FAKE_DIR/body-35"
+printf 'dev' >"$FAKE_DIR/base-35"
+: >"$FAKE_LOG"
+set +e
+main_pr_merge o/r 35 --reviewer-agent plan --reviewer-model nvidia/minimaxai/minimax-m3.1-flash >/dev/null 2>&1; code=$?
+set -e
+check "merge-review-fallback-evidence" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-35")" in
+  *"Reviewer: opencode / plan / nvidia/minimaxai/minimax-m3.1-flash"*) check "merge-review-fallback-stamp" "yes" "yes" ;;
+  *) check "merge-review-fallback-stamp" "$(cat "$FAKE_DIR/edited-body-35")" "*nvidia/minimaxai/minimax-m3.1-flash*" ;;
+esac
 
 # 10e. --expect-head pins the scanned head: mismatch refuses, match merges.
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-34"
