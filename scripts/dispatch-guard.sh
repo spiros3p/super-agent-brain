@@ -270,16 +270,44 @@ else
 fi
 
 # Smoke then batch: --batch requires a recent smoke row for the ticket
-# (within 24h; the log has no repo/dir column, so recency is the bound).
+# (within 24h), bound to the target repo when the log row carries the
+# optional repo column (col 10; writers since audit #11 stamp it). Legacy
+# 9-col rows fall back to ticket+recency only.
 if [ "$BATCH" = "1" ]; then
   case "$LANE" in
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
   LOG_FILE="$ROOT/.opencode-exec/dispatch-log.tsv"
   [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
+  _smoke_repo=""
+  if [ "$REMOTE" = "1" ]; then
+    # Smoke runs are local-only and stamp col 10 with the workspace-relative
+    # main dir. Resolve owner/repo to that dir slug via workspace.conf
+    # (dir|url rows; url ends /owner/repo[.git]). Unresolvable remote-only
+    # repos resolve to empty and admit only legacy unstamped smoke rows.
+    if [ -r "$ROOT/scripts/workspace.conf" ]; then
+      _smoke_repo="$(awk -F'|' -v want="$REPO" '
+        NF >= 2 {
+          url=$2; sub(/\.git$/, "", url)
+          if (url ~ ("/" want "$") || url ~ (":" want "$")) {
+            d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); print d; exit
+          }
+        }' "$ROOT/scripts/workspace.conf" 2>/dev/null || true)"
+    fi
+  elif [ "$REAL_DIR" = "$ROOT" ]; then
+    _smoke_repo="platform"
+  else
+    _smoke_repo="${REAL_DIR#"$ROOT"/}"
+  fi
   _smoke_min=$(( $(date +%s) - 86400 ))
-  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" '$3 == "smoke" && $7 == t && ($1+0) >= min { found=1 } END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
-    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET in $LOG_FILE; run smoke first"
+  # Binding: a row stamped with a repo (col 10) must match the resolved
+  # repo slug; legacy rows (no col 10 / empty) admit by ticket+recency.
+  # An UNRESOLVED remote repo (repo="") therefore admits only legacy rows —
+  # never another repo's stamped smoke row (fail closed, review #18).
+  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
+    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
+    END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
+    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
   fi
 fi
 

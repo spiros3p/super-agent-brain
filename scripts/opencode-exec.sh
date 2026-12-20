@@ -429,13 +429,21 @@ printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_cl
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
 if [ ! -f "$LOG_FILE" ]; then
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$LOG_FILE"
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\n' >"$LOG_FILE"
 fi
 TS_EPOCH="$(date +%s)"
 TS_ISO="$(date -u +%FT%TZ)"
 REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" \
+# Optional trailing columns (10/11): repo slug + main dir. Readers that join
+# reason from col 9 onward tolerate these; dispatch-guard --batch binds its
+# smoke row to col 10 when present (legacy 9-col rows: ticket+recency only).
+if [ "$REAL_DIR" = "$ROOT" ]; then
+  REPO_LOG="platform"
+else
+  REPO_LOG="${REAL_DIR#"$ROOT"/}"
+fi
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" \
   >>"$LOG_FILE"
 
 if [ -n "$VARIANT" ]; then

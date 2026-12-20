@@ -50,7 +50,7 @@ expect_fail() { # <name> [pattern] <args...>
 printf 'line1\nline2\nline3\n' >"$TMP/brief.txt"
 expect_pass "enqueue-brief-file" enqueue --repo svc-a --ticket t1 --lane build --task-class build --dir "$TMP/svc-a" --brief-file "$TMP/brief.txt"
 [ "$(cat "$TMP/state/queue/svc-a__t1.brief")" = "$(printf 'line1\nline2\nline3')" ] || { echo "NOT OK: brief file content wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF -- "--lane build --ticket t1 --task-class build --dir $TMP/svc-a" "$TMP/state/queue/svc-a__t1.args" || { echo "NOT OK: args file wrong"; cat "$TMP/state/queue/svc-a__t1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+printf -- '--lane\nbuild\n--ticket\nt1\n--task-class\nbuild\n--dir\n%s/svc-a\n' "$TMP" | cmp -s - "$TMP/state/queue/svc-a__t1.args" || { echo "NOT OK: args file wrong"; cat "$TMP/state/queue/svc-a__t1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 # 2. duplicate enqueue refused.
 expect_fail "enqueue-dup" "already queued" enqueue --repo svc-a --ticket t1 --lane build --task-class build --dir "$TMP/svc-a" --brief "again"
 # 3. bad ticket refused.
@@ -129,8 +129,8 @@ expect_pass "enqueue-xrepo-a" enqueue --repo svc-a --ticket shared-1 --lane buil
 expect_pass "enqueue-xrepo-b" enqueue --repo svc-b --ticket shared-1 --lane build --task-class build --dir "$TMP/svc-b" --brief "brief B"
 [ "$(cat "$TMP/state/queue/svc-a__shared-1.brief")" = "brief A" ] || { echo "NOT OK: svc-a payload clobbered"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(cat "$TMP/state/queue/svc-b__shared-1.brief")" = "brief B" ] || { echo "NOT OK: svc-b payload clobbered"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF -- "--dir $TMP/svc-a" "$TMP/state/queue/svc-a__shared-1.args" || { echo "NOT OK: svc-a args wrong"; cat "$TMP/state/queue/svc-a__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF -- "--dir $TMP/svc-b" "$TMP/state/queue/svc-b__shared-1.args" || { echo "NOT OK: svc-b args wrong"; cat "$TMP/state/queue/svc-b__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qxF -- "$TMP/svc-a" "$TMP/state/queue/svc-a__shared-1.args" || { echo "NOT OK: svc-a args wrong"; cat "$TMP/state/queue/svc-a__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qxF -- "$TMP/svc-b" "$TMP/state/queue/svc-b__shared-1.args" || { echo "NOT OK: svc-b args wrong"; cat "$TMP/state/queue/svc-b__shared-1.args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: xrepo-payloads-namespaced"; PASS=$((PASS+1))
 expect_pass "start-xrepo-a" start --repo svc-a --ticket shared-1 --pid "$$"
 expect_pass "start-xrepo-b" start --repo svc-b --ticket shared-1 --pid "$$"

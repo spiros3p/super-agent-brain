@@ -176,13 +176,14 @@ merge_log_file() {
   printf '%s/dispatch-log.tsv' "$(role_state_dir "$ROOT_REPO/.opencode-exec")"
 }
 
-log_has_review_ticket() { # <ticket>: true when dispatch-log has a lane=review row for ticket
+log_has_review_ticket() { # <ticket>: true when dispatch-log has a review-lane row
+  # for the ticket (lane "review" or its "review-fallback" chain rung).
   LOG="$(merge_log_file)"
   [ -f "$LOG" ] || return 1
   [ -n "${1:-}" ] || return 1
   awk -F'\t' -v t="$1" '
     NR==1 && $1=="ts_epoch" { next }
-    $3=="review" && $7==t { found=1 }
+    ($3=="review" || $3=="review-fallback") && $7==t { found=1 }
     END { exit !found }
   ' "$LOG"
 }
@@ -311,7 +312,7 @@ main_pr_merge() {
     return 1
   fi
   if ! log_has_review_ticket "$TICKET"; then
-    echo "pr-merge: refusing to stamp reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review)" >&2
+    echo "pr-merge: refusing to stamp reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review|review-fallback)" >&2
     return 1
   fi
   BUILDER_MODEL="${BUILDER##* / }"

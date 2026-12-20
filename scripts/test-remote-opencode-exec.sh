@@ -809,22 +809,23 @@ tmp_state="$(mktemp -d)"
     esac
   }
   export OPENCODE_EXEC_STATE="$tmp_state"
+  REMOTE_LOG_REPO="owner/repo"
   log_dispatch build build opencode-go/minimax-m3.1-flash high acme/app build ""
   log_dispatch fetch build opencode-go/minimax-m3.1-flash "" acme/app fetch ""
   write_last_run "acme/app" "sess-42" build build opencode-go/minimax-m3.1-flash high /workspace/acme-app-1 build
 )
 check "log-header-columns" \
   "$(head -n 1 "$tmp_state/dispatch-log.tsv")" \
-  "$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason')"
+  "$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir')"
 check "log-line-count" \
   "$(wc -l <"$tmp_state/dispatch-log.tsv" | tr -d ' ')" \
   "3"
 check "log-run-line-exact" \
   "$(sed -n '2p' "$tmp_state/dispatch-log.tsv")" \
-  "$(printf '1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/minimax-m3.1-flash\thigh\tacme/app\tbuild\t')"
+  "$(printf '1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/minimax-m3.1-flash\thigh\tacme/app\tbuild\t\towner/repo\t')"
 check "log-fetch-line-exact" \
   "$(sed -n '3p' "$tmp_state/dispatch-log.tsv")" \
-  "$(printf '1700000000\t2026-01-01T00:00:00Z\tfetch\tbuild\topencode-go/minimax-m3.1-flash\t-\tacme/app\tfetch\t')"
+  "$(printf '1700000000\t2026-01-01T00:00:00Z\tfetch\tbuild\topencode-go/minimax-m3.1-flash\t-\tacme/app\tfetch\t\towner/repo\t')"
 check "last-run-exact" \
   "$(cat "$tmp_state/acme_app/last-run.txt")" \
   "lane=build agent=build model=opencode-go/minimax-m3.1-flash variant=high dir=/workspace/acme-app-1 ticket=acme/app session=sess-42 task_class=build"

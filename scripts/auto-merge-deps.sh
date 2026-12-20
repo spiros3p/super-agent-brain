@@ -232,7 +232,7 @@ if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*", short):
                     admitted = True
                     if cols[2] in ("build", "build-fallback"):
                         has_build = True
-                    elif cols[2] == "review":
+                    elif cols[2] in ("review", "review-fallback"):
                         has_review = True
     except FileNotFoundError:
         admitted = False

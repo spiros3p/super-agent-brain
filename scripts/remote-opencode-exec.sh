@@ -824,13 +824,14 @@ log_dispatch() {
   logfile="$(dispatch_log_file)"
   mkdir -p "$(dirname "$logfile")"
   if [ ! -f "$logfile" ]; then
-    printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$logfile"
+    printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\n' >"$logfile"
   fi
   local ts_epoch ts_iso
   ts_epoch="$(date +%s)"
   ts_iso="$(date -u +%FT%TZ)"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$ts_epoch" "$ts_iso" "$lane" "$agent" "$model" "$vlog" "$ticket" "$task_class" "$rlog" \
+  # repo = owner/repo of the target (col 10); dir empty for remote rows.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$ts_epoch" "$ts_iso" "$lane" "$agent" "$model" "$vlog" "$ticket" "$task_class" "$rlog" "${REMOTE_LOG_REPO:-}" "" \
     >>"$logfile"
 }
 
@@ -1029,6 +1030,7 @@ cmd_health() {
 cmd_fetch() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
+  REMOTE_LOG_REPO="$repo"
   local ref="" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag=""
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
@@ -1082,6 +1084,7 @@ cmd_fetch() {
 cmd_run() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
+  REMOTE_LOG_REPO="$repo"
   local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag="" architect_reason="" no_push=0
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
