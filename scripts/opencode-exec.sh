@@ -213,7 +213,11 @@ esac
 # builder doing review work. Enforce both directions; reject 64.
 case "$LANE" in
   review|review-*)
-    [ "$TASK_CLASS" = "review" ] || die "refusing review lane without --task-class review (lane=$LANE task_class=$TASK_CLASS): review runs need --task-class review" ;;
+    [ "$TASK_CLASS" = "review" ] || die "refusing review lane without --task-class review (lane=$LANE task_class=$TASK_CLASS): review runs need --task-class review"
+    # Scoped review (AGENTS.md review protocol): the frozen mandate Scope: line
+    # anchors the review; the anchored grep kills empty and mid-sentence passes.
+    printf '%s\n' "$TASK" | grep -qE '^Scope: [^[:space:]]+ [^[:space:]]+' \
+      || die "refusing review lane without a Scope: line (want an anchored 'Scope: <service> <file>' line carrying the frozen mandate scope)" ;;
 esac
 if [ "$TASK_CLASS" = "review" ]; then
   case "$LANE" in

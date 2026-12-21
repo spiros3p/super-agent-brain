@@ -102,8 +102,10 @@ description: >
    goes into the brief, plus the sync mandate (fetch, checkout, require
    clean, `npm ci` on manifest change) and return-to-base as the last step.
 5. **Write the task brief**:
-   - **Mandate header**: ticket ID, origin strength, scope (service + files),
-     policy version (`AUTONOMY.md` commit hash), authorization line
+   - **Mandate header**: ticket ID, origin strength, scope line
+     `Scope: <service> <file>` (service + files; frozen at build dispatch,
+     builder may only propose a change), policy version (`AUTONOMY.md` commit hash),
+     authorization line
      ("human request of YYYY-MM-DD" or "check U2, enabled YYYY-MM-DD").
    - **Context pack**: pointers, not pastes - the service's AGENTS.md, its
      skills listing, relevant `GLOSSARY.md` terms, the exact `BUSINESS.md`
@@ -140,8 +142,18 @@ description: >
 8. **Reviewer (local only; remote review forbidden)**: `scripts/opencode-exec.sh --lane review --ticket
    <ticket-short-name> --dir <same main-dir> --task-class review -- "<review brief>"`. The review
    lane uses the read-only `plan` agent: edit and bash are denied, no edits.
-   The brief must carry the diff or PR pointer and the files to read; the reviewer cannot
-   run `git diff` itself. Reviewer is always the external `review` lane
+   The brief starts with the anchored `Scope: <service> <file>` line and the frozen
+   acceptance criteria from the build dispatch brief (orchestrator-authored, frozen at
+   dispatch; builder may only propose a change). It must carry the actual `git diff` text and
+   the files to read; the reviewer cannot run `git diff`, so a PR pointer alone is useless.
+   `scripts/opencode-exec.sh` refuses a review-lane brief without that anchored `Scope:` line.
+   Required reviewer output: `Spec:` restated, existing finding groups, mandatory
+   `Out of scope:` and `Regressions:` sections (`none` or item with `file:line`, why, and
+   rollback hunk), and verdict line with `Scope: in-scope | out-of-scope (N)`. Out-of-scope
+   changes and uncaught regressions are Must fix by default. The orchestrator decides rollback
+   (revert offending hunks only; whole PR only when its core purpose is out of scope), posts
+   the reviewer's `Scope:`/`Out of scope:`/`Regressions:` lines verbatim as one PR comment,
+   and adds `Scope override: <reason>` when it overrides. Reviewer is always the external `review` lane
    (then `review-fallback` chain); never `build`/`muse`, never `architect`,
    never a review-fix run. The model must be a different family (`ADR-005`);
    skip a rung that would match the builder's family. Findings go to `build`

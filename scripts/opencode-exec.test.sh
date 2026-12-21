@@ -29,6 +29,9 @@ EOF
 cat >"$TMP/opencode/models/plan.json" <<'EOF'
 {"agent": "plan", "model": "opencode-go/claude-haiku-5-5"}
 EOF
+cat >"$TMP/opencode/models/review.json" <<'EOF'
+{"agent": "plan", "model": "opencode-go/glm-5.3-flash"}
+EOF
 cat >"$TMP/opencode/models/designer.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
 EOF
@@ -329,6 +332,19 @@ echo "ok: designer-positive-role-env"; PASS=$((PASS+1))
 run_exec "tester-positive" --lane tester --ticket t-role-ok-t --dir "$SVC" --task-class test -- "test ok"
 grep -qF -- "env lane=tester role=tester" "$STUB_LOG" || { echo "NOT OK: tester run missing OPENCODE_ROLE=tester"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: tester-positive-role-env"; PASS=$((PASS+1))
+
+# (k2) scoped review gate: review lanes need an anchored Scope: line; empty,
+# mid-sentence, and missing lines all fail closed (64), valid line passes.
+run_exec_fail "review-no-scope" "Scope:" --lane review --ticket t-rev-missing --dir "$SVC" --task-class review -- "review the diff please"
+run_exec_fail "review-empty-scope" "Scope:" --lane review --ticket t-rev-empty --dir "$SVC" --task-class review -- "Scope: svc-a"
+run_exec_fail "review-midsentence-scope" "Scope:" --lane review --ticket t-rev-mid --dir "$SVC" --task-class review -- "please check Scope: svc-a file.txt then review"
+: >"$STUB_LOG"
+run_exec "review-with-scope" --lane review --ticket t-rev-ok --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+review the diff against this scope"
+grep -qF -- "Scope: svc-a file.txt" "$STUB_LOG" || { echo "NOT OK: review brief Scope line not passed to executor"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: review-scope-forwarded"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-ok >/dev/null 2>&1 || true
 
 # (l) branch-restore failure surfaces (exit nonzero + message), never silent.
 REAL_GIT="$(command -v git)"
