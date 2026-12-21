@@ -71,13 +71,23 @@ This is a report the user asked for, so give it in full.
 Very simple English: short sentences, everyday words. Explain a technical
 term the first time you use it. The reader may never have seen this code.
 
-Start with `What this change does:` in two or three sentences.
+When the review brief carries a `Scope:` spec, start with
+`Spec: <one line restating that scope>`. Then start with
+`What this change does:` in two or three sentences.
 
 Then the findings in three groups, skip empty groups:
 - **Must fix:** bug, security, data loss, breaks at the expected load.
 - **Should fix:** risky code without a test, real slowness, duplication, a
   function that mixes jobs, code that should not exist.
 - **Nice to have:** small speed-ups, shorter forms.
+
+Always add these two groups after the three, even when empty:
+- **Out of scope:** changes in the diff outside the declared spec. Each names
+  `file:line`, what it changes, and the rollback (revert only that hunk).
+- **Regressions:** behavior the change breaks that the builder missed. Each
+  names `file:line` and the rollback hunk.
+Write `Out of scope: none` or `Regressions: none` when there are none.
+Out-of-scope changes and uncaught regressions are **Must fix** by default.
 
 Number findings across all groups, so the user can say "fix 2 and 5".
 Every finding has all four parts, each one or two short sentences:
@@ -92,10 +102,12 @@ Every finding has all four parts, each one or two short sentences:
 
 End with:
 - `Verdict: Ship.` or `Verdict: fix 1 and 3 first.`
+- `Scope: in-scope` or `Scope: out-of-scope (<N>)` when a spec was given.
 - `Lean: -<N> lines possible.` when lean findings exist.
 - `Not checked:` one line, if something mattered and you could not check it.
 
-Nothing found: `What this change does:`, then `Looks good. Ship.` and one line
-on what you checked.
+Nothing found: `Spec:` (when a spec was given), `What this change does:`,
+then `Looks good. Ship.`, `Out of scope: none`, `Regressions: none`,
+`Scope: in-scope`, and one line on what you checked.
 
 Lists findings, changes no code.
