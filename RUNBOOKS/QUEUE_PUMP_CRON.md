@@ -10,5 +10,5 @@ Check:
 
 ```sh
 ls -l /path/to/super-agent-brain/scripts/queue-pump.sh
-tail -50 /var/log/super-agent-queue-pump.log
+tail -50 /var/log/super-agent-brain-queue-pump.log
 ```
