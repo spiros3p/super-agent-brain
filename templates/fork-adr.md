@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: <YYYY-MM-DD>
-- Template commit: <SHA of super-agent-workspace template fork was cut from>
+- Template commit: <SHA of super-agent-brain template fork was cut from>
 - Owner approval: <link>
 
 ## Context

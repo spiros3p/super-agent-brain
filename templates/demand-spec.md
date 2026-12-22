@@ -2,7 +2,7 @@
 
 Status: draft | approved
 Owner approval: <link to chat/ticket/PR approval or date>
-Template commit: <SHA of super-agent-workspace template fork was cut from>
+Template commit: <SHA of super-agent-brain template fork was cut from>
 
 ## Purpose and audience
 
