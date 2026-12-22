@@ -18,7 +18,7 @@ A project-agnostic, plug-and-play **multi-repository platform orchestrator works
 ### 1. Clone this workspace & move your platform repos inside
 
 ```sh
-git clone https://github.com/spiros3p/super-agent-workspace.git my-platform-workspace
+git clone https://github.com/spiros3p/super-agent-brain.git my-platform-workspace
 cd my-platform-workspace
 
 # Move your existing platform repositories into this workspace directory
