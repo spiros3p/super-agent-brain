@@ -91,14 +91,6 @@ def escape(value: str | None) -> str:
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
-def unescape(value: str) -> str:
-    """Legacy markdown cell unescaping. Kept for external importers; new code
-    reads JSON rows, which need no unescaping."""
-    if value == "-":
-        return ""
-    return _legacy_unescape_cell(value)
-
-
 def blank_dash(value: str) -> str:
     """JSON rows store '-' for empty; envelopes want ''."""
     return "" if value == "-" else value
