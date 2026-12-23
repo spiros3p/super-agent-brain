@@ -91,5 +91,4 @@ while IFS= read -r _p || [ -n "${_p:-}" ]; do
   [ -n "${_p:-}" ] || continue
   printf '%s\t%s\ttest-bug\t%s\t%s\t%s\n' "$TS" "$TICKET" "$AUDIT_REF" "$_p" "$NOTE" >>"$VERDICTS"
 done <"$PATHS_TMP"
-flock -u 9
 echo "record-verdict: recorded test-bug verdict for $TICKET (audit $AUDIT_REF)" >&2

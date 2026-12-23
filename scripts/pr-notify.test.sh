@@ -67,6 +67,21 @@ else
   bad "closed-msg: $(cat "$TMP/closed.err")"
 fi
 
+# 3. Default route (GH_AGENT unset) uses scripts/gh-agent.sh.
+cp "$TMP/bin/gh-agent-stub" "$TMP/scripts/gh-agent.sh"
+chmod +x "$TMP/scripts/gh-agent.sh"
+export PN_GH_JSON='{"url":"https://example.invalid/pr/44","title":"Default route","headRefName":"opencode/t3","state":"OPEN"}'
+: >"$PN_GH_LOG"; : >"$PN_TICKET_LOG"
+rc=0
+( unset GH_AGENT; bash "$TMP/scripts/pr-notify.sh" owner/repo 44 "default route" ) >"$TMP/default.out" 2>"$TMP/default.err" || rc=$?
+eq "default-exit" "$rc" "0"
+eq "default-gh-agent-calls" "$(wc -l <"$PN_GH_LOG" | tr -d ' ')" "1"
+case "$(cat "$PN_GH_LOG")" in
+  *"pr view 44 --repo owner/repo --json url,title,headRefName,state"*) ok "default-gh-agent-args" ;;
+  *) bad "default-gh-agent-args: $(cat "$PN_GH_LOG")" ;;
+esac
+if grep -qF -- "'--number', '44'" "$PN_TICKET_LOG"; then ok "default-ticket-call"; else bad "default-ticket-call"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
