@@ -68,8 +68,16 @@ fi
 mem_ok() {
   local avail
   avail="$(free -m 2>/dev/null | awk '/^Mem:/ { print $7 }' || true)"
-  [ -n "$avail" ] || return 0 # no free(1): do not block
-  [ "$avail" -ge 500 ]
+  case "$avail" in
+    ''|*[!0-9]*)
+      echo "queue-pump: WARN free -m unavailable or invalid" >&2
+      return 1 ;;
+  esac
+  if [ "$avail" -lt 500 ]; then
+    echo "queue-pump: WARN low memory (${avail}MB available < 500MB)" >&2
+    return 1
+  fi
+  return 0
 }
 
 # Next queued ticket in drain order (reviews first, oldest first), skipping
@@ -253,7 +261,7 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
 
 main() {
   if ! mem_ok; then
-    echo "queue-pump: low memory (<500MB available); parking the queue" >&2
+    echo "queue-pump: parking the queue" >&2
     exit 0
   fi
   bash "$QUEUE_BIN" stale-sweep >/dev/null
@@ -263,7 +271,7 @@ main() {
       break
     fi
     if ! mem_ok; then
-      echo "queue-pump: memory floor hit mid-drain; stopping" >&2
+      echo "queue-pump: stopping mid-drain" >&2
       break
     fi
     next="$(next_queued || true)"
