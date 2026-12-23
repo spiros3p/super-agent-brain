@@ -349,6 +349,21 @@ case "$out" in
   *) check "stop-pgrep-missing-msg" "$out" "mentions-pgrep" ;;
 esac
 
+# 14b. supervisorctl missing -> state unknown; ensure-local refuses nonzero.
+printf 'STOPPED' >"$STUB_STATE/web"; printf 'STOPPED' >"$STUB_STATE/code"; printf '0' >"$STUB_STATE/runs"
+NOSUP_BIN="$STUB/nosup-bin"
+mkdir -p "$NOSUP_BIN"
+for t in bash cat wc tr grep; do ln -s "$(command -v "$t")" "$NOSUP_BIN/$t"; done
+cp "$STUB/bin/pgrep" "$NOSUP_BIN/pgrep"
+cp "$STUB/bin/sudo" "$NOSUP_BIN/sudo"
+chmod +x "$NOSUP_BIN/pgrep" "$NOSUP_BIN/sudo"
+got="$(PATH="$NOSUP_BIN" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" status)"
+check "status-missing-supervisorctl-unknown" "$got" '{"web":"unknown","local_runs":0,"code_server":"unknown"}'
+set +e
+PATH="$NOSUP_BIN" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" ensure-local >/dev/null 2>&1; code=$?
+set -e
+check "ensure-missing-supervisorctl-nonzero" "$code" "1"
+
 # 15. EXITED counts as stopped (explicit); BACKOFF counts as unknown.
 printf 'EXITED' >"$STUB_STATE/web"; printf '0' >"$STUB_STATE/runs"
 got="$(run_mode status)"

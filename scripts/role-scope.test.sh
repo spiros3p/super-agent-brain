@@ -153,6 +153,24 @@ if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket t
 for _broad in '**/*.ts' '*/**' '**/*.*' 't?sts/**' '*.*' '?*'; do
   if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path "$_broad" --note x >/dev/null 2>&1; then bad "record-verdict broad glob refused ($_broad)"; else ok "record-verdict broad glob refused ($_broad)"; fi
 done
+# concurrent fresh-ledger writes serialize: one header, every row appended.
+CONC="$TMP/state-conc"; mkdir -p "$CONC"
+cp "$TMP/dispatch-log.tsv" "$CONC/dispatch-log.tsv"
+conc_pids=()
+for i in 1 2 3 4 5 6 7 8; do
+  OPENCODE_EXEC_STATE="$CONC" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path "tests/c$i/**" --note "c$i" >/dev/null 2>&1 &
+  conc_pids+=("$!")
+done
+conc_rc=0
+for p in "${conc_pids[@]}"; do wait "$p" || conc_rc=1; done
+assert_eq "concurrent record-verdict all succeed" "$conc_rc" "0"
+assert_eq "concurrent ledger one header" "$(grep -c '^ts_epoch' "$CONC/verdicts.tsv")" "1"
+assert_eq "concurrent ledger all rows" "$(awk 'NR>1{n++} END{print n+0}' "$CONC/verdicts.tsv")" "8"
+if [ -f "$CONC/verdicts.lock" ] && awk -F'	' 'NR>1 && NF!=6 {bad=1} END{exit bad}' "$CONC/verdicts.tsv"; then
+  ok "concurrent ledger lock + valid rows"
+else
+  bad "concurrent ledger lock + valid rows"
+fi
 
 # role names
 for r in build designer tester; do role_name_ok "$r" && ok "role $r ok" || bad "role $r ok"; done

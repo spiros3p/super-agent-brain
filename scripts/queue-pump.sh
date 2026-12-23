@@ -68,7 +68,10 @@ fi
 mem_ok() {
   local avail
   avail="$(free -m 2>/dev/null | awk '/^Mem:/ { print $7 }' || true)"
-  [ -n "$avail" ] || return 0 # no free(1): do not block
+  if [ -z "$avail" ]; then
+    echo "queue-pump: WARN free -m unavailable; parking the queue" >&2
+    return 1
+  fi
   [ "$avail" -ge 500 ]
 }
 

@@ -70,6 +70,7 @@ no_ctrl "note" "$NOTE"
 LOG="$STATE/dispatch-log.tsv"
 VERDICTS="$STATE/verdicts.tsv"
 [ -f "$LOG" ] || die "missing dispatch log at $LOG"
+command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot lock verdicts ledger"
 
 if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
   NR==1 && $1=="ts_epoch" { next }
@@ -79,8 +80,10 @@ if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
   die "audit-ref '$AUDIT_REF' does not match an audits/research dispatch row for ticket '$TICKET' in $LOG"
 fi
 
+mkdir -p "$STATE"
+exec 9>"$STATE/verdicts.lock" || die "cannot open verdicts lock"
+flock 9 || die "cannot lock verdicts ledger"
 if [ ! -f "$VERDICTS" ]; then
-  mkdir -p "$STATE"
   printf 'ts_epoch\tticket\tverdict\taudit_ref\tpath\tnote\n' >"$VERDICTS"
 fi
 TS="$(date +%s)"
@@ -88,4 +91,5 @@ while IFS= read -r _p || [ -n "${_p:-}" ]; do
   [ -n "${_p:-}" ] || continue
   printf '%s\t%s\ttest-bug\t%s\t%s\t%s\n' "$TS" "$TICKET" "$AUDIT_REF" "$_p" "$NOTE" >>"$VERDICTS"
 done <"$PATHS_TMP"
+flock -u 9
 echo "record-verdict: recorded test-bug verdict for $TICKET (audit $AUDIT_REF)" >&2
