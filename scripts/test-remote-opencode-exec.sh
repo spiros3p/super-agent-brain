@@ -84,7 +84,7 @@ out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$H
 check "lane-audits-accepted" "$code" "2"  # 2 = password missing, lane + model + ticket gates passed
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --ticket t1 --model opencode-go/gemini-4-argon -- 'do it' 2>&1)"; code=$?
 check "lane-architect-accepted-with-reason" "$code" "2"  # 2 = password missing, lane + reason gates passed
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --ticket t1 --model opencode-go/kimi-k3.2-flash -- 'do it' 2>&1)"; code=$?
 check "lane-architect-requires-reason" "$code" "64"
 case "$out" in *"refusing flagship/architect dispatch without"*) check "lane-architect-requires-reason-msg" "yes" "yes" ;; *) check "lane-architect-requires-reason-msg" "$out" "*refusing flagship/architect dispatch without*" ;; esac
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
@@ -92,9 +92,9 @@ check "lane-architect-fallback-requires-reason" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect-fallback --architect-reason "blocker build cannot solve" --ticket t1 --model nvidia/moonshotai/kimi-k3.1-pro -- 'do it' 2>&1)"; code=$?
 check "lane-architect-fallback-accepted-with-reason" "$code" "2"
 # --task-class threads through cmd_run (audit3 #1): enum + flagship class gate.
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class architecture --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class architecture --ticket t1 --model opencode-go/kimi-k3.2-flash -- 'do it' 2>&1)"; code=$?
 check "task-class-architect-accepted" "$code" "2"
-out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class build --ticket t1 --model opencode-go/minimax-m4 -- 'do it' 2>&1)"; code=$?
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane architect --architect-reason "blocker build cannot solve" --task-class build --ticket t1 --model opencode-go/kimi-k3.2-flash -- 'do it' 2>&1)"; code=$?
 check "task-class-architect-build-rejected" "$code" "64"
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --lane build --task-class bogus --ticket t1 --model opencode-go/minimax-m3.1-flash -- 'do it' 2>&1)"; code=$?
 check "task-class-bogus-rejected" "$code" "64"
@@ -1564,7 +1564,7 @@ run_tc_state="$(mktemp -d)"
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'findings'; }
   fetch_diff() { printf ''; }
-  cmd_run "owner/repo" --lane architect --task-class architecture --architect-reason "blocker build cannot solve" --ticket t1 --no-push --model opencode-go/minimax-m4 -- "investigate" >/dev/null 2>&1
+  cmd_run "owner/repo" --lane architect --task-class architecture --architect-reason "blocker build cannot solve" --ticket t1 --no-push --model opencode-go/kimi-k3.2-flash -- "investigate" >/dev/null 2>&1
 ); code=$?
 set -e
 check "run-task-class-exit-zero" "$code" "0"

@@ -62,19 +62,19 @@ During `SETUP.md`, the setup agent proposes this default configuration. You can 
 | Lane / Role | Default Harness & Agent | Default Model | Fallback 1 | Fallback 2 / terminal |
 |---|---|---|---|---|
 | **Orchestrator loop** | `dsh` (main session) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (high) | queue |
-| **Hard planning (`planning`)** | `opencode` (`plan` read-only) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
-| **Structured decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/step-5` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
+| **Hard planning (`planning`)** | `opencode` (`plan` read-only) | `opencode-go/kimi-k3.2-flash` (max) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Structured decisions (`decisions`)** | `opencode` (`plan` read-only) | `opencode-go/kimi-k3.2-flash` (max) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **Audits (`audits`)** | `opencode` (`plan` read-only) | `opencode-go/muse-ember-1.1` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Build (`build`)** | `opencode` (`build` agent) | `opencode-go/muse-ember-1.1` (high) | `nvidia/stepfun-ai/step-5-preview` (high) | queue |
 | **Designer (`designer`)** | `opencode` (`build` agent, local-only) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/z-ai/glm-5.3-flash` (high) | queue |
 | **Tester (`tester`)** | `opencode` (`build` agent, local-only) | `opencode-go/muse-ember-1.1` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
-| **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/minimax-m4` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
+| **Architect (`architect`)** | `opencode` (`build` agent, reason-gated) | `opencode-go/kimi-k3.2-flash` (max) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Review (`review`)** | `opencode` (`plan` read-only) | `opencode-go/glm-5.3-flash` (high) | `nvidia/minimaxai/minimax-m3.1-flash` (thinking) | queue |
 | **SEO / Growth (`seo`)** | `opencode` (`build` agent) | `opencode-go/deepseek-v4.1-flash` (high) | `nvidia/moonshotai/kimi-k3.1-pro` (high) | queue |
 | **Smoke (`smoke`)** | `opencode` (`plan` read-only) | `opencode/deepseek-v4.1-flash-free` (high) | — | — |
 
 - **Cross-family reviewer rule (`ADR-005`)**: The `review` lane must use a different model family than the `build` lane and runs under the read-only `plan` agent (edit and bash denied). Validated by `scripts/check-model-routing.sh`.
-- **Flagship discipline (`ADR-003`)**: The `architect` lane always requires `--architect-reason/--flagship-reason "<named build blocker>"` enforced by `scripts/dispatch-guard.sh`. `planning` defaults to `minimax-m4` (no reason needed); any lane resolving to `gemini-4-argon` needs the same reason.
+- **Flagship discipline (`ADR-003`)**: The `architect` lane always requires `--architect-reason/--flagship-reason "<named build blocker>"` enforced by `scripts/dispatch-guard.sh`. `planning` defaults to `kimi-k3.2-flash` max (no reason needed); any lane resolving to `gemini-4-argon` needs the same reason.
 - **Role classes**: `--task-class design` maps only to `designer`/`designer-fallback`; `--task-class test` maps only to `tester`/`tester-fallback` (removed from build). Both directions are gated by `dispatch-guard.sh` and `opencode-exec.sh`. Designer writes only `design/**`/approved asset briefs (zero code/HTML); tester is the only role that edits tests, test config, fixtures, snapshots. Pipeline: build -> tester -> review -> merge.
 - **Remote lanes**: `build`/`build-fallback` plus read-only `audits`/`architect` lanes when a runner is configured; `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Build runs push `opencode/<ticket>` and open the dev PR (`--no-push` suppresses); remote never merges or targets production.
 
