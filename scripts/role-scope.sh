@@ -108,15 +108,6 @@ role_lane_to_role() { # <lane>: designer*/tester* map to their editing role; els
   esac
 }
 
-role_lane_matches() { # <lane> <role>: 0 when the lane belongs to the role
-  case "${2:-}" in
-    designer) case "${1:-}" in designer|designer-*) return 0 ;; esac ;;
-    tester) case "${1:-}" in tester|tester-*) return 0 ;; esac ;;
-    build) case "${1:-}" in build|build-fallback) return 0 ;; esac ;;
-  esac
-  return 1
-}
-
 log_has_ticket_row() { # <log> <ticket>: 0 when log has any dispatch row for ticket
   _lht_log="${1:-}"; _lht_ticket="${2:-}"
   [ -f "$_lht_log" ] && [ -n "$_lht_ticket" ] || return 1
