@@ -38,7 +38,7 @@ description: >
    `--architect-reason/--flagship-reason "<blocker build cannot solve>"` and
    `--task-class architecture|planning|unknown`; the wrapper rejects it
    without one. Guard is on the resolved model: any `gemini-4-argon` on any
-   lane needs the same reason. Planning defaults to `minimax-m4`, so it needs
+   lane needs the same reason. Planning defaults to `kimi-k3.2-flash` max, so it needs
    no reason flag; without one use `decisions`/`audits` or `planning-fallback`.
    The wrapper rejects a reason
    on non-flagship runs and rejects control characters/newlines. Never use

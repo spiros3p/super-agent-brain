@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/step-5",
-  "variant": "high"
+  "model": "opencode-go/kimi-k3.2-flash",
+  "variant": "max"
 }

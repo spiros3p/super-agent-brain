@@ -44,13 +44,13 @@ Follow this script phase by phase.
      - **Default Providers**: `opencode-go` (OpenCode Go Plus), `opencode` (free OpenCode Zen), and `nvidia` (free NVIDIA NIM)
      - **Default Per-Lane Model Table**:
        - Orchestrator loop (`dsh/models/orchestrator.yml`): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (high) | then queue
-       - `planning`: `opencode-go/minimax-m4` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
-       - `decisions`: `opencode-go/step-5` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `planning`: `opencode-go/kimi-k3.2-flash` (max) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `decisions`: `opencode-go/kimi-k3.2-flash` (max) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `audits`: `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `build`: `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
        - `designer` (exclusive `design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/z-ai/glm-5.3-flash` (high)
        - `tester` (exclusive `test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
-       - `architect`: `opencode-go/minimax-m4` (high, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `architect`: `opencode-go/kimi-k3.2-flash` (max, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `review` (cross-family read-only `plan` agent): `opencode-go/glm-5.3-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
        - `seo`: `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
        - `smoke`: `opencode/deepseek-v4.1-flash-free` (high)
