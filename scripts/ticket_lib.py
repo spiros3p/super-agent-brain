@@ -96,20 +96,6 @@ def blank_dash(value: str) -> str:
     return "" if value == "-" else value
 
 
-def _legacy_unescape_cell(value: str) -> str:
-    out: list[str] = []
-    i = 0
-    while i < len(value):
-        ch = value[i]
-        if ch == "\\" and i + 1 < len(value) and value[i + 1] in ("|", "\\"):
-            out.append(value[i + 1])
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def _legacy_split_row(line: str) -> list[str]:
     """Split a markdown table row on unescaped '|', unescaping each cell."""
     body = line.strip()
