@@ -5,7 +5,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 suites=(
   scripts/check-model-routing.sh
@@ -30,6 +30,7 @@ suites=(
   scripts/audit-lane-dispatch.test.sh
   scripts/quota-meter.test.sh
   scripts/pr-notify.test.sh
+  scripts/digest.test.sh
 )
 
 failed=()

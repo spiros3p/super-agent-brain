@@ -18,6 +18,7 @@ mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"
 cp "$EXEC" "$ROOT/scripts/opencode-exec.sh"
 cp "$HERE/main-dir.sh" "$ROOT/scripts/main-dir.sh"
 cp "$HERE/check-brief-secrets.sh" "$ROOT/scripts/check-brief-secrets.sh"
+cp "$HERE/conf-lib.sh" "$ROOT/scripts/conf-lib.sh"
 chmod +x "$ROOT/scripts/"*.sh
 cp "$REAL_ROOT/opencode/models/build.json" "$ROOT/opencode/models/build.json"
 printf '# WORKSPACE_SLUG=test-workspace\n' >"$ROOT/scripts/workspace.conf"

@@ -18,9 +18,10 @@ proc_state_start() { # <pid>
   stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
   rest="${stat##*) }"
   # Word-splitting intentional: the rest is fixed numeric tokens.
-  local -a f=($rest)
-  [ "${#f[@]}" -ge 20 ] || return 1
-  printf '%s %s\n' "${f[0]}" "${f[19]}"
+  # shellcheck disable=SC2206
+  local -a parts=($rest)
+  [ "${#parts[@]}" -ge 20 ] || return 1
+  printf '%s %s\n' "${parts[0]}" "${parts[19]}"
 }
 
 # Process liveness pinned to a Linux /proc starttime, not just kill -0:

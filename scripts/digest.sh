@@ -7,10 +7,12 @@ set -euo pipefail
 export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
 cd "$ROOT"
 
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(awk -F= '/^[[:space:]]*#[[:space:]]*WORKSPACE_SLUG=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(basename "$ROOT")}"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 DIGEST_TZ="${DIGEST_TZ:-UTC}"
 
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"

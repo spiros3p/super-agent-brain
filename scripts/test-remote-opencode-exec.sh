@@ -118,7 +118,7 @@ rm -rf "$tmp_custom"
 set -e
 
 # 10. Password escaping in curl stdin config (never argv).
-RUNNER_PASS='a"b\c' got="$(RUNNER_PASS='a"b\c' auth_config)"
+got="$(RUNNER_PASS='a"b\c' auth_config)"
 check "auth-config-escape" "$got" 'user = "opencode:a\"b\\c"'
 
 # 11. Revised contract: session id from data.id (fallbacks kept).
@@ -818,7 +818,7 @@ tmp_state="$(mktemp -d)"
     esac
   }
   export OPENCODE_EXEC_STATE="$tmp_state"
-  REMOTE_LOG_REPO="owner/repo"
+  export REMOTE_LOG_REPO="owner/repo"
   log_dispatch build build opencode-go/minimax-m3.1-flash high acme/app build ""
   log_dispatch fetch build opencode-go/minimax-m3.1-flash "" acme/app fetch ""
   write_last_run "acme/app" "sess-42" build build opencode-go/minimax-m3.1-flash high /workspace/acme-app-1 build

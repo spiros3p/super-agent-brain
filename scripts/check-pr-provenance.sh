@@ -14,6 +14,7 @@
 # problem and exit 1. Exit 2 on usage/infra errors (gh failure, no log).
 set -eu
 
+# shellcheck disable=SC3028
 _SCRIPT="${BASH_SOURCE:-$0}"
 ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
@@ -365,6 +366,7 @@ main_check_provenance() {
 }
 
 # Skip main when sourced (tests source this file for its functions).
+# shellcheck disable=SC3028
 if [ "${BASH_SOURCE-$0}" = "$0" ]; then
   main_check_provenance "$@"
 fi

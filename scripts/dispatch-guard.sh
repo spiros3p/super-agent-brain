@@ -29,6 +29,9 @@ fail() {
 }
 
 ROOT="${DISPATCH_GUARD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
 LANE=""
 TICKET=""
 TASK_CLASS="unknown"
@@ -111,7 +114,7 @@ case "$AGENT" in
   build|plan) ;;
   *) fail "lane $LANE has bad agent: $AGENT" ;;
 esac
-CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$([ -r "$ROOT/scripts/workspace.conf" ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1 || true)}"
+CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
 case "$MODEL" in
   opencode-go/*|nvidia/*) ;;
   opencode/deepseek-v4.1-flash-free) ;;

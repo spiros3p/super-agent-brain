@@ -32,8 +32,8 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq shellcheck
           fi
-      - name: Shellcheck (errors only)
-        run: shellcheck -S error scripts/*.sh scripts/tests/*.sh
+      - name: Shellcheck (warnings)
+        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh
       - name: Python compile check
         run: python3 -m py_compile scripts/*.py
       - name: Run offline suite

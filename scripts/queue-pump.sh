@@ -96,14 +96,16 @@ next_queued() {
 # sharing a ticket name never overwrite each other.
 
 brief_of() { # <repo> <ticket> -> brief path
-  local f="$STATE/queue/$(queue_slug "$1")__$2.brief"
+  local f
+  f="$STATE/queue/$(queue_slug "$1")__$2.brief"
   [ -f "$f" ] || { echo "queue-pump: ERROR: missing brief for repo $1 ticket $2 ($f)" >&2; return 1; }
   printf '%s' "$f"
 }
 
 read_args() { # <repo> <ticket> -> fills ARGS array; nonzero on missing/malformed
   ARGS=()
-  local f="$STATE/queue/$(queue_slug "$1")__$2.args" line
+  local f line
+  f="$STATE/queue/$(queue_slug "$1")__$2.args"
   [ -f "$f" ] || { echo "queue-pump: ERROR: missing args for repo $1 ticket $2 ($f)" >&2; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || { echo "queue-pump: ERROR: blank line in args file $f" >&2; return 1; }

@@ -37,7 +37,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 STATE="${REPO_QUEUE_STATE:-$ROOT/.opencode-exec}"
 QFILE="$STATE/repo-queue.tsv"
 QDIR="$STATE/queue"
-LOCK="$STATE/queue.lock"
 HEADER="repo	ticket	lane	task-class	status	enqueued_epoch	updated_epoch	pid	pump_starttime"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 # shellcheck disable=SC1091

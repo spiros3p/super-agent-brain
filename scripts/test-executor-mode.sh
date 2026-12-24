@@ -154,7 +154,7 @@ printf 'RUNNING' >"$STUB_STATE/web"; printf '2' >"$STUB_STATE/runs"; : >"$STUB_L
 set +e; run_mode ensure-local >/dev/null 2>&1; code=$?; set -e
 check "ensure-with-runs-exit" "$code" "0"
 case "$(cat "$STUB_LOG")" in
-  *kill*|*pkill*) check "ensure-no-kill" "killed" "never" ;;
+  *kill*) check "ensure-no-kill" "killed" "never" ;;
   *) check "ensure-no-kill" "never" "never" ;;
 esac
 check "ensure-runs-untouched" "$(cat "$STUB_STATE/runs")" "2"

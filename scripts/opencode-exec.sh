@@ -7,6 +7,9 @@ set -euo pipefail
 export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -52,13 +55,13 @@ options:
 
 Notes:
   * v2 removed `opencode run --dir`: run from the target directory
-    (cd "$DIR" before exec) so the session starts there.
+    so the session starts there (`cd "$DIR"` runs first).
   * before exec the wrapper fetches origin, requires a clean tree, and
     safe-attaches branch opencode/<ticket> (never -B); fetch failure or a
     dirty tree dies with exit 64. The brief carries the sync mandate plus
     return-to-base as the last step.
   * v2 removed `opencode run --variant`: variant is folded into
-    `-m MODEL#VARIANT` (--variant override still accepted, joined here).
+    the model string (MODEL#VARIANT joined here; variant override still accepted).
   * --model/--agent overrides are rejected (exit 64); model/agent are
     lane-derived from opencode/models/<lane>.json.
   * build lanes use the build agent; review/planning/decision/audit lanes use
@@ -116,8 +119,7 @@ flock -n "$LOCAL_LOCK_FD" \
 # No explicit unlock: the fd closes (releasing the lock) when the
 # executor exits. The lock file itself stays as a marker.
 
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(awk -F= '/^[[:space:]]*#[[:space:]]*WORKSPACE_SLUG=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(basename "$ROOT")}"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 
 # Agent git identity + credentials: commits and pushes are the bot, never the
@@ -186,7 +188,7 @@ esac
 [[ "$MODEL" == */* ]] || die "model must be provider/model: $MODEL"
 [[ "$MODEL" != *"#"* ]] || die "model string must not contain #variant: $MODEL"
 [[ "$VARIANT" != *"#"* ]] || die "variant must not contain #: $VARIANT"
-CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
+CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
 case "$MODEL" in
   opencode-go/*|nvidia/*) ;;
   opencode/deepseek-v4.1-flash-free) ;;

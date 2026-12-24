@@ -4,8 +4,10 @@
 # Token lives in gh-agent.env (0600); never printed.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(awk -F= '/^[[:space:]]*#[[:space:]]*WORKSPACE_SLUG=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(basename "$ROOT")}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 if [ -f "$ENV_FILE" ]; then
   # shellcheck disable=SC1090
