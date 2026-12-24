@@ -27,7 +27,7 @@ or an in-flight follow-up).
    Decide light triage yourself on the dsh orchestrator loop
    (`opencode-go/deepseek-v4.1-flash` high). For an ambiguous or structured
    decision, dispatch the read-only opencode `plan` executor on the
-   `decisions` lane (`opencode-go/kimi-k3.2-flash` max default;
+   `decisions` lane (`opencode-go/step-5` high default;
    `nvidia/minimaxai/minimax-m3.1-flash` thinking fallback).
    Route by task-class: code/docs/CI/config -> `build`; design blueprint,
    tokens, mockups -> `designer` (`--task-class design`, exclusive, local-only,

@@ -33,13 +33,13 @@ Follow `SETUP.md` end-to-end:
 2. **Phase 2 — Harnesses & Models (Interactive Selection with Defaults)**:
    - Present the default harness pair (**dsh** orchestrator + **opencode** executor) and default per-lane models from `ROUTING.md`:
      - Orchestrator loop: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (high), then queue
-     - Hard planning: `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
-     - Structured decisions: `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+     - Hard planning: `opencode-go/minimax-m4` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Structured decisions: `opencode-go/step-5` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
      - Audits: `opencode-go/muse-ember-1.1` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
      - Build: `opencode-go/muse-ember-1.1` (high), fallback `nvidia/stepfun-ai/step-5-preview` (high)
      - Designer (`design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/z-ai/glm-5.3-flash` (high)
      - Tester (`test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
-     - Architect (always reason-gated): `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Architect (always reason-gated): `opencode-go/minimax-m4` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
      - Review (cross-family, read-only `plan` agent): `opencode-go/glm-5.3-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
      - SEO / business: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
      - Smoke: `opencode/deepseek-v4.1-flash-free` (high)

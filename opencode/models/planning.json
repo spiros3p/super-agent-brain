@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/kimi-k3.2-flash",
-  "variant": "max"
+  "model": "opencode-go/minimax-m4",
+  "variant": "high"
 }
