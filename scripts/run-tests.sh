@@ -30,6 +30,7 @@ suites=(
   scripts/audit-lane-dispatch.test.sh
   scripts/quota-meter.test.sh
   scripts/pr-notify.test.sh
+  scripts/digest.test.sh
 )
 
 failed=()

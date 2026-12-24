@@ -14,6 +14,7 @@
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
+| `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
 | `queue-supervisor.sh` | Sole atomic sidecar writer for a spawned executor: writes supervisor/executor pid+starttime, installs TERM/INT group-kill trap, records `done,0` / `failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
@@ -74,4 +75,5 @@ bash scripts/tests/test-orchestrator-guard.sh
 bash scripts/audit-lane-dispatch.test.sh
 bash scripts/quota-meter.test.sh
 bash scripts/pr-notify.test.sh
+bash scripts/digest.test.sh
 ```

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/digest.sh: DSH_BIN stub only (no dsh, no network).
+# Covers dry-run prompt assembly (daily/weekly), stub session+final run,
+# session resume argv, stub failure, incomplete final, unknown arg, missing dsh.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIGEST="$HERE/digest.sh"
+
+TMP="$(mktemp -d /tmp/digest-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/dsh-stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >>"${DIGEST_STUB_LOG:?}"
+case "${DIGEST_STUB_MODE:-ok}" in
+  ok) printf '%s\n' '{"type":"session","sessionId":"sess-test-1"}' '{"type":"final","reason":{"kind":"completed"},"text":"stub digest body"}' ;;
+  incomplete) printf '%s\n' '{"type":"final","reason":{"kind":"aborted"},"text":"partial"}' ;;
+  fail) echo "stub dsh boom" >&2; exit 3 ;;
+esac
+EOF
+chmod +x "$TMP/bin/dsh-stub"
+
+PASS=0; FAIL_COUNT=0
+ok() { echo "ok: $1"; PASS=$((PASS+1)); }
+bad() { echo "NOT OK: $1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2' want '$3')"; fi; }
+has() { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1 (missing: $3)"; fi; }
+lacks() { if grep -qF -- "$3" "$2"; then bad "$1 (unexpected: $3)"; else ok "$1"; fi; }
+
+export XDG_STATE_HOME="$TMP/state"
+export OPENCODE_GO_API_KEY="digest-test-key"
+export DIGEST_STUB_LOG="$TMP/stub-argv.log"
+STATE_DIR="$TMP/state/super-agent-brain"
+
+run_digest() { # <mode-var> <args...> : sets rc/out
+  local stub_mode="${1:-ok}"; shift
+  rc=0
+  DIGEST_STUB_MODE="$stub_mode" DSH_BIN="$TMP/bin/dsh-stub" bash "$DIGEST" "$@" >"$TMP/out" 2>"$TMP/err" || rc=$?
+}
+
+# 1. Dry-run daily: prompt assembled, no stub call, exit 0.
+: >"$DIGEST_STUB_LOG"
+run_digest ok daily --dry-run
+eq "dry-daily-exit" "$rc" "0"
+has "dry-daily-mode" "$TMP/out" "mode: daily"
+has "dry-daily-model" "$TMP/out" "(dsh/models/digest.yml)"
+has "dry-daily-prompt" "$TMP/out" "Daily additions:"
+has "dry-daily-action" "$TMP/out" "State what ran, what parked"
+lacks "dry-daily-no-weekly" "$TMP/out" "Weekly additions:"
+eq "dry-daily-no-stub-call" "$(wc -c <"$DIGEST_STUB_LOG" | tr -d ' ')" "0"
+
+# 2. Dry-run weekly: weekly additions present, daily absent.
+run_digest ok weekly --dry-run
+eq "dry-weekly-exit" "$rc" "0"
+has "dry-weekly-prompt" "$TMP/out" "Weekly additions:"
+has "dry-weekly-rollup" "$TMP/out" "Roll up the week"
+lacks "dry-weekly-no-daily" "$TMP/out" "Daily additions:"
+
+# 3. Stub run: session+final JSONL -> digest file written, session saved.
+: >"$DIGEST_STUB_LOG"
+run_digest ok daily
+eq "stub-run-exit" "$rc" "0"
+has "stub-run-argv-patch" "$DIGEST_STUB_LOG" "--patch"
+has "stub-run-argv-profile" "$DIGEST_STUB_LOG" "headless"
+eq "stub-session-saved" "$(cat "$STATE_DIR/digest-session")" "sess-test-1"
+out_md="$(ls "$STATE_DIR"/digests/*-daily.md 2>/dev/null | head -n1)"
+if [ -n "$out_md" ] && grep -qF "stub digest body" "$out_md"; then
+  ok "stub-output-file"
+else
+  bad "stub-output-file (ls: $(ls "$STATE_DIR"/digests 2>/dev/null))"
+fi
+has "stub-run-stdout" "$TMP/out" "stub digest body"
+
+# 4. Session resume: pre-seeded session file -> --session-id passed, file kept.
+printf '%s\n' "sess-old" >"$STATE_DIR/digest-session"
+: >"$DIGEST_STUB_LOG"
+run_digest ok daily
+eq "resume-exit" "$rc" "0"
+has "resume-argv-session" "$DIGEST_STUB_LOG" "--session-id"
+has "resume-argv-old" "$DIGEST_STUB_LOG" "sess-old"
+eq "resume-session-kept" "$(cat "$STATE_DIR/digest-session")" "sess-old"
+rm -f "$STATE_DIR/digest-session"
+
+# 5. Stub failure -> exit 1.
+run_digest fail daily
+eq "stub-fail-exit" "$rc" "1"
+has "stub-fail-msg" "$TMP/err" "dsh failed"
+
+# 6. Incomplete final -> raw saved, exit 1.
+run_digest incomplete daily
+eq "incomplete-exit" "$rc" "1"
+has "incomplete-msg" "$TMP/err" "no completed final text"
+
+# 7. Unknown arg -> exit 64.
+rc=0
+DSH_BIN="$TMP/bin/dsh-stub" bash "$DIGEST" bogus >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "unknown-arg-exit" "$rc" "64"
+
+# 8. Nonexistent dsh binary (real run) -> run failure exit 1.
+rc=0
+DSH_BIN="/nonexistent/dsh-xyz" bash "$DIGEST" daily >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "missing-dsh-exit" "$rc" "1"
+has "missing-dsh-msg" "$TMP/err" "dsh failed"
+
+echo "---"
+echo "passed: $PASS, failed: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]
