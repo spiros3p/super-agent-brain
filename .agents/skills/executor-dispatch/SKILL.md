@@ -38,7 +38,7 @@ description: >
    (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> --
    "<brief>"`; exact lane-file `.model`, never invent, never `--agent`); no
    global cap remotely. Lanes, push/PR + SHA verify, `--no-push`, never
-   merges/pushes audits: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule +
+   merges/pushes audits: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) +
    `ROUTING.md` §Lane resolution. Every remote run carries mandatory main-dir
    prep (fetch, clean check, safe-attach; BLOCKED on dirty | wrong-branch |
    branch-has-commits). Reviews stay local. Fall back local only on
@@ -168,7 +168,7 @@ row. Block on failure; fix via `build`, never direct edit.
 ## Guardrails
 
 - Orchestrator never writes product code or fixes tests directly — dispatches an executor for every task (`AGENTS.md` §Hard rules).
-- Caps, remote priority, zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate). Watchdog may kill a stalled job anytime; kill frees slot, then requeue; never start second local. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh` (steps 6/11).
+- Caps, remote priority, zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees slot, then requeue; never start second local. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh` (steps 6/11).
 - Production: `AGENTS.md` §Hard rules (owner request in main chat; owner merges).
 - Release prep: template section below (dispatch `build`, never direct edit; transport after guard pass).
 - On restart mid-ticket, the executor gets a recovery note: check the
