@@ -16,3 +16,4 @@ Answer first: every action that changes shared state gets a row. R2/R3 actions o
 | Date | Ticket | Class | Action | Scope | Approval | Rollback | Evidence |
 |---|---|---|---|---|---|---|---|
 | 2026-12-24 | caveman-total | R1 | Revert merges #22-#27 on `main`; re-land total diff as combined PR #28 (`654c07a`), final tree identical to `15a719b` | super-agent-brain `main` | owner main-chat | Revert PR #28 merge (tree back to `b165075`) | PR #28; `git diff 15a719b HEAD` empty at landing |
+| 2026-12-24 | ponytail-audit2 | R3 | Prune local executor state: delete 18 merged-ticket dirs under `.opencode-exec/` (audit2-*, audit3-*, Dec 16–20 tickets), 102MB→15MB; dispatch-log/verdicts/jobs/queue/locks kept | local gitignored state only | owner main-chat explicit go | None (session state unrecoverable; dispatch evidence in `dispatch-log.tsv` kept) | This PR #29; before/after `du` 102M→15M |
