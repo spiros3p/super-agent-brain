@@ -2,6 +2,9 @@
 # Validate model routing files for both seats. Fails on stale effort values,
 # illegal lanes, or a same-family default reviewer.
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
 cd "$(dirname "$0")/.."
 
 bad=0
@@ -23,7 +26,7 @@ if rg -n 'reasoningEffort:\s*\S+' dsh/models | rg -v 'reasoningEffort:\s*(low|me
   err "dsh model patch uses an unsupported reasoningEffort"
 fi
 
-CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$([ -r scripts/workspace.conf ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' scripts/workspace.conf 2>/dev/null | tail -n1 || true)}"
+CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$PWD")}"
 provider_allowed() {
   local p="$1"
   case "$p" in

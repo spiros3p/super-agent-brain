@@ -48,11 +48,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=conf-lib.sh
+. "$SCRIPT_DIR/conf-lib.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
 RUNNER_USER="opencode"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(awk -F= '/^[[:space:]]*#[[:space:]]*WORKSPACE_SLUG=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1)}"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(basename "$ROOT")}"
+WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
 RUNNER_PASS=""
 WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
@@ -492,7 +493,7 @@ check_model_allowed() {
     opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
     *)
       local custom_providers prov
-      custom_providers="${ALLOWED_PROVIDERS:-$([ -r "$ROOT/scripts/workspace.conf" ] && awk -F= '/^[[:space:]]*#[[:space:]]*ALLOWED_PROVIDERS=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); if($2!="") print $2}' "$ROOT/scripts/workspace.conf" 2>/dev/null | tail -n1 || true)}"
+      custom_providers="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
       prov="${m%%/*}"
       case ",${custom_providers}," in
         *",${prov},"*|*",${m},"*) return 0 ;;

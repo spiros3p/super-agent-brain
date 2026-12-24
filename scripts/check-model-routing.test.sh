@@ -18,6 +18,7 @@ reset() {
   cp "$ROOT"/opencode/models/*.json "$TMP/opencode/models/"
   cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
+  cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
   rm -f "$TMP/scripts/workspace.conf"
 }
 reset
