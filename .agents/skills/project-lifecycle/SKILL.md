@@ -5,7 +5,7 @@ description: Use for website forks. Enforces stage gates, fork init, design/buil
 
 # project-lifecycle - Website fork stages, gates, and versioning
 
-Answer first: every website fork moves one owner-approved stage at a time. No scaffold before an approved demand spec and stage roadmap. Scaffold the current stage only. A stage ends with a preview deploy and approval evidence on the stage ticket. A new stage or version starts only on the owner's explicit say-so.
+Answer first: one owner-approved stage at a time; gates in §Hard gates below.
 
 Source: `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`.
 
@@ -55,11 +55,11 @@ Stage sequence (default; fork may rename stages, never skip the gate):
 ## Role rules wired here
 
 - `designer` lane (`--task-class design`, exclusive): writes only `design/**` (asset briefs under `design/`). No code/HTML (extensions denied even under `design/**`). Blueprint fields: purpose, SEO per locale, sections/components, content slots with translation keys, images + alt + licensing, form fields + destinations, responsive/state notes; JSON tokens; mockups when tooling allows.
-- `build` lane: implements designer output; copies tokens to source; never touches `build_forbidden` test paths without an audit-confirmed test-bug verdict.
+- `build` lane: implements designer output, copies tokens to source. Test-path verdict rule: `REVIEW.md` §Role scope gate.
 - `tester` lane (`--task-class test`, exclusive): only role that creates/edits/deletes tests, test config, fixtures, snapshots. Pipeline: build -> tester -> review -> merge.
-- Test bug vs code bug: code bug -> build fixes code, test untouched. Suspected test bug -> tester writes evidence packet; orchestrator spawns audits-lane second opinion; only audit-confirmed test bugs are edited by tester and recorded on ticket/PR.
+- Test bug vs code bug flow: `.agents/skills/executor-dispatch/SKILL.md` step 1 (Lane preflight).
 - Screenshots exchanged via gitignored per-ticket state dir (`<state>/<ticket>/`), never committed. Previews noindex.
-- Production read-only credentials: orchestrator-only custody, stored separate from executor-accessible files; build/designer/tester get zero production credentials.
+- Production read-only credentials: `ACCESS.md` §Token custody.
 
 ## Stage-start checklist (orchestrator)
 

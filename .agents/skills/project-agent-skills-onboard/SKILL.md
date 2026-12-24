@@ -117,22 +117,14 @@ Take a picked-skill list and make it real inside a target project. Remote skills
 
 ## Pitfalls
 
-- Pull closure is the classic miss: a wrapper skill's `SKILL.md` that references files outside its dir fails on first use if the targets were not pulled. Grep the links, walk them.
-- Version resolution must happen before any write; a plan with unresolved SHAs is not a plan.
-- Extracting a whole repo tarball into the project when only one skill dir was asked for: extract by path prefix, never the tarball root.
-- Bare-repo locators are single-file skills: fetch the root `SKILL.md` only.
-- Missing local skill content is a stop condition, not a skip; say which machine holds the content.
-- AGENTS.md two-fence double run: detect and merge into one block, report the repair.
-- The plan gate applies to every run, including re-runs with deletions. Deletions without explicit listing are forbidden.
-- Invented table content is the quiet failure mode: `—` beats a plausible-sounding entry condition or output the skill never claims.
-- Keep-both without disambiguation recreates the original ambiguity: no line, no Keep both.
+Each pitfall is a step failure with its step as home: pull closure (step 2),
+version-before-write (3), extract-by-path only (4), bare-repo single-file (2),
+missing local = stop (4), fence merge (8), plan gate incl. re-runs (6),
+invented table content (8 fill rules), keep-both needs disambiguation line (11).
 
 ## Verification
 
-- `ls <project>/.agents/skills/<each materialized skill>/SKILL.md` succeeds for every listed skill.
-- Every remote row in `.agents/SKILL_SOURCES.md` has a SHA and pull date; the SHA matches what was extracted.
-- `grep -c "project-skills:managed" <project>/AGENTS.md` returns exactly 2.
-- Project index row count equals materialized skill count; all locators are project-relative.
-- Every AGENTS.md table row has non-empty `Use it when`; no Notes cell merely restates its row's Use-it-when cell.
-- Re-running the procedure immediately after a run yields an empty CREATE/UPDATE/DELETE plan.
-- The combined report contains the cleanup outcome: findings with decisions executed and resync summary, an explicit "no redundancies" line, or "cleanup skipped: <reason>".
+- Step 10 checks (counts, `SKILL.md` presence, fences=2, non-empty Use-it-when, relative locators).
+- Every remote provenance row has SHA + pull date matching extracted content (step 9).
+- Re-running immediately yields an empty CREATE/UPDATE/DELETE plan.
+- Combined report carries cleanup outcome (step 11) or explicit no-redundancies/skipped line.

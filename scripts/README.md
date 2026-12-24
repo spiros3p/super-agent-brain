@@ -14,6 +14,7 @@
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
+| `queue-supervisor.sh` | Sole atomic sidecar writer for a spawned executor: writes supervisor/executor pid+starttime, installs TERM/INT group-kill trap, records `done,0` / `failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
@@ -36,7 +37,7 @@
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
-| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network) |
+| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network); wired into CI `.github/workflows/offline-suite.yml` on PRs and pushes to `main`/`dev` |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fails on stale ADR-0xx refs and verifies referenced ADR files exist |
 
@@ -70,4 +71,7 @@ bash scripts/test-pr-provenance.sh
 bash scripts/ticket-lib.test.sh
 bash scripts/tests/test-opencode-exec-lock.sh
 bash scripts/tests/test-orchestrator-guard.sh
+bash scripts/audit-lane-dispatch.test.sh
+bash scripts/quota-meter.test.sh
+bash scripts/pr-notify.test.sh
 ```

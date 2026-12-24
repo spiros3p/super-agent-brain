@@ -6,7 +6,9 @@ set -eu
 REPO="${1:?owner/repo required}"
 PR="${2:?pr number required}"
 CONTEXT="${3:?context required: what changed, why, evidence, risk}"
-JSON="$(gh pr view "$PR" --repo "$REPO" --json url,title,headRefName,state)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GH_AGENT_BIN="${GH_AGENT:-$ROOT/scripts/gh-agent.sh}"
+JSON="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json url,title,headRefName,state)"
 STATE="$(printf '%s' "$JSON" | jq -r .state)"
 if [ "$STATE" != "OPEN" ]; then
   echo "PR #$PR is $STATE; no notification" >&2
