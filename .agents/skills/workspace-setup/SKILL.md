@@ -31,11 +31,22 @@ Follow `SETUP.md` end-to-end:
    - **Fork-first website path**: if the user starts a website product line, fork this template to the client site repo first. Register the fork in `scripts/workspace.conf` + `.gitignore`, stamp the template commit SHA in the fork ADR-lite (`templates/fork-adr.md`), decide the WordPress exception at fork init (criteria text only), copy `templates/opencode-scope.json` to `.opencode-scope.json` and extend `build_forbidden`, scaffold stage one only after an owner-approved demand spec + stage roadmap (`.agents/skills/project-lifecycle/SKILL.md`). Forks freeze at the template version for v1; branch model `production` = Pages prod (owner-only), `dev` = integration/preview/CMS publish during dev. Park account ownership for fork build (client-owned recommended).
    - Populate `scripts/workspace.conf` (including `# WORKSPACE_SLUG=<slug>`), update the managed child-repo section in `.gitignore`, and fill `SERVICES.md`, `PLATFORM.md`, `DEPLOY.md`, and `ARCHITECTURE.md`.
 2. **Phase 2 — Harnesses & Models (Interactive Selection with Defaults)**:
-   - Present the default harness pair (**dsh** orchestrator + **opencode** executor) and default per-lane models from `ROUTING.md` §Routing table (single home — present it; do not copy here).
+   - Present the default harness pair (**dsh** orchestrator + **opencode** executor) and default per-lane models from `ROUTING.md`:
+     - Orchestrator loop: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (high), then queue
+     - Hard planning: `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Structured decisions: `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+     - Audits: `opencode-go/muse-ember-1.1` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Build: `opencode-go/muse-ember-1.1` (high), fallback `nvidia/stepfun-ai/step-5-preview` (high)
+     - Designer (`design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/z-ai/glm-5.3-flash` (high)
+     - Tester (`test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+     - Architect (always reason-gated): `opencode-go/kimi-k3.2-flash` (max), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Review (cross-family, read-only `plan` agent): `opencode-go/glm-5.3-flash` (high), fallback `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+     - SEO / business: `opencode-go/deepseek-v4.1-flash` (high), fallback `nvidia/moonshotai/kimi-k3.1-pro` (high)
+     - Smoke: `opencode/deepseek-v4.1-flash-free` (high)
    - Ask the user whether to keep the default setup or customize any harness, provider, or lane model.
    - Apply any customizations to `dsh/models/*.yml`, `opencode/models/*.json`, `ROUTING.md`, and `# ALLOWED_PROVIDERS=...` in `scripts/workspace.conf`.
    - Run `scripts/check-model-routing.sh`.
-   - Harness component audit per `SETUP.md` Phase 2 (single home).
+   - Harness component audit (present/absent; absent = record gap): system prompt, guardrails, memory, tool guidance, subagents, skills, scripts, plugins (plugins: none shipped - known gap). Mirror in `SETUP.md` Phase 2.
 3. **Phase 3 — Platform Mission & Business Invariants**:
    - Ask 2–3 concise questions to fill `BUSINESS.md`, `GLOSSARY.md`, and `AGENTS.md` platform identity.
 4. **Phase 4 — Autonomy, Check Catalog & Optional Integrations**:

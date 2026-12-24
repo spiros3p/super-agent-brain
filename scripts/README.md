@@ -37,7 +37,7 @@
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
-| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network); wired into CI `.github/workflows/offline-suite.yml` on PRs and pushes to `main`/`dev` |
+| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network) |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fails on stale ADR-0xx refs and verifies referenced ADR files exist |
 

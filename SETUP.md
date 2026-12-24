@@ -41,8 +41,19 @@ Follow this script phase by phase.
    - Present the pre-configured default setup clearly:
      - **Orchestrator Harness**: `dsh` (DeepSeek Harness, launched via `scripts/dsh-orchestrator.sh`)
      - **Executor Harness**: `opencode` (isolated per-ticket CLI execution via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
-     - **Default Providers**: per `ROUTING.md` intro (`opencode-go`, free `opencode` Zen, free `nvidia` NIM by default).
-     - **Default Per-Lane Model Table**: `ROUTING.md` §Routing table (single home — present it to the user; do not copy here). Orchestrator loop seat/fallback: `ROUTING.md` §Seats + `dsh/models/orchestrator.yml`.
+     - **Default Providers**: `opencode-go` (OpenCode Go Plus), `opencode` (free OpenCode Zen), and `nvidia` (free NVIDIA NIM)
+     - **Default Per-Lane Model Table**:
+       - Orchestrator loop (`dsh/models/orchestrator.yml`): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (high) | then queue
+       - `planning`: `opencode-go/kimi-k3.2-flash` (max) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `decisions`: `opencode-go/kimi-k3.2-flash` (max) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `audits`: `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `build`: `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/stepfun-ai/step-5-preview` (high)
+       - `designer` (exclusive `design` class, local-only, editing `build` agent): `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/z-ai/glm-5.3-flash` (high)
+       - `tester` (exclusive `test` class, local-only, editing `build` agent): `opencode-go/muse-ember-1.1` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `architect`: `opencode-go/kimi-k3.2-flash` (max, always reason-gated) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `review` (cross-family read-only `plan` agent): `opencode-go/glm-5.3-flash` (high) | fallback: `nvidia/minimaxai/minimax-m3.1-flash` (thinking)
+       - `seo`: `opencode-go/deepseek-v4.1-flash` (high) | fallback: `nvidia/moonshotai/kimi-k3.1-pro` (high)
+       - `smoke`: `opencode/deepseek-v4.1-flash-free` (high)
    - Ask the user:
      > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and default model routing table, or customize any harness, provider, or per-lane model?"*
 6. **Apply harness and model choices**:
