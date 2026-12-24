@@ -16,7 +16,6 @@ Answer first: owner keeps production, secrets, DNS/CDN, and server root access. 
 
 - **GitHub agent token** (optional dedicated machine user): store in `~/.config/<workspace-slug>/gh-agent.env` (`chmod 600`) with `GH_TOKEN=...`, invoked via `scripts/gh-agent.sh`.
 - **Harness provider credentials**: `~/.local/share/opencode/auth.json` (`chmod 600`). Read by `scripts/dsh-orchestrator.sh`, `scripts/opencode-exec.sh`, `scripts/quota-meter.sh`, and `scripts/digest.sh`. Never printed or committed.
-- **Production read-only access** (when granted): read-only and scoped, orchestrator-only custody stored separately from executor-accessible files; inventory records scope + rotation date. Build, designer, and tester get zero production credentials (dev/staging only).
 - **Notification / webhook credentials** (optional): `~/.config/<workspace-slug>/agent.env` (`chmod 600`) for `NOTIFY_WEBHOOK_URL` / `NOTIFY_TOKEN`. For Windmill notify, set the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env` (`chmod 600`); the broad `WM_AGENT_TOKEN` is not used for notification runs.
 - **Remote runner password** (optional): `~/.config/<workspace-slug>/opencode-runner.env` (`chmod 600`). Passed to `curl` via stdin only (`curl -K -`), never argv.
 
