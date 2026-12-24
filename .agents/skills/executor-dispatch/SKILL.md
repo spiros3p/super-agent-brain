@@ -21,30 +21,14 @@ description: >
    Narrow exception: remote transport passes the exact lane-file `.model`
    as `--model` (guard requires equality, rejects mismatch/missing with
    exit 64); never pass `--agent`. `scripts/dispatch-guard.sh` enforces both.
-   **Lane preflight (hard):** implementation, fixes, config, vendor, docs, CI,
-   and platform setup are `build`; design work is `designer` (only `designer`/
-   `designer-fallback` may carry `--task-class design`, local-only, writes only
-   `design/**` + approved asset briefs, zero code/HTML); tests, test config,
-   fixtures, and snapshots are `tester` (only `tester`/`tester-fallback` may
-   carry `--task-class test`, local-only, removed from build mapping); research
-   is `audits`; review is `review`. Website pipeline: build -> tester -> review
-   -> merge; code bug goes to `build`, test stays untouched; suspected test bug
-   -> evidence packet -> orchestrator spawns audits-lane second opinion -> only
-   audit-confirmed test bugs are edited by `tester` and recorded on ticket/PR.
-   Verify the role matches the task-class in `scripts/dispatch-guard.sh` (it
-   enforces designer/design and tester/test exclusivity both directions). `architect` (gemini) is only
-   for unresolved architecture or a
-   build that is actually blocked after a real build attempt. It requires
-   `--architect-reason/--flagship-reason "<blocker build cannot solve>"` and
-   `--task-class architecture|planning|unknown`; the wrapper rejects it
-   without one. Guard is on the resolved model: any `gemini-4-argon` on any
-   lane needs the same reason. Planning defaults to `kimi-k3.2-flash` max, so it needs
-   no reason flag; without one use `decisions`/`audits` or `planning-fallback`.
-   The wrapper rejects a reason
-   on non-flagship runs and rejects control characters/newlines. Never use
-   architect for build fixes, review fixes, config, vendoring, docs, CI,
-   tests, migrations, research, or "this feels important". If quota is
-   at/above warning, queue instead. Gate every dispatch first:
+   **Lane preflight (hard):** task-class -> lane map, designer/tester exclusivity,
+   pipeline, architect/planning reason rules: `ROUTING.md` §Lane resolution
+   (authoritative; `scripts/dispatch-guard.sh` enforces both directions, rejects
+   reason on non-flagship runs and control characters/newlines). Suspected test
+   bug: evidence packet -> orchestrator spawns audits-lane second opinion ->
+   only audit-confirmed test bugs edited by `tester`, recorded on ticket/PR
+   (`REVIEW.md` §Role scope gate). If quota at/above warning, queue instead.
+   Gate every dispatch first:
    `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class
    <class>` plus dir/remote flags; block on failure.
    Smoke then batch: new scope runs `smoke` first, then the batch with
@@ -98,7 +82,11 @@ description: >
    safe-attaches `opencode/<ticket-short-name>` from the default branch
    (on the right branch proceed; existing branch checks out without moving
    it, never `-B`; missing branch is created from the base). Fetch failure
-   or a dirty tree dies before any executor starts. The exact main-dir path
+   or a dirty tree dies before any executor starts. Fail-closed base: wrapper
+   refreshes `origin/HEAD`, refuses missing `refs/remotes/origin/<base>`,
+   refuses branch whose recorded base (`branch.<name>.opencodeBase`) differs
+   from current `origin/<base>`, refuses diffs >3000 lines unless
+   `--allow-large-diff`. The exact main-dir path
    goes into the brief, plus the sync mandate (fetch, checkout, require
    clean, `npm ci` on manifest change) and return-to-base as the last step.
 5. **Write the task brief**:
@@ -160,6 +148,7 @@ description: >
    as fix work; re-review only if structural. Every open PR enters `review`
    before new `build` work. If review is killed, retry the review
    lane/fallback chain, then BLOCKED; do not substitute a builder. CI green required.
+   Policy home (selection, scoped contract, rollback, verbatim comment): `REVIEW.md`.
 9. **Dev deploy (L2-dev)**: after CI green, all gates in `AUTONOMY.md`, and a
    `RISK-LOG.md` line, merge the PR to `dev` with `scripts/pr-merge.sh` (stamps
    Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`)). Wait
