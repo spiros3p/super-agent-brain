@@ -90,4 +90,4 @@ Attention economy + act/speak rules: `ORCHESTRATOR.md` §The attention constitut
 
 ## License
 
-MIT — see `LICENSE`.
+MITNC-1.0 (MIT + NO CLAUDE: MIT terms for everyone except Anthropic, PBC and affiliates) — see `LICENSE`.
