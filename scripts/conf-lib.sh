@@ -12,7 +12,7 @@ conf_value() { # <file> <key>: last non-empty commented "# KEY=value", trimmed; 
       if (v != "") last = v
     }
     END { if (last != "") print last }
-  ' "$1" 2>/dev/null | tail -n1
+  ' "$1" 2>/dev/null
 }
 
 workspace_slug() { # <root>: WORKSPACE_SLUG from conf, else basename(root)
