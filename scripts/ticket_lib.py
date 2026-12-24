@@ -91,9 +91,31 @@ def escape(value: str | None) -> str:
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
+def unescape(value: str) -> str:
+    """Legacy markdown cell unescaping. Kept for external importers; new code
+    reads JSON rows, which need no unescaping."""
+    if value == "-":
+        return ""
+    return _legacy_unescape_cell(value)
+
+
 def blank_dash(value: str) -> str:
     """JSON rows store '-' for empty; envelopes want ''."""
     return "" if value == "-" else value
+
+
+def _legacy_unescape_cell(value: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value) and value[i + 1] in ("|", "\\"):
+            out.append(value[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _legacy_split_row(line: str) -> list[str]:
