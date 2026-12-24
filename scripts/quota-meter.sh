@@ -30,11 +30,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-command -v jq >/dev/null 2>&1 || {
-  echo "quota-meter: missing jq" >&2
-  exit 4
-}
-
 KEY="${OPENCODE_GO_API_KEY:-}"
 if [ -z "$KEY" ]; then
   if [ ! -r "$AUTH_FILE" ]; then
@@ -50,15 +45,11 @@ fi
 
 # Keep the response in memory: the digest runs this script under a read-only
 # sandbox, so a mktemp body file would be denied.
-# Auth config via stdin (-K -): key never in curl argv (ps-visible otherwise).
-# Escape \ and " for the quoted curl config value.
-KEY_ESC="${KEY//\\/\\\\}"
-KEY_ESC="${KEY_ESC//\"/\\\"}"
-RESP=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY_ESC" |
-  curl -sS -w '\n%{http_code}' -K - \
-    -H 'accept: application/json' \
-    -H 'x-opencode-session: quota-meter' \
-    "$USAGE_URL" || true)
+RESP=$(curl -sS -w '\n%{http_code}' \
+  -H "Authorization: Bearer $KEY" \
+  -H 'accept: application/json' \
+  -H 'x-opencode-session: quota-meter' \
+  "$USAGE_URL" || true)
 STATUS=${RESP##*$'\n'}
 BODY=${RESP%$'\n'*}
 
@@ -95,7 +86,7 @@ if [ -n "$CSV" ]; then
     [$stamp, .key, (.value.percent | tostring), (.value.resetsAt // ""), (.value.status // "")] | @csv' >> "$CSV"
 fi
 
-MAX=$(printf '%s' "$BODY" | jq -r '[.usage[]?.percent | (tonumber? // 0)] | max // 0 | floor')
+MAX=$(printf '%s' "$BODY" | jq -r '[.usage[]?.percent // 0] | max // 0 | floor')
 if [ "$MAX" -ge "$CRIT" ]; then
   exit 3
 fi

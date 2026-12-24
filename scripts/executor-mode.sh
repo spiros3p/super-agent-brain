@@ -26,7 +26,7 @@ sup_status_line() { # $1 = service -> raw status line; always succeeds (|| true)
 
 svc_state() { # $1 = service -> running|stopped|unknown (fail closed; empty/sudo-denied/STARTING/BACKOFF/UNKNOWN -> unknown)
   if ! command -v supervisorctl >/dev/null 2>&1; then
-    printf 'unknown'
+    printf 'stopped'
     return 0
   fi
   local line

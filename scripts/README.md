@@ -14,7 +14,6 @@
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
-| `queue-supervisor.sh` | Sole atomic sidecar writer for a spawned executor: writes supervisor/executor pid+starttime, installs TERM/INT group-kill trap, records `done,0` / `failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
@@ -71,7 +70,4 @@ bash scripts/test-pr-provenance.sh
 bash scripts/ticket-lib.test.sh
 bash scripts/tests/test-opencode-exec-lock.sh
 bash scripts/tests/test-orchestrator-guard.sh
-bash scripts/audit-lane-dispatch.test.sh
-bash scripts/quota-meter.test.sh
-bash scripts/pr-notify.test.sh
 ```

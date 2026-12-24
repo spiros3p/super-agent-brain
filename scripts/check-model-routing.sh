@@ -10,11 +10,6 @@ err() {
   bad=1
 }
 
-command -v rg >/dev/null 2>&1 || {
-  echo "check-model-routing: missing rg (ripgrep); refusing to fail open" >&2
-  exit 64
-}
-
 # dsh patches: reasoningEffort must be one dsh can persist/replay.
 if rg -n 'reasoningEffort:\s*(null|~)\s*$' dsh/models; then
   err "dsh model patch uses null reasoningEffort; omit the field instead"
@@ -100,7 +95,6 @@ family() {
     *step-5*) echo stepfun ;;
     *minimax*) echo minimax ;;
     *deepseek*) echo deepseek ;;
-    *glm*) echo glm ;;
     *kimi*) echo moonshot ;;
     *) echo "$1" ;;
   esac

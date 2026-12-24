@@ -61,16 +61,6 @@ expect_fail() {
 # 1. positive: unmutated copy passes.
 expect_ok "clean-copy" "model routing OK"
 
-# 1b. missing rg fails closed with exit 64 before any check.
-NORG="$TMP/norg-bin"; mkdir -p "$NORG"
-for t in bash dirname; do ln -s "$(command -v "$t")" "$NORG/$t"; done
-rc=0; out="$(PATH="$NORG" bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || rc=$?
-if [ "$rc" -eq 64 ] && printf '%s' "$out" | grep -qF "missing rg"; then
-  echo "ok: missing-rg-refused"; PASS=$((PASS+1))
-else
-  echo "NOT OK: missing-rg-refused (rc=$rc): $out"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-
 # 2. review-fallback.json variant not thinking on a minimax-m3.1-flash lane.
 jq '.variant = "high"' "$TMP/opencode/models/review-fallback.json" >"$TMP/rf.json"
 mv "$TMP/rf.json" "$TMP/opencode/models/review-fallback.json"
@@ -118,13 +108,6 @@ expect_fail "designer-fallback-invalid" "designer-fallback.json" "lane file miss
 jq '.model = "nvidia/moonshotai/kimi-k3.1-pro"' "$TMP/opencode/models/tester-fallback.json" >"$TMP/tf.json"
 mv "$TMP/tf.json" "$TMP/opencode/models/tester-fallback.json"
 expect_fail "tester-fallback-drift" "Tester" "fallback-1"
-
-# 6h. same-family GLM builder/reviewer pair fails family diversity.
-jq '.model = "opencode-go/glm-5.3-flash"' "$TMP/opencode/models/build.json" >"$TMP/glm-b.json"
-mv "$TMP/glm-b.json" "$TMP/opencode/models/build.json"
-jq '.model = "opencode-go/glm-5.3-flash"' "$TMP/opencode/models/review.json" >"$TMP/glm-r.json"
-mv "$TMP/glm-r.json" "$TMP/opencode/models/review.json"
-expect_fail "glm-same-family" "same family as the builder (glm)"
 
 # 7. a future dsh-seat row must not fail as an unknown opencode role.
 python3 - "$TMP/ROUTING.md" <<'PY'

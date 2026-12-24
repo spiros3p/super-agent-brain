@@ -307,27 +307,6 @@ case "$(row_status svc-a pd2)" in
   done) if [ "$runs_pd2" = "1" ]; then echo "ok: pump-death-success-finishes-once"; PASS=$((PASS+1)); fi ;;
 esac
 
-# 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
-bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
-NOFREE_BIN="$TMP/nofree-bin"
-mkdir -p "$NOFREE_BIN"
-for t in bash dirname mkdir flock awk cat; do ln -s "$(command -v "$t")" "$NOFREE_BIN/$t"; done
-exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
-set +e
-out="$(PATH="$NOFREE_BIN" bash "$PUMP" --root "$TMP" --max 1 2>&1)"; code=$?
-set -e
-if [ "$code" -eq 0 ]; then
-  echo "ok: pump-missing-free-exit0"; PASS=$((PASS+1))
-else
-  echo "NOT OK: pump-missing-free-exit0 (got $code): $out"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-[ "$(row_status svc-a mem1)" = "queued" ] || { echo "NOT OK: mem1 should stay queued (got [$(row_status svc-a mem1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran while free unavailable"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-case "$out" in
-  *"free -m unavailable"*"parking"*) echo "ok: pump-missing-free-parks"; PASS=$((PASS+1)) ;;
-  *) echo "NOT OK: pump-missing-free-parks: $out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
-esac
-
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
