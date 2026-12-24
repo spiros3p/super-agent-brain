@@ -53,7 +53,7 @@ Task-class decides the lane; the lane file decides the agent and model:
 - Preflight every dispatch with `scripts/dispatch-guard.sh`.
 - **Architect** always requires `--architect-reason/--flagship-reason` naming the blocker a normal build cannot solve (regardless of which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires the same reason.
 - **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), so it needs no reason flag. If it ever resolves to `gemini-4-argon`, the gemini reason guard applies.
-- **Remote transport**: `build`/`build-fallback` plus the read-only `audits`/`architect` lanes (`audits`/`audits-fallback`, `architect`/`architect-fallback` run with the `plan` agent). Remote `build`/`build-fallback` lanes commit and push `opencode/<ticket>`, then the local wrapper verifies the pushed SHA and opens (or reuses) the dev PR via `scripts/pr-create.sh`. `--no-push` suppresses push+PR. Audits and architect lanes stay read-only and never push. `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Remote never merges, never tags, never targets `production`. `scripts/dispatch-guard.sh` and `scripts/remote-opencode-exec.sh` enforce the same remote lane allowlist (fail closed).
+- **Remote transport**: `build`/`build-fallback` plus read-only `audits`/`architect` (`plan` agent, never push); `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Push/PR mechanics and dispatch rule: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule. Remote never merges, tags, or targets `production`; `scripts/dispatch-guard.sh` + `scripts/remote-opencode-exec.sh` enforce fail-closed.
 
 ## Effort notation
 
