@@ -58,10 +58,6 @@ ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.e
 RUNNER_PASS=""
 WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
 POLL_INTERVAL="${OPENCODE_RUNNER_POLL_INTERVAL:-3}"
-STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
-LOCK_DIR="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
-LAST_FETCH_SID=""
-LAST_MAINDIR_SID=""
 LAST_PUSH_SID=""
 
 die() { echo "remote-opencode-exec: $*" >&2; exit "${2:-1}"; }
@@ -212,8 +208,8 @@ load_password() {
   if [ -n "${OPENCODE_RUNNER_PASSWORD:-}" ]; then
     RUNNER_PASS="$OPENCODE_RUNNER_PASSWORD"
   elif [ -f "$ENV_FILE" ]; then
-    # shellcheck disable=SC1090
     set -a
+    # shellcheck disable=SC1090
     . "$ENV_FILE"
     set +a
     RUNNER_PASS="${OPENCODE_RUNNER_PASSWORD:-}"
@@ -949,7 +945,6 @@ do_fetch_repo() {
   check_prompt_for_secrets "$prompt" || return 64
   local sid msg path
   sid="$(create_session "/workspace")"
-  LAST_FETCH_SID="$sid"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
   send_prompt "$sid" "$prompt"
@@ -980,7 +975,6 @@ do_prepare_maindir() {
   prompt="$(maindir_prompt_of "$ticket" "$ref")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
   sid="$(create_session "$clone_dir")"
-  LAST_MAINDIR_SID="$sid"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
   send_prompt "$sid" "$prompt"

@@ -8,8 +8,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GOVERNOR="$HERE/orchestrator-governor.sh"
 JOBS="$HERE/orchestrator-jobs.sh"
 
-export ORCHESTRATOR_JOBS_FILE="$(mktemp /tmp/orchestrator-jobs-test.XXXXXX.tsv)"
-export OPENCODE_EXEC_STATE="$(mktemp -d /tmp/orchestrator-gov-test.XXXXXX)"
+ORCHESTRATOR_JOBS_FILE="$(mktemp /tmp/orchestrator-jobs-test.XXXXXX.tsv)"; export ORCHESTRATOR_JOBS_FILE
+OPENCODE_EXEC_STATE="$(mktemp -d /tmp/orchestrator-gov-test.XXXXXX)"; export OPENCODE_EXEC_STATE
 export GOVERNOR_ALLOW_TESTS=1
 FORGED_STATE="$(mktemp -d /tmp/orchestrator-gov-forged.XXXXXX)"
 trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"; rm -rf "$OPENCODE_EXEC_STATE" "$FORGED_STATE"' EXIT INT TERM

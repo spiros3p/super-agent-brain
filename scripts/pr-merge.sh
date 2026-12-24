@@ -12,6 +12,7 @@
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
 set -eu
 
+# shellcheck disable=SC3028
 _SCRIPT="${BASH_SOURCE:-$0}"
 ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
@@ -335,6 +336,7 @@ main_pr_merge() {
 }
 
 # Skip main when sourced (tests source this file for its functions).
+# shellcheck disable=SC3028
 if [ "${BASH_SOURCE-$0}" = "$0" ]; then
   main_pr_merge "$@"
 fi

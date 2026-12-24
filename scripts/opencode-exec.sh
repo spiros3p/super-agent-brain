@@ -55,13 +55,13 @@ options:
 
 Notes:
   * v2 removed `opencode run --dir`: run from the target directory
-    (cd "$DIR" before exec) so the session starts there.
+    so the session starts there (`cd "$DIR"` runs first).
   * before exec the wrapper fetches origin, requires a clean tree, and
     safe-attaches branch opencode/<ticket> (never -B); fetch failure or a
     dirty tree dies with exit 64. The brief carries the sync mandate plus
     return-to-base as the last step.
   * v2 removed `opencode run --variant`: variant is folded into
-    `-m MODEL#VARIANT` (--variant override still accepted, joined here).
+    the model string (MODEL#VARIANT joined here; variant override still accepted).
   * --model/--agent overrides are rejected (exit 64); model/agent are
     lane-derived from opencode/models/<lane>.json.
   * build lanes use the build agent; review/planning/decision/audit lanes use
