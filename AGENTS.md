@@ -9,7 +9,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Trigger | Open |
 |---|---|
 | Boot | `INIT.md` (human-owned; never rewrite without explicit human authorization) |
-| Dispatch, boundaries, loop | `ORCHESTRATOR.md` §Hard boundary, §Mandatory dispatch preflight, §operating loop |
+| Dispatch, boundaries, loop | `ORCHESTRATOR.md` §Hard boundary, §Mandatory dispatch preflight, §The operating loop |
 | Lane, model, quota, effort, remote lanes | `ROUTING.md` §Routing table, §Lane resolution, §Effort notation, §Quota telemetry |
 | Review anything | `REVIEW.md`; procedure `.agents/skills/ponytail-review/SKILL.md` §4 |
 | Before proposing work | `ATTENTION.md` |
@@ -45,7 +45,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 
 ## Skills
 
-- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Provenance: `.agents/SKILL_SOURCES.md`. Invoke by skill `description`/`Use when`. Each child repo owns its service-specific skills.
+- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Groups: setup/onboarding; orchestrator loop (intake, dispatch, catalog review, continuous improvement); website lifecycle (+ vendored `frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`); design interview (`grill-me`, `grilling`); simplify/review (`ponytail`, `ponytail-review`); compression voice (`caveman`). Provenance: `.agents/SKILL_SOURCES.md`. Invoke by skill `description`/`Use when`. Each child repo owns its service-specific skills.
 
 ## Brain changes
 

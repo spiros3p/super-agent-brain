@@ -29,4 +29,4 @@ One home for review policy. Reviewer procedure and output format: `.agents/skill
 ## Method
 
 - Platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to `build` as fix work, then orchestrator merges.
-- Merge `dev` PRs only after `AUTONOMY.md` L2-dev gates pass (loop: `ORCHESTRATOR.md` §operating loop).
+- Merge `dev` PRs only after `AUTONOMY.md` L2-dev gates pass (loop: `ORCHESTRATOR.md` §The operating loop).
