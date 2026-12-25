@@ -1,0 +1,23 @@
+{
+  "skill_name": "ideas-intake",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I just dropped a new file in IDEAS/raw/ — take a look and update the ideas index.",
+      "expected_output": "Detects the new file by hash, reads only that file, adds its Files summary row + extracted deduplicated task rows, preserves all existing IDs and statuses, writes only IDEAS/INDEX.md.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "What are 5 things we could work on next?",
+      "expected_output": "Runs the cheap hash check first and refreshes anything stale, then returns 5 ranked open concrete tasks/tickets with raw reasons and source citations, epics represented only by their next child, parked items named in a closing line, and no claim of authorization to implement.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "The quota snapshot writer just merged to main. Refresh the ideas index and tell me what's next.",
+      "expected_output": "Before marking the merged snapshot-writer row done, requires verifiable live evidence (snapshot file exists and dispatch-guard consumes it); merged-to-main alone stays in-progress. Then suggests the next open item(s) from the refreshed index.",
+      "files": []
+    }
+  ]
+}
