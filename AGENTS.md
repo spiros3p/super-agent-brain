@@ -21,6 +21,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Lessons | `LESSONS.md` (evidence-backed, skill-owned; not boot-critical) |
 | Why was it decided? | `DECISIONS/README.md`, then locked ADRs |
 | Setup, boot check | `SETUP.md`, `FIRST_BOOT.md` |
+| Ideas, backlog, what next | `IDEAS/INDEX.md` (refresh: `.agents/skills/ideas-intake/SKILL.md`) |
 
 ## Hard rules
 
@@ -45,7 +46,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 
 ## Skills
 
-- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Groups: setup/onboarding; orchestrator loop (intake, dispatch, catalog review, continuous improvement); website lifecycle (+ vendored `frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`); design interview (`grill-me`, `grilling`); simplify/review (`ponytail`, `ponytail-review`); compression voice (`caveman`). Provenance: `.agents/SKILL_SOURCES.md`. Invoke by skill `description`/`Use when`. Each child repo owns its service-specific skills.
+- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Groups: setup/onboarding; orchestrator loop (intake, ideas-intake, dispatch, catalog review, continuous improvement); website lifecycle (+ vendored `frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`); design interview (`grill-me`, `grilling`); simplify/review (`ponytail`, `ponytail-review`); compression voice (`caveman`). Provenance: `.agents/SKILL_SOURCES.md`. Invoke by skill `description`/`Use when`. Each child repo owns its service-specific skills.
 
 ## Brain changes
 

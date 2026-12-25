@@ -15,7 +15,12 @@ __pycache__/
 *.pyc
 .env
 *.env
-IDEAS/
+IDEAS/*
+!IDEAS/README.md
+!IDEAS/INDEX.md
+!IDEAS/raw/
+IDEAS/raw/*
+!IDEAS/raw/*.md
 
 # --- child service repositories (managed during SETUP.md) ---
 # Move or clone your platform repositories into the workspace root.
