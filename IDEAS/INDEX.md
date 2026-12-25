@@ -42,4 +42,4 @@ against `main` at index time; merged ≠ done.
 | `IDEA-024` | task | Extract conf-lib for workspace.conf parsing | done | `raw/super-agent-brain-productization-plan.md §6.2` | — | done 2026-12-24: PR #29, `scripts/conf-lib.sh` (6 callers) |
 | `IDEA-025` | task | Mechanical hardening set M2–M5 + quota/pr-notify tests | done | `raw/super-agent-brain-productization-plan.md §M2, §M3, §M4, §M5, §6.1` | — | done 2026-12-24: PR #22/#28, suites `quota-meter.test.sh` + `pr-notify.test.sh` |
 | `IDEA-026` | ticket | Shellcheck CI gate at warning level (C1 gate part) | done | `raw/super-agent-brain-productization-plan.md §C1` | — | done 2026-12-24: PR #29, `-S warning` clean |
-| `IDEA-027` | ticket | Offline digest test with stub dsh | done | `raw/super-agent-brain-productization-plan.md §6.1` | — | done 2026-12-24: PR #29, `scripts/digest.test.sh` (28 checks) |
+| `IDEA-027` | ticket | Offline digest test with stub dsh | done | `raw/super-agent-brain-productization-plan.md §6.1` | — | done 2026-12-24: PR #29, `scripts/digest.test.sh` (registered suite in `run-tests.sh`) |

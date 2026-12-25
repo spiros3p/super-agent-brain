@@ -20,7 +20,9 @@ IDEAS/*
 !IDEAS/INDEX.md
 !IDEAS/raw/
 IDEAS/raw/*
-!IDEAS/raw/*.md
+!IDEAS/raw/*/
+IDEAS/raw/*/*
+!IDEAS/raw/**/*.md
 
 # --- child service repositories (managed during SETUP.md) ---
 # Move or clone your platform repositories into the workspace root.
