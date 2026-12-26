@@ -22,6 +22,7 @@ VARIANT_OVERRIDE=""
 SESSION_ID=""
 TITLE=""
 ARCHITECT_REASON=""
+OWNER_CONFIRMATION=""
 TASK_CLASS="unknown"
 AUTO=1
 PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
@@ -47,6 +48,9 @@ options:
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
                            review|platform|architecture|planning|design|unknown
                            (default: unknown); recorded in last-run and log
+  --owner-confirmation <text> owner evidence text authorizing a HIGH-risk
+                          brief (scripts/check-brief-risk.sh); required when
+                          the brief classifies HIGH, recorded in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
   --preflight             also run scripts/executor-preflight.sh --dir <main-dir>
                           before dispatch (opt-in; same as
@@ -89,6 +93,7 @@ while [ "$#" -gt 0 ]; do
     --architect-reason) ARCHITECT_REASON="${2:?--architect-reason needs a value}"; shift 2 ;;
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
     --task-class) TASK_CLASS="${2:?--task-class needs a value}"; shift 2 ;;
+    --owner-confirmation) OWNER_CONFIRMATION="${2:?--owner-confirmation needs a value}"; shift 2 ;;
     --no-auto) AUTO=0; shift ;;
     --preflight) PREFLIGHT=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -395,6 +400,27 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
   die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
 fi
 
+# Risk lint: pipe the brief through check-brief-risk.sh beside the secret
+# scan; HIGH requires --owner-confirmation (recorded in last-run only).
+# The remote path (remote-opencode-exec.sh) is intentionally NOT wired v1.
+CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
+[ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
+if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
+  die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
+fi
+RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
+RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
+RISK_LEVEL="$(printf '%s\n' "$RISK_OUT" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
+case "$_risk_rc:$RISK_LEVEL" in
+  0:LOW|0:MED) ;;
+  3:HIGH)
+    if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<evidence-text>' with owner approval evidence to confirm before dispatch"
+    fi
+    echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
+  *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
+esac
+
 # Executor host preflight (opt-in): --preflight or OPENCODE_EXEC_PREFLIGHT=1.
 # Fail-closed when enabled; default off so existing flows are unaffected.
 if [ "$PREFLIGHT" = "1" ]; then
@@ -432,24 +458,29 @@ export OPENCODE_ORCHESTRATOR_VARIANT="high"
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
   "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
   >"$STATE/last-run.txt"
+printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" >>"$STATE/last-run.txt"
+fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
 if [ ! -f "$LOG_FILE" ]; then
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\n' >"$LOG_FILE"
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk\n' >"$LOG_FILE"
 fi
 TS_EPOCH="$(date +%s)"
 TS_ISO="$(date -u +%FT%TZ)"
 REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
-# Optional trailing columns (10/11): repo slug + main dir. Readers that join
-# reason from col 9 onward tolerate these; dispatch-guard --batch binds its
-# smoke row to col 10 when present (legacy 9-col rows: ticket+recency only).
+# Optional trailing columns (10/11/12): repo slug + main dir + brief risk
+# (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
+# dispatch-guard --batch binds its smoke row to col 10 when present
+# (legacy 9-col rows: ticket+recency only).
 if [ "$REAL_DIR" = "$ROOT" ]; then
   REPO_LOG="platform"
 else
   REPO_LOG="${REAL_DIR#"$ROOT"/}"
 fi
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" \
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
   >>"$LOG_FILE"
 
 if [ -n "$VARIANT" ]; then

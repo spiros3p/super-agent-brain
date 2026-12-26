@@ -18,6 +18,7 @@ suites=(
   scripts/queue-pump.test.sh
   scripts/release-guard.test.sh
   scripts/check-brief-secrets.test.sh
+  scripts/check-brief-risk.test.sh
   scripts/executor-preflight.test.sh
   scripts/test-executor-mode.sh
   scripts/test-remote-opencode-exec.sh

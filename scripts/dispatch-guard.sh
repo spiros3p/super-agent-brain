@@ -7,7 +7,7 @@
 #   dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>
 #     [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>]
 #     [--architect-reason <text> | --flagship-reason <text>] [--batch]
-#     [--agent <a>]
+#     [--agent <a>] [--owner-confirmation <text>]
 # Rules enforced (see ROUTING.md lane resolution):
 #   * lane file must exist in <root>/opencode/models/<lane>.json
 #   * model/agent are lane-derived: --agent always rejected; --model rejected
@@ -40,6 +40,8 @@ REMOTE=0
 REPO=""
 BATCH=0
 ARCHITECT_REASON=""
+OWNER_CONFIRMATION=""
+OWNER_CONFIRMATION_SET=0
 MODEL_OVERRIDE=""
 AGENT_OVERRIDE=""
 ALLOW_LARGE_DIFF=0
@@ -47,7 +49,8 @@ PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
 
 usage() {
   cat <<EOF >&2
-usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff]
+usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <text>]
+  --owner-confirmation <text> passthrough evidence for a HIGH-risk brief (scripts/check-brief-risk.sh); non-empty if present; opencode-exec.sh enforces, this guard does not
   --preflight runs scripts/executor-preflight.sh --dir <main-dir> (local only, opt-in; same as OPENCODE_EXEC_PREFLIGHT=1)
   --allow-large-diff permits a ticket branch that differs from refs/remotes/origin/<base> by more than the sanity threshold (3000 changed lines, counting only the branch's own changes against the merge base; not a wrong-base guard - the recorded-base check catches a wrong base)
 EOF
@@ -67,6 +70,7 @@ while [ "$#" -gt 0 ]; do
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
     --model) MODEL_OVERRIDE="${2:?--model needs a value}"; shift 2 ;;
     --agent) AGENT_OVERRIDE="${2:?--agent needs a value}"; shift 2 ;;
+    --owner-confirmation) [ "$#" -ge 2 ] || fail "--owner-confirmation needs a value"; OWNER_CONFIRMATION="$2"; OWNER_CONFIRMATION_SET=1; shift 2 ;;
     --preflight) PREFLIGHT=1; shift ;;
     --allow-large-diff) ALLOW_LARGE_DIFF=1; shift ;;
     -h|--help) usage; exit 64 ;;
@@ -77,6 +81,11 @@ done
 
 [ -n "$LANE" ] || fail "--lane is required"
 [ -n "$TICKET" ] || fail "--ticket is required"
+# --owner-confirmation passthrough only: non-empty if present; the HIGH-risk
+# brief gate itself is enforced by opencode-exec.sh, never here.
+if [ "$OWNER_CONFIRMATION_SET" = "1" ] && [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
+  fail "--owner-confirmation needs a non-empty value"
+fi
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
 # Lane-derived model/agent: lane file is the source. --agent always rejected.
