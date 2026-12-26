@@ -840,6 +840,23 @@ check "last-run-exact" \
   "lane=build agent=build model=opencode-go/minimax-m3.1-flash variant=high dir=/workspace/acme-app-1 ticket=acme/app session=sess-42 task_class=build"
 rm -rf "$tmp_state"
 
+# 28b. Finding 7: log_dispatch redacts registered secrets from col 9.
+tmp_state_redact="$(mktemp -d)"
+(
+  export OPENCODE_EXEC_STATE="$tmp_state_redact"
+  export REMOTE_LOG_REPO="owner/repo"
+  printf '%s' 'remote-secret-12345' | bash "$HERE/secret-registry.sh" add --ticket t-redact >/dev/null 2>&1
+  log_dispatch architect plan opencode-go/muse-x "" t1 architecture "reason remote-secret-12345 end"
+)
+check "remote-log-redacts-secret-col9" \
+  "$(cut -f9 "$tmp_state_redact/dispatch-log.tsv" | tail -n 1)" \
+  "reason [REDACTED] end"
+case "$(cat "$tmp_state_redact/dispatch-log.tsv")" in
+  *remote-secret-12345*) check "remote-log-secret-absent" "present" "absent" ;;
+  *) check "remote-log-secret-absent" "yes" "yes" ;;
+esac
+rm -rf "$tmp_state_redact"
+
 # 29. Model allowlist mirrors opencode-exec.sh.
 set +e
 check_model_allowed "opencode-go/minimax-m3.1-flash" >/dev/null 2>&1; code=$?

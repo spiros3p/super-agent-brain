@@ -830,9 +830,28 @@ log_dispatch() {
   ts_epoch="$(date +%s)"
   ts_iso="$(date -u +%FT%TZ)"
   # repo = owner/repo of the target (col 10); dir empty for remote rows.
+  # Redact via secret-registry.sh --all, fail closed like opencode-exec.sh
+  # secret_redact_all: buffer to temp, never write the raw row on helper
+  # failure or empty output for non-empty input. Absent tool = passthrough.
+  local _row_tmp _redacted_tmp _rc=0
+  _row_tmp="$(mktemp)" || { echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$ts_epoch" "$ts_iso" "$lane" "$agent" "$model" "$vlog" "$ticket" "$task_class" "$rlog" "${REMOTE_LOG_REPO:-}" "" \
-    >>"$logfile"
+    >"$_row_tmp" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot buffer log row" >&2; exit 64; }
+  if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
+    _redacted_tmp="$(mktemp)" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
+    "$SCRIPT_DIR/secret-registry.sh" redact --all <"$_row_tmp" >"$_redacted_tmp" || _rc=$?
+    if [ "$_rc" -ne 0 ] || { [ -s "$_row_tmp" ] && [ ! -s "$_redacted_tmp" ]; }; then
+      rm -f "$_row_tmp" "$_redacted_tmp"
+      echo "remote-opencode-exec: secret redaction failed (helper exit $_rc); refusing to write dispatch log unredacted" >&2
+      exit 64
+    fi
+    cat "$_redacted_tmp" >>"$logfile" || { rm -f "$_row_tmp" "$_redacted_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot write log row" >&2; exit 64; }
+    rm -f "$_row_tmp" "$_redacted_tmp"
+  else
+    cat "$_row_tmp" >>"$logfile" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: cannot write log row" >&2; exit 64; }
+    rm -f "$_row_tmp"
+  fi
 }
 
 write_last_run() {

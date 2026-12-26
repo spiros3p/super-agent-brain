@@ -100,6 +100,12 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
       git -C "$stub_dir" add -A
       git -C "$stub_dir" commit -qm "stub $stub_ticket"
       ;;
+    commitdirty)
+      printf 'work %s\n' "$stub_ticket" >>"$stub_dir/file.txt"
+      git -C "$stub_dir" add -A
+      git -C "$stub_dir" commit -qm "stub $stub_ticket"
+      printf 'leftover %s\n' "$stub_ticket" >>"$stub_dir/file.txt"
+      ;;
     dirty) printf 'work %s\n' "$stub_ticket" >>"$stub_dir/file.txt" ;;
     emptycommit) git -C "$stub_dir" commit --allow-empty -qm "stub empty $stub_ticket" ;;
     noop) ;;
@@ -393,6 +399,15 @@ bash "$Q" enqueue --repo svc-a --ticket c-commit --lane build --task-class build
 expect_pass "pump-critic-commit" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a c-commit)" = "done" ] || { echo "NOT OK: c-commit should finish (got [$(row_status svc-a c-commit)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__c-commit.blocked" ] || { echo "NOT OK: c-commit blocked marker remains"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# Finding 8: commit followed by a dirty leftover blocks (dirty-tree critic).
+bash "$Q" enqueue --repo svc-a --ticket c-dirtyafter --lane build --task-class build --dir "$TMP/svc-a" --brief "commit then leftover" >/dev/null
+export PUMP_STUB_MODE=commitdirty
+expect_pass "pump-critic-dirty-after" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-dirtyafter)" = "blocked" ] || { echo "NOT OK: c-dirtyafter should block on dirty tree (got [$(row_status svc-a c-dirtyafter)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic dirty tree after run for c-dirtyafter" "$TMP/state/queue/svc-a__c-dirtyafter.blocked" 2>/dev/null || { echo "NOT OK: c-dirtyafter block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-dirtyafter.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-dirtyafter.running" ] || { echo "NOT OK: c-dirtyafter sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$TMP/svc-a" checkout -q -- file.txt
 bash "$Q" enqueue --repo svc-a --ticket c-emptycommit --lane build --task-class build --dir "$TMP/svc-a" --brief "allow-empty commit" >/dev/null
 export PUMP_STUB_MODE=emptycommit
 expect_pass "pump-critic-net-empty" bash "$PUMP" --root "$TMP" --max 1
@@ -519,6 +534,14 @@ _alt_status="$(REPO_QUEUE_STATE="$ALT" bash "$Q" list | awk -F'\t' '$2=="env-lan
 [ "$_alt_status" = "done" ] || { echo "NOT OK: env-land1 not done (got [$_alt_status])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -qF "env-land1" "$ALT/dispatch-log.tsv" 2>/dev/null; then echo "ok: pump-preset-exec-evidence-lands-in-alt"; PASS=$((PASS+1)); else echo "NOT OK: executor dispatch evidence did not land under preset OPENCODE_EXEC_STATE dir"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 if [ -f "$TMP/.opencode-exec/dispatch-log.tsv" ] && grep -qF "env-land1" "$TMP/.opencode-exec/dispatch-log.tsv"; then echo "NOT OK: executor evidence split to default state (preset env ignored)"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-preset-no-split-to-default"; PASS=$((PASS+1)); fi
+
+# 12h. Finding 9: queued --owner-confirmation reaches the executor argv.
+bash "$Q" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk work" --owner-confirmation "owner approved in chat" >/dev/null
+expect_pass "pump-owner-confirmation" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a hc-1)" = "done" ] || { echo "NOT OK: hc-1 should finish (got [$(row_status svc-a hc-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation flag"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qxF -- "<owner approved in chat>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation value"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" && grep -qxF -- "<owner approved in chat>" "$PUMP_EXEC_ARGS_LOG"; then echo "ok: pump-owner-confirmation-argv"; PASS=$((PASS+1)); fi
 
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null

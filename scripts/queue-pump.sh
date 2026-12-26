@@ -167,6 +167,8 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     return 2
   fi
   lane="$(arg_value --lane)"
+  local owner_confirmation=""
+  owner_confirmation="$(arg_value --owner-confirmation)"
 
   # Pin the pump pid to its /proc starttime in the queue row: stale-sweep
   # must not trust a bare kill -0 (a recycled PID would keep a dead pump's
@@ -236,12 +238,22 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # writes the sidecar outcome itself (see sidecar comment above).
   # setsid: the supervisor leads its own process group so a record-refusal
   # kill reaches the whole tree (supervisor + wrapper + opencode).
+  # Pass --owner-confirmation through to the executor when the args file
+  # carries it (ARGS already holds it; append only if somehow absent).
+  local -a exec_args=("${ARGS[@]}")
+  if [ -n "$owner_confirmation" ]; then
+    local _oc_seen=0 _oc_i
+    for ((_oc_i = 0; _oc_i < ${#exec_args[@]}; _oc_i++)); do
+      if [ "${exec_args[$_oc_i]}" = "--owner-confirmation" ]; then _oc_seen=1; break; fi
+    done
+    [ "$_oc_seen" = "1" ] || exec_args+=(--owner-confirmation "$owner_confirmation")
+  fi
   if command -v setsid >/dev/null 2>&1; then
     QP_EXEC_BIN="$EXEC_BIN" QP_PIDFILE="$pidfile" QP_JOB_ID="$JOB_ID" QP_BRIEF_FILE="$brief" \
-      setsid bash "$SUP_BIN" "${ARGS[@]}" {PUMP_LOCK_FD}>&- &
+      setsid bash "$SUP_BIN" "${exec_args[@]}" {PUMP_LOCK_FD}>&- &
   else
     QP_EXEC_BIN="$EXEC_BIN" QP_PIDFILE="$pidfile" QP_JOB_ID="$JOB_ID" QP_BRIEF_FILE="$brief" \
-      bash "$SUP_BIN" "${ARGS[@]}" {PUMP_LOCK_FD}>&- &
+      bash "$SUP_BIN" "${exec_args[@]}" {PUMP_LOCK_FD}>&- &
   fi
   exec_pid=$!
   start_ts=""
@@ -378,6 +390,9 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
         critic_reason="pump: critic empty patch for $ticket (empty commit)"
       fi
     fi
+    if [ -z "$critic_reason" ] && [ -n "$critic_dirty" ]; then
+      critic_reason="pump: critic dirty tree after run for $ticket"
+    fi
     if [ -n "$critic_reason" ]; then
       # Blocked row needs no sidecar: remove it so stale-sweep cannot read
       # done,0 as finished-success after an owner unblock. Unlike the
@@ -387,6 +402,7 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
       bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "$critic_reason" >/dev/null
       case "$critic_reason" in
         *"empty patch"*) echo "queue-pump: critic empty patch for $ticket; blocked, continuing" >&2 ;;
+        *"dirty tree after run"*) echo "queue-pump: critic dirty tree after run for $ticket; blocked, continuing" >&2 ;;
         *) echo "queue-pump: critic finished without commit evidence for $ticket; blocked, continuing" >&2 ;;
       esac
       return 2
