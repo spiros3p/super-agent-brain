@@ -20,6 +20,7 @@
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
 | `check-brief-secrets.sh` | Scan task briefs for accidental API keys, tokens, or secret literals before dispatch |
+| `check-brief-risk.sh` | Classify brief (stdin) risk LOW/MED/HIGH by dangerous-shell patterns; HIGH exits 3 and requires owner confirmation at exec; pattern names only, never line content |
 | `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons; optional PR provenance check with `--repos` / `PROVENANCE_REPOS` |
 | `stuck-detect.sh` | Zero-token `awk` stuck-loop scan of `dispatch-log.tsv`: flags ticket+lane pairs repeated >= threshold (default 3) in the last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
