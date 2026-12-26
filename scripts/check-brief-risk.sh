@@ -14,28 +14,36 @@ fail_usage() { echo "check-brief-risk: FAIL: $*" >&2; exit 2; }
 [ "$#" -eq 0 ] || fail_usage "usage: check-brief-risk.sh < stdin (no args)"
 [ ! -t 0 ] || fail_usage "no stdin brief and stdin is a TTY; pipe a brief"
 
-# Command-position anchor: start of line, or after ; | & ` ( ) — so prose
-# mentioning a dangerous word mid-sentence does not false-HIGH.
-A='(^|[;|&`()][[:space:]]*)'
+# Command-position anchor: line start (optional leading whitespace, optional
+# list marker (-, *, + or N.), optional opening backtick/quote), or after
+# ; | & ` ( ) " ' — so prose mentioning a dangerous word mid-sentence does
+# not false-HIGH, while markdown-formatted commands (bullets, numbered,
+# indented, inline code) do match.
+SQ="'"
+A="(^[[:space:]]*([-+*]|[0-9]+\.)?[[:space:]]*[\`\"${SQ}]?|[;|&()\`\"${SQ}][[:space:]]*)"
+# Terminator after a final token: whitespace, closing backtick/quote/
+# punctuation, or end of line (not only space-or-end).
+T="([[:space:]\`\"${SQ}.,;:)]|\$)"
 
 HIGH_PATTERNS=(
-  "${A}(curl|wget)[^|;]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh([[:space:]]|$)[^|;]*@@pipe_to_shell"
-  "${A}rm[[:space:]]+(-[a-zA-Z]*[rf][a-zA-Z]*[[:space:]]+)+(/([[:space:]]|$)|/\*|~|\.|~\/|\$HOME)@@rm_rf_root"
-  "${A}git[[:space:]]+push([[:space:]][^|;]*)?(--force(-with-lease)?([[:space:]]|$)|[[:space:]]-[a-zA-Z]*f([[:space:]]|$))@@git_force_push"
-  "${A}chmod[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*777([[:space:]]|$)[^|;]*@@chmod_777"
+  "${A}(curl|wget)[^|;]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh${T}[^|;]*@@pipe_to_shell"
+  "${A}rm[[:space:]]+(-[a-zA-Z]*[rf][a-zA-Z]*[[:space:]]+)+(/${T}|/\*|~|\.|~\/|\$HOME)@@rm_rf_root"
+  "${A}rm[[:space:]]+((--recursive[[:space:]]+--force[[:space:]]+)|(--force[[:space:]]+--recursive[[:space:]]+))(/${T}|/\*|~|\.|~\/|\$HOME)@@rm_recursive_force_root"
+  "${A}git[[:space:]]+push([[:space:]][^|;]*)?(--force(-with-lease)?${T}|[[:space:]]-[a-zA-Z]*f${T})@@git_force_push"
+  "${A}chmod[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*777${T}[^|;]*@@chmod_777"
   "${A}sudo[[:space:]]+[^|;]+@@sudo_command"
   "${A}dd[[:space:]][^|;]*if=[^|;]+@@dd_if"
   "${A}mkfs(\.[a-zA-Z0-9]+)?[[:space:]]+[^|;]+@@mkfs"
-  "${A}(shutdown|reboot|poweroff|halt)([[:space:]]+[^|;]*)?([[:space:]]|$)[^|;]*@@power_command"
-  "${A}(drop[[:space:]]+table|truncate[[:space:]]+table)([[:space:]]|$)[^|;]*@@destructive_sql"
+  "${A}(shutdown|reboot|poweroff|halt)([[:space:]]+[^|;]*)?${T}[^|;]*@@power_command"
+  "${A}(drop[[:space:]]+table|truncate[[:space:]]+table)${T}[^|;]*@@destructive_sql"
 )
 
 MED_PATTERNS=(
-  "${A}git[[:space:]]+push([[:space:]]|$)[^|;]*@@git_push"
+  "${A}git[[:space:]]+push${T}[^|;]*@@git_push"
   "${A}(curl|wget)[[:space:]]+[^|;]+@@download_command"
-  "${A}(npm[[:space:]]+(install|ci)|pip3?[[:space:]]+install)([[:space:]]|$)[^|;]*@@package_install"
-  "${A}systemctl[[:space:]]+(stop|restart)([[:space:]]|$)[^|;]*@@systemctl_stop_restart"
-  "${A}(killall|kill)([[:space:]]|$)[^|;]*@@kill_command"
+  "${A}(npm[[:space:]]+(install|ci)|pip3?[[:space:]]+install)${T}[^|;]*@@package_install"
+  "${A}systemctl[[:space:]]+(stop|restart)${T}[^|;]*@@systemctl_stop_restart"
+  "${A}(killall|kill)${T}[^|;]*@@kill_command"
   "${A}chmod[[:space:]]+[^|;]+@@chmod"
 )
 

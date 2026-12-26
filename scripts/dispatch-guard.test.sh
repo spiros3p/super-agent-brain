@@ -349,6 +349,18 @@ printf 'repo|git@example.com:org/repo.git\nsvc|git@example.com:org/svc.git\n' >"
 expect_fail "custom-provider-unlisted" "unsupported model provider" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
 rm -f "$TMP/opencode/models/custom-lane.json"
 
+# 48. --owner-confirmation passthrough: non-empty accepted; empty rejected
+# exit 64. (Enforcement of HIGH-requires-confirmation lives in
+# opencode-exec.sh; the guard only validates the passthrough value.)
+expect_pass "owner-confirmation-ok" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "owner approved in chat"
+oc_rc=0
+bash "$GUARD" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "" >/dev/null 2>"$TMP/owner-confirmation-empty.err" || oc_rc=$?
+if [ "$oc_rc" -eq 64 ] && grep -qF -- "--owner-confirmation needs a non-empty value" "$TMP/owner-confirmation-empty.err"; then
+  echo "ok: owner-confirmation-empty-exit-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: owner-confirmation empty want exit 64 + non-empty-value message, got rc=$oc_rc:"; cat "$TMP/owner-confirmation-empty.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

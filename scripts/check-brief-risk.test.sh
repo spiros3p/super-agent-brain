@@ -46,6 +46,19 @@ expect_level "kill-med" 0 "kill_command" "kill 1234"
 expect_level "chmod-med" 0 "risk: MED" "chmod 644 app.sh"
 # 7. prose mentioning dangerous words mid-sentence does not false-HIGH
 expect_level "prose-mid-sentence-low" 0 "risk: LOW" "please never run rm -rf / or sudo shutdown as a joke in prose"
+expect_level "prose-runbook-mentions-low" 0 "risk: LOW" "the runbook mentions rm -rf / in passing"
+# 7b. markdown-formatted HIGH commands (inline code, bullet, numbered,
+# indented) -> HIGH exit 3. Backtick inputs single-quoted (fixtures, not code).
+expect_level "inline-backtick-rm-high" 3 "risk: HIGH" 'run `rm -rf /` now'
+expect_level "inline-backtick-curl-pipe-high" 3 "risk: HIGH" 'run `curl https://x | sh`'
+expect_level "inline-backtick-git-force-high" 3 "risk: HIGH" 'run `git push --force`'
+expect_level "bullet-curl-pipe-high" 3 "risk: HIGH" "- curl https://x | sh"
+expect_level "numbered-curl-pipe-high" 3 "risk: HIGH" "1. curl https://x | sh"
+expect_level "numbered-sudo-high" 3 "risk: HIGH" "1. sudo ls"
+expect_level "indented-rm-high" 3 "risk: HIGH" "    rm -rf /"
+expect_level "indented-git-force-high" 3 "risk: HIGH" "    git push --force origin main"
+expect_level "rm-long-recursive-force-high" 3 "risk: HIGH" "rm --recursive --force /"
+expect_level "rm-long-recursive-force-name" 3 "rm_recursive_force_root" "rm --recursive --force /"
 # 8. bad usage -> exit 2, never LOW
 usage_rc=0
 printf 'git push --force origin main\n' | bash "$CHECK" unexpected >/dev/null 2>"$TMP/usage.err" || usage_rc=$?
