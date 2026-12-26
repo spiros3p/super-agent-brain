@@ -47,7 +47,8 @@ case "$MAX" in
 esac
 
 ROOT="$(cd "$ROOT" && pwd -P)"
-STATE="${STATE_OVERRIDE:-${REPO_QUEUE_STATE:-$ROOT/.opencode-exec}}"
+# --state > REPO_QUEUE_STATE > preset OPENCODE_EXEC_STATE > default.
+STATE="${STATE_OVERRIDE:-${REPO_QUEUE_STATE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}}}"
 export REPO_QUEUE_STATE="$STATE"
 # Always align executor state to the pump's explicit state choice.
 export OPENCODE_EXEC_STATE="$STATE"

@@ -499,6 +499,27 @@ _state2_status="$(REPO_QUEUE_STATE="$STATE2" bash "$Q" list | awk -F'\t' '$2=="s
 if grep -qF "state-land1" "$STATE2/dispatch-log.tsv" 2>/dev/null; then echo "ok: pump-state-exec-evidence-lands-in-state"; PASS=$((PASS+1)); else echo "NOT OK: executor dispatch evidence did not land under --state dir"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 if [ -f "$TMP/.opencode-exec/dispatch-log.tsv" ] && grep -qF "state-land1" "$TMP/.opencode-exec/dispatch-log.tsv"; then echo "NOT OK: executor evidence split to default state"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-state-no-split-to-default"; PASS=$((PASS+1)); fi
 
+# 12g. Preset OPENCODE_EXEC_STATE honored when neither --state nor
+# REPO_QUEUE_STATE is set: stuck scan reads $alt, executor dispatch
+# evidence lands under $alt (not the default state dir).
+ALT="$TMP/state-alt"
+mkdir -p "$ALT"
+REPO_QUEUE_STATE="$ALT" bash "$Q" enqueue --repo svc-a --ticket env-stuck --lane build --task-class build --dir "$TMP/svc-a" --brief "env stuck" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tenv-stuck\tbuild\treason\n' "176363003$i" "$i"; done
+} >"$ALT/dispatch-log.tsv"
+exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
+expect_pass "pump-env-state-stuck" env -u REPO_QUEUE_STATE OPENCODE_EXEC_STATE="$ALT" bash "$PUMP" --root "$TMP" --max 1
+grep -qF "pump: stuck loop detected for env-stuck" "$ALT/queue/svc-a__env-stuck.blocked" 2>/dev/null || { echo "NOT OK: env-stuck not blocked from preset OPENCODE_EXEC_STATE log ([$(cat "$ALT/queue/svc-a__env-stuck.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite stuck detection under preset state"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+REPO_QUEUE_STATE="$ALT" bash "$Q" enqueue --repo svc-a --ticket env-land1 --lane build --task-class build --dir "$TMP/svc-a" --brief "env land" >/dev/null
+expect_pass "pump-env-state-land" env -u REPO_QUEUE_STATE OPENCODE_EXEC_STATE="$ALT" PUMP_STUB_LOG_DISPATCH=1 bash "$PUMP" --root "$TMP" --max 1
+_alt_status="$(REPO_QUEUE_STATE="$ALT" bash "$Q" list | awk -F'\t' '$2=="env-land1"{print $5}')"
+[ "$_alt_status" = "done" ] || { echo "NOT OK: env-land1 not done (got [$_alt_status])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "env-land1" "$ALT/dispatch-log.tsv" 2>/dev/null; then echo "ok: pump-preset-exec-evidence-lands-in-alt"; PASS=$((PASS+1)); else echo "NOT OK: executor dispatch evidence did not land under preset OPENCODE_EXEC_STATE dir"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if [ -f "$TMP/.opencode-exec/dispatch-log.tsv" ] && grep -qF "env-land1" "$TMP/.opencode-exec/dispatch-log.tsv"; then echo "NOT OK: executor evidence split to default state (preset env ignored)"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-preset-no-split-to-default"; PASS=$((PASS+1)); fi
+
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
 NOFREE_BIN="$TMP/nofree-bin"
