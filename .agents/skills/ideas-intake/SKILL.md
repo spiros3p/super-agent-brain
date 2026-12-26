@@ -70,9 +70,12 @@ indexed date. mtime is useless here — git checkouts reset it.
    only on explicit retraction/supersession in the raw text (mark
    `dropped`, note replacement ID). File deleted → remove its Files
    row; tasks sourced only there → `dropped` ("source removed"; owner
-   confirmation if ambiguous). Never silently erase rows.
+   confirmation if ambiguous). Never silently erase rows (exception:
+   verified-implemented deletions per Statuses rule, named in the
+   one-line report).
 7. **Write INDEX.md only.** Escape `|` inside table cells.
-8. Report one line: files read/changed, rows added/changed/dropped.
+8. Report one line: files read/changed, rows added/changed/dropped,
+   implemented rows deleted (IDs named).
 
 ### Types
 
@@ -91,15 +94,17 @@ deliverables.
 
 ### Statuses
 
-`open` · `parked` · `in-progress` · `done` · `dropped`. No `suggested`
-state — suggestions are query output, not stored state.
+`open` · `parked` · `in-progress` · `dropped`. No `done` state and no
+`suggested` state — suggestions are query output, not stored state,
+and implemented work leaves INDEX (below).
 
 - Extractor sets `open` (or `parked` when the raw explicitly defers).
 - `in-progress` when admitted/dispatched, branch/PR open, or merged to
   dev but not yet live.
-- `done` only with evidence: verified live (URL/date), owner decision
-  recorded for decide-items, or explicit owner confirmation. Record
-  `done YYYY-MM-DD: <evidence>` in Notes. Merged ≠ done.
+- Proof of done (required before deletion): verified live (URL/date),
+  owner decision recorded for decide-items, or explicit owner
+  confirmation. Merged ≠ done. On proof, delete the row (next bullets);
+  evidence lives in git/PR history, not INDEX.
 - `dropped` on owner drop or explicit raw retraction/supersession.
   Agents mark dropped only from explicit source evidence; otherwise
   flag for the owner.
