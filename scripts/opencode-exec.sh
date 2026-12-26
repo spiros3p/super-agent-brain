@@ -82,10 +82,23 @@ die() {
 }
 
 # Secret-registry redaction (IDEA-047): stdin -> stdout passthrough when the
-# tool or registry is absent; redaction failure never breaks dispatch.
+# tool is absent. Fail closed on helper failure (like the secret lint):
+# buffer through temp files and die 64 on helper error, or on empty output
+# for non-empty input, instead of writing truncated evidence. Helper
+# stderr is NOT masked: redactor errors must surface.
 secret_redact_all() {
   if [ -x "$ROOT/scripts/secret-registry.sh" ]; then
-    "$ROOT/scripts/secret-registry.sh" redact --all 2>/dev/null || true
+    local _in _out _rc=0
+    _in="$(mktemp)" || die "secret redaction failed: cannot create temp file"
+    _out="$(mktemp)" || { rm -f "$_in"; die "secret redaction failed: cannot create temp file"; }
+    cat >"$_in" || { rm -f "$_in" "$_out"; die "secret redaction failed: cannot read input"; }
+    "$ROOT/scripts/secret-registry.sh" redact --all <"$_in" >"$_out" || _rc=$?
+    if [ "$_rc" -ne 0 ] || { [ -s "$_in" ] && [ ! -s "$_out" ]; }; then
+      rm -f "$_in" "$_out"
+      die "secret redaction failed (helper exit $_rc); refusing to write evidence unredacted"
+    fi
+    cat "$_out" || { rm -f "$_in" "$_out"; die "secret redaction failed: cannot write output"; }
+    rm -f "$_in" "$_out"
   else
     cat
   fi

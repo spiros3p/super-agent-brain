@@ -9,8 +9,8 @@
 #   secret-registry.sh redact [--ticket <t>|--all]
 #     stdin -> stdout. No flag = --all; --ticket restricts to that
 #     ticket's rows. Missing registry = passthrough unchanged, exit 0.
-#     Replacement is the literal "[REDACTED]", longest value first,
-#     awk index()/substr loop only (never regex/glob on the raw value).
+#     Replacement is the literal "[REDACTED]" + its JSON-escaped form,
+#     longest first, awk index()/substr only (never regex/glob on raw value); stage failure = empty stdout + exit 64.
 # State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec} (same as
 # opencode-exec.sh); registry <state>/secrets.tsv, always mode 0600,
 # flock-guarded append (secrets.lock sibling, like record-verdict.sh).
@@ -28,11 +28,13 @@ STATE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 REG="$STATE/secrets.tsv"
 LOCK="$STATE/secrets.lock"
 
-TMP_A=""; TMP_B=""; TMP_C=""
+TMP_A=""; TMP_B=""; TMP_C=""; TMP_D=""; TMP_E=""
 cleanup() {
   [ -z "${TMP_A:-}" ] || rm -f "$TMP_A"
   [ -z "${TMP_B:-}" ] || rm -f "$TMP_B"
   [ -z "${TMP_C:-}" ] || rm -f "$TMP_C"
+  [ -z "${TMP_D:-}" ] || rm -f "$TMP_D"
+  [ -z "${TMP_E:-}" ] || rm -f "$TMP_E"
 }
 trap cleanup 0
 
@@ -78,6 +80,10 @@ cmd_add() {
   mkdir -p "$STATE" || die "cannot create state dir $STATE"
   exec 9>"$LOCK" || die "cannot open secrets lock"
   flock 9 || die "cannot lock secret registry"
+  # Tighten BEFORE any append (umask 077 covers only new files): a
+  # pre-existing loose-mode registry is 0600 before a secret lands in it.
+  touch "$REG" || die "cannot create secret registry"
+  chmod 0600 "$REG" || die "cannot chmod secret registry"
   printf '%s\t%s\t%s\n' "$(date +%s)" "$TICKET" "$VALUE" >>"$REG" || die "cannot append to secret registry"
   chmod 0600 "$REG" || die "cannot chmod secret registry"
   _count="$(awk 'END{print NR+0}' "$REG")"
@@ -96,20 +102,51 @@ cmd_redact() {
   done
   if [ "$SAW_TICKET" = "1" ] && [ "$SAW_ALL" = "1" ]; then die "use only one of --ticket or --all"; fi
   if [ "$SAW_TICKET" = "0" ] && [ "$SAW_ALL" = "0" ]; then ALL=1; fi
+  # Missing registry = passthrough, detected explicitly BEFORE the
+  # pipeline: empty stage output must never be read as "no rows".
   [ -f "$REG" ] || { cat; exit 0; }
 
-  # Deduped matching values, longest first (overlap-safe).
+  # Deduped matching values, longest first (overlap-safe). sh has no
+  # pipefail, so run awk|sort|cut as sequential stages to temp files,
+  # checking each rc: any stage failure dies 64 with nothing written to
+  # stdout (fail closed; error carries no values).
   TMP_A="$(mktemp)" || die "cannot create temp file"
   TMP_B="$(mktemp)" || die "cannot create temp file"
+  TMP_D="$(mktemp)" || die "cannot create temp file"
+  TMP_E="$(mktemp)" || die "cannot create temp file"
   awk -F'\t' -v t="$FILTER" -v all="$ALL" '
+    function json_escape(s,   out, i, c, k, code) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") out = out "\\\\"
+        else if (c == "\"") out = out "\\\""
+        else if (c == "\n") out = out "\\n"
+        else if (c == "\r") out = out "\\r"
+        else if (c == "\t") out = out "\\t"
+        else if (c < " ") {
+          code = 0
+          for (k = 1; k < 32; k++) if (sprintf("%c", k) == c) { code = k; break }
+          out = out sprintf("\\u%04x", code)
+        } else out = out c
+      }
+      return out
+    }
+    function emit(v) {
+      if (!(v in seen)) { seen[v] = 1; print length(v) "\t" v }
+    }
     NF >= 3 && (all == "1" || $2 == t) {
       v = $3
-      if (!(v in seen)) { seen[v] = 1; print length(v) "\t" v }
-    }' "$REG" | sort -t "$(printf '\t')" -k1,1nr | cut -f2- >"$TMP_A"
+      emit(v)
+      e = json_escape(v)
+      if (e != v) emit(e)
+    }' "$REG" >"$TMP_D" || die "redact failed: registry scan stage"
+  sort -t "$(printf '\t')" -k1,1nr "$TMP_D" >"$TMP_E" || die "redact failed: sort stage"
+  cut -f2- "$TMP_E" >"$TMP_A" || die "redact failed: cut stage"
   if [ ! -s "$TMP_A" ]; then cat; exit 0; fi
 
   TMP_C="$(mktemp)" || die "cannot create temp file"
-  cat >"$TMP_C"
+  cat >"$TMP_C" || die "redact failed: cannot read input"
   HAVE_NL=1
   if [ -s "$TMP_C" ] && [ "$(last_hex "$TMP_C")" != "0a" ]; then HAVE_NL=0; fi
   awk -v sf="$TMP_A" '
@@ -129,11 +166,11 @@ cmd_redact() {
         line = out line
       }
       print line
-    }' "$TMP_C" >"$TMP_B"
+    }' "$TMP_C" >"$TMP_B" || die "redact failed: substitution stage"
   # awk always terminates each printed line; drop the added byte when the
   # input had no final newline so its presence/absence is preserved.
-  if [ "$HAVE_NL" = "0" ] && [ -s "$TMP_B" ]; then trim_last_byte "$TMP_B"; fi
-  cat "$TMP_B"
+  if [ "$HAVE_NL" = "0" ] && [ -s "$TMP_B" ]; then trim_last_byte "$TMP_B" || die "redact failed: trim stage"; fi
+  cat "$TMP_B" || die "redact failed: cannot write output"
 }
 
 [ "$#" -ge 1 ] || die "subcommand is required (add|redact)"

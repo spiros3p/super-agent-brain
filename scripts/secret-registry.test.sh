@@ -107,6 +107,36 @@ assert_absent verdict-note-no-secret 'verdict-secret-42' "$RV_STATE/verdicts.tsv
 assert_absent record-verdict-out-no-secret 'verdict-secret-42' "$TMP/rv-out"
 assert_absent record-verdict-err-no-secret 'verdict-secret-42' "$TMP/rv-err"
 
+# 10. Forced stage failure (PATH-shim failing awk): fail closed — nonzero
+# rc, empty stdout (no secret passthrough), error on stderr.
+mkdir -p "$TMP/shim"
+printf '#!/bin/sh\necho shim-awk-boom >&2\nexit 1\n' >"$TMP/shim/awk"
+chmod +x "$TMP/shim/awk"
+rc=0
+printf 'prefix roundtrip-secret-1 suffix\n' | PATH="$TMP/shim:$PATH" bash "$SR" redact --all >"$TMP/stagefail-out" 2>"$TMP/stagefail-err" || rc=$?
+check stage-failure-exit "$rc" "64"
+check stage-failure-stdout-empty "$(wc -c <"$TMP/stagefail-out" | tr -d ' ')" "0"
+assert_absent stage-failure-no-secret 'roundtrip-secret-1' "$TMP/stagefail-out"
+
+# 11. JSON-escaped form: secret containing double-quote + backslash; the
+# escaped form inside JSON quotes redacts, and the literal still does.
+printf '%s\n' 'ab"cd\efgh-1234' | bash "$SR" add --ticket tick-json >/dev/null 2>&1
+printf '%s\n' '{"x":"ab\"cd\\efgh-1234"}' | bash "$SR" redact --all >"$TMP/json-out"
+check json-escape-redacted "$(cat "$TMP/json-out")" '{"x":"[REDACTED]"}'
+assert_absent json-escape-no-literal 'ab"cd\efgh-1234' "$TMP/json-out"
+assert_absent json-escape-no-escaped 'ab\"cd\\efgh-1234' "$TMP/json-out"
+out="$(printf '%s\n' 'lit ab"cd\efgh-1234 end' | bash "$SR" redact --all)"
+check json-literal-still-redacted "$out" 'lit [REDACTED] end'
+
+# 12. Embedded CR in secret value dies 64.
+rc=0; printf 'abcd\refgh123\n' | bash "$SR" add --ticket tick-a >/dev/null 2>&1 || rc=$?
+check embedded-cr-add-exit "$rc" "64"
+
+# 13. Pre-existing loose-mode registry tightened to 0600 on add.
+chmod 644 "$STATE/secrets.tsv"
+printf '%s\n' 'loose-mode-secret-1' | bash "$SR" add --ticket tick-a >/dev/null 2>&1
+check loose-mode-tightened "$(stat -c '%a' "$STATE/secrets.tsv")" "600"
+
 echo "---"
 echo "passed: $pass, failed expectations: $fail"
 [ "$fail" -eq 0 ]
