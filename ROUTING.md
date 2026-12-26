@@ -4,13 +4,13 @@
 
 ## Seats (Harnesses)
 
-- **Orchestrator seat (default: `dsh`)** - web/tui session at platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
+- **Orchestrator seat (default: `dsh` (DeepSeek Harness))** - web/tui session at platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
   - Default loop model: `opencode-go/deepseek-v4.1-flash` (`reasoningEffort: high`).
   - Fallback loop model: `nvidia/minimaxai/minimax-m3.1-flash` (`reasoningEffort: high`) via `scripts/dsh-orchestrator.sh --fallback` (patch `dsh/models/orchestrator-fallback.yml`); then queue.
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
 - **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
-  - Build, designer, tester lanes use `build` agent (file edits + bash enabled).
-  - Review, planning, decision, audit lanes use `plan` agent (edit and bash denied).
+  - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
+  - Review, planning, decision, audit lanes use built-in `plan` agent (edit and bash denied).
   - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
@@ -38,7 +38,7 @@
 
 ## Lane resolution
 
-Task-class decides lane; lane file decides agent and model:
+Task-class decides lane; lane file decides agent and model. Pass `--task-class` on every dispatch (code defaults `unknown`; not enforced without it):
 `task-class` -> `lane` -> `opencode/models/<lane>.json` (`agent` + `model` + optional `variant`) -> fallback chain.
 
 - Map:

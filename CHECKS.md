@@ -44,6 +44,6 @@
 
 ## Digests (fixed, always on once any check is enabled)
 
-- **Daily digest** (09:00 local): ran, parked, quota snapshot, today's plan.
-- **Weekly report** (Mon 09:00 local): wins, incidents, usage, suggestions.
+- **Daily digest** (09:00 local timezone): ran, parked, quota snapshot, today's plan.
+- **Weekly report** (Mon 09:00 local timezone): wins, incidents, usage, suggestions.
 - **Monthly first**: restore drill, cost analysis, autonomy-ladder evidence review.

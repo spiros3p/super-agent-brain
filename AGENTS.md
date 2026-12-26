@@ -46,7 +46,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 
 ## Skills
 
-- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Groups/provenance/scopes: `.agents/SKILL_SOURCES.md` §Scopes and enablement; triggers: `.agents/SKILL_SOURCES.md` §Trigger registry; index: `.agents/SKILL_DIRECTORY.md`. Invoke by skill `description`/`Use when`.
+- Skills live at `.agents/skills/<name>/SKILL.md` (top level only). Provenance: `.agents/SKILL_SOURCES.md`; groups/scopes: `.agents/SKILL_SOURCES.md` §Scopes and enablement; triggers: `.agents/SKILL_SOURCES.md` §Trigger registry; index: `.agents/SKILL_DIRECTORY.md`. Invoke by skill `description`/`Use when`.
 
 ## Brain changes
 
