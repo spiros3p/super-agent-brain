@@ -165,11 +165,15 @@ role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violat
   return 0
 }
 
-replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line (stdin -> stdout)
+replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line inside the
+  # "## Agents & models" footer only (stdin -> stdout); exit 1 when the
+  # footer has no Reviewer line (caller refuses the merge).
   awk -v r="$1" '
-    !done && $0 ~ /^- Reviewer:/ { print "- Reviewer: " r; done=1; next }
+    /^## Agents & models/ { infooter=1; print; next }
+    infooter && /^## / { infooter=0 }
+    infooter && !done && $0 ~ /^- Reviewer:/ { print "- Reviewer: " r; done=1; next }
     { print }
-    END { if (!done) print "- Reviewer: " r }
+    END { if (!done) exit 1 }
   '
 }
 
@@ -327,7 +331,10 @@ main_pr_merge() {
 
   CURRENT="$(printf '%s' "$BODY" | footer_value_of Reviewer)"
   if [ "$CURRENT" != "$REVIEWER" ]; then
-    NEWBODY="$(printf '%s\n' "$BODY" | replace_reviewer "$REVIEWER")"
+    if ! NEWBODY="$(printf '%s\n' "$BODY" | replace_reviewer "$REVIEWER")"; then
+      echo "pr-merge: $REPO#$PR footer '## Agents & models' has no Reviewer line, refusing (fail closed)" >&2
+      return 1
+    fi
     "$GH_AGENT_BIN" pr edit "$PR" --repo "$REPO" --body "$NEWBODY" || return $?
   fi
   # Race guard: only merge the reviewed head SHA.

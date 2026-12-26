@@ -656,7 +656,7 @@ ORIG_NOREV="$(printf '%s' "$NONE_YET" | grep -v '^- Reviewer:')"
 EDIT_NOREV="$(grep -v '^- Reviewer:' "$FAKE_DIR/edited-body-14")"
 check "merge-only-reviewer-changed" "$EDIT_NOREV" "$ORIG_NOREV"
 
-# 11b. append Reviewer when the footer lacks a Reviewer line.
+# 11b. footer without a Reviewer line: merge refused (no append outside footer).
 NOREV='body
 
 ## Agents & models
@@ -669,12 +669,44 @@ printf '%s' "$NOREV" >"$FAKE_DIR/body-17"
 printf 'dev' >"$FAKE_DIR/base-17"
 : >"$FAKE_LOG"
 set +e
-main_pr_merge o/r 17 >/dev/null 2>&1; code=$?
+out="$(main_pr_merge o/r 17 2>&1)"; code=$?
 set -e
-check "merge-append-reviewer-exit" "$code" "0"
-case "$(cat "$FAKE_DIR/edited-body-17")" in
-  *"Reviewer: $EXPECT_REVIEWER"*) check "merge-append-reviewer" "yes" "yes" ;;
-  *) check "merge-append-reviewer" "$(cat "$FAKE_DIR/edited-body-17")" "*Reviewer: opencode / plan /...*" ;;
+check "merge-no-footer-reviewer-refused" "$code" "1"
+case "$out" in *"no Reviewer line"*) check "merge-no-footer-reviewer-message" "yes" "yes" ;; *) check "merge-no-footer-reviewer-message" "$out" "*no Reviewer line*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-no-footer-reviewer-no-merge" "merged" "not-merged"; else check "merge-no-footer-reviewer-no-merge" "yes" "yes"; fi
+if grep -q "pr edit" "$FAKE_LOG"; then check "merge-no-footer-reviewer-no-edit" "edited" "not-edited"; else check "merge-no-footer-reviewer-no-edit" "yes" "yes"; fi
+
+# 11b2. earlier notes '- Reviewer:' bullet untouched; footer line replaced.
+NOTESREV='body
+- Reviewer: forged-notes-value
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: t1
+'
+printf '%s' "$NOTESREV" >"$FAKE_DIR/body-162"
+printf 'dev' >"$FAKE_DIR/base-162"
+: >"$FAKE_LOG"
+set +e
+main_pr_merge o/r 162 >/dev/null 2>&1; code=$?
+set -e
+check "merge-notes-reviewer-exit" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-162")" in
+  *"- Reviewer: forged-notes-value"*) check "merge-notes-reviewer-untouched" "yes" "yes" ;;
+  *) check "merge-notes-reviewer-untouched" "$(cat "$FAKE_DIR/edited-body-162")" "*forged-notes-value*" ;;
+esac
+# Footer (after the Agents & models heading) carries the stamped reviewer.
+_foot="$(sed -n '/^## Agents & models/,$p' "$FAKE_DIR/edited-body-162")"
+case "$_foot" in
+  *"Reviewer: $EXPECT_REVIEWER"*) check "merge-footer-reviewer-stamped" "yes" "yes" ;;
+  *) check "merge-footer-reviewer-stamped" "$_foot" "*Reviewer: $EXPECT_REVIEWER*" ;;
+esac
+case "$_foot" in
+  *"none yet"*) check "merge-footer-reviewer-none-gone" "still-none-yet" "replaced" ;;
+  *) check "merge-footer-reviewer-none-gone" "yes" "yes" ;;
 esac
 
 # 11c. default reviewer stamp refused without review evidence.
@@ -979,6 +1011,8 @@ check "pr-create-missing-repo-value" "$c3" "64"
 
 # Provenance fixtures: ensure dispatch log has ticket t1 (build + review).
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n' >"$Tstate/dispatch-log.tsv"
+# tdes1 also carries a review row so designer provenance passes the review-evidence gate.
+printf '1700000012\t2026-01-01T00:00:12Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\ttdes1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
 
 # 12. provenance passes on a clean footer.
@@ -2134,6 +2168,45 @@ out="$(main_pr_merge o/r 161 2>&1)"; code=$?
 set -e
 check "merge-duplicate-builder-refused" "$code" "1"
 case "$out" in *"duplicate Builder"*) check "merge-duplicate-builder-line" "yes" "yes" ;; *) check "merge-duplicate-builder-line" "$out" "*duplicate Builder*" ;; esac
+
+# 22ar. provenance: same-family reviewer is a violation (builder muse, reviewer muse).
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: opencode / plan / opencode-go/muse-other
+- Ticket: t1
+' >"$FAKE_DIR/body-200"
+set +e
+out="$(main_check_provenance o/r 200 2>&1)"; code=$?
+set -e
+check "provenance-same-family-fail" "$code" "1"
+case "$out" in *"reviewer-same-family"*) check "provenance-same-family-line" "yes" "yes" ;; *) check "provenance-same-family-line" "$out" "*reviewer-same-family*" ;; esac
+
+# 22as. provenance: missing review-lane dispatch row is a violation (tbuild3: build row only).
+printf '%s' 'body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5
+- Ticket: tbuild3
+' >"$FAKE_DIR/body-201"
+set +e
+out="$(main_check_provenance o/r 201 2>&1)"; code=$?
+set -e
+check "provenance-no-review-row-fail" "$code" "1"
+case "$out" in *"reviewer-no-evidence"*) check "provenance-no-review-row-line" "yes" "yes" ;; *) check "provenance-no-review-row-line" "$out" "*reviewer-no-evidence*" ;; esac
+
+# 22at. provenance: different-family reviewer + review row present is clean.
+printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-202"
+set +e
+out="$(main_check_provenance o/r 202 2>&1)"; code=$?
+set -e
+check "provenance-diff-family-with-row-pass" "$code" "0"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

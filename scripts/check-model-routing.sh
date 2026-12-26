@@ -19,11 +19,26 @@ command -v rg >/dev/null 2>&1 || {
 }
 
 # dsh patches: reasoningEffort must be one dsh can persist/replay.
-if rg -n 'reasoningEffort:\s*(null|~)\s*$' dsh/models; then
+# rg exit codes: 0=match, 1=no match, >=2=error (fail closed, never fail open).
+_rg_rc=0
+_rg_out="$(rg -n 'reasoningEffort:\s*(null|~)\s*$' dsh/models 2>/dev/null)" || _rg_rc=$?
+if [ "$_rg_rc" -ge 2 ]; then
+  err "rg failed (exit $_rg_rc) scanning dsh/models for null reasoningEffort; refusing to fail open"
+elif [ -n "$_rg_out" ]; then
   err "dsh model patch uses null reasoningEffort; omit the field instead"
 fi
-if rg -n 'reasoningEffort:\s*\S+' dsh/models | rg -v 'reasoningEffort:\s*(low|medium|high|xhigh|max)$'; then
-  err "dsh model patch uses an unsupported reasoningEffort"
+_rg_rc=0
+_rg_out="$(rg -n 'reasoningEffort:\s*\S+' dsh/models 2>/dev/null)" || _rg_rc=$?
+if [ "$_rg_rc" -ge 2 ]; then
+  err "rg failed (exit $_rg_rc) scanning dsh/models for reasoningEffort; refusing to fail open"
+elif [ "$_rg_rc" -eq 0 ] && [ -n "$_rg_out" ]; then
+  _rg_frc=0
+  _rg_fout="$(printf '%s\n' "$_rg_out" | rg -v 'reasoningEffort:\s*(low|medium|high|xhigh|max)$' 2>/dev/null)" || _rg_frc=$?
+  if [ "$_rg_frc" -ge 2 ]; then
+    err "rg failed (exit $_rg_frc) filtering reasoningEffort values; refusing to fail open"
+  elif [ -n "$_rg_fout" ]; then
+    err "dsh model patch uses an unsupported reasoningEffort"
+  fi
 fi
 
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$PWD")}"

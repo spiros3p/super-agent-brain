@@ -172,6 +172,18 @@ printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free
 expect_fail "batch-remote-unresolved-stamped-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke3 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
 printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke4\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
 expect_pass "batch-remote-unresolved-legacy-ok" --lane build --ticket rsmoke4 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
+# 19f. OPENCODE_EXEC_STATE state-dir rule: --batch reads the smoke log from
+# the alt state (ticket exists only there, not in the default log).
+# Alt state lives under the gitignored .opencode-exec/ so the platform-root
+# dirty-tree checks below stay clean.
+mkdir -p "$TMP/.opencode-exec/alt-state"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/alt-state/dispatch-log.tsv"
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\talt-smoke-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/alt-state/dispatch-log.tsv"
+if OPENCODE_EXEC_STATE="$TMP/.opencode-exec/alt-state" bash "$GUARD" --lane build --ticket alt-smoke-ticket --task-class build --dir "$REPO" --batch >/dev/null 2>"$TMP/batch-alt-state.err"; then
+  echo "ok: batch-alt-state-ok"; PASS=$((PASS+1))
+else
+  echo "NOT OK: batch-alt-state should PASS via OPENCODE_EXEC_STATE log:"; cat "$TMP/batch-alt-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
 # 21. platform root passes (brain tickets run at the root)
