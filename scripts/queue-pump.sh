@@ -181,13 +181,17 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # Detector errors (exit 2) log to stderr only; they must not strand
   # the queue.
   local stuck_out="" stuck_rc=0 stuck_line=""
-  stuck_out="$(bash "$STUCK_BIN" "$STATE/dispatch-log.tsv")" || stuck_rc=$?
+  stuck_out="$(bash "$STUCK_BIN" "${OPENCODE_EXEC_STATE:-$STATE}/dispatch-log.tsv")" || stuck_rc=$?
   if [ "$stuck_rc" -eq 1 ]; then
-    stuck_line="$(printf '%s\n' "$stuck_out" | head -n 1)"
-    bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: stuck loop detected for $ticket $stuck_line" >/dev/null
-    echo "queue-pump: stuck loop detected for $ticket; blocked, continuing" >&2
+    if printf '%s\n' "$stuck_out" | grep -qF "STUCK ticket=$ticket lane=$lane "; then
+      stuck_line="$(printf '%s\n' "$stuck_out" | grep -F "STUCK ticket=$ticket lane=$lane " | head -n 1)"
+      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: stuck loop detected for $ticket $stuck_line" >/dev/null
+      echo "queue-pump: stuck loop detected for $ticket; blocked, continuing" >&2
+      printf '%s\n' "$stuck_out" >&2
+      return 2
+    fi
+    echo "queue-pump: stuck pair(s) for other ticket+lane present; draining $ticket anyway" >&2
     printf '%s\n' "$stuck_out" >&2
-    return 2
   elif [ "$stuck_rc" -ne 0 ]; then
     echo "queue-pump: stuck-detect exited $stuck_rc; proceeding" >&2
   fi

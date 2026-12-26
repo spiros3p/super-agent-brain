@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Detect stuck dispatches in dispatch-log.tsv. Zero-token: awk only, no models.
-# Flags any ticket+lane pair repeated >= threshold times in the last
-# window data rows (defaults: window 20, threshold 3).
+# Flags any ticket+lane+repo triple repeated >= threshold times in the last
+# window data rows (defaults: window 20, threshold 3). Repo is col 10,
+# empty on legacy 9-col rows.
 # Exit 0 clean (incl. missing/header-only log: nothing dispatched yet),
 # 1 stuck pair(s) found (one STUCK line per pair on stdout), 2 usage error.
 # shortcut: thresholds are heuristic (SDK repeat-minimums 3-4), upgrade when real stuck patterns need finer signals.
@@ -63,7 +64,8 @@ NF==0 { next }
 {
   if ($3=="" || $7=="") next
   n++
-  key=$7 SUBSEP $3
+  repo=$10
+  key=$7 SUBSEP $3 SUBSEP repo
   idx=(n-1) % window
   if (n > window) {
     old=ring[idx]
@@ -77,7 +79,11 @@ END {
   for (k in count) {
     if (count[k] >= threshold) {
       split(k, p, SUBSEP)
-      printf "STUCK ticket=%s lane=%s count=%d window=%d\n", p[1], p[2], count[k], window
+      if (p[3] != "") {
+        printf "STUCK ticket=%s lane=%s count=%d window=%d repo=%s\n", p[1], p[2], count[k], window, p[3]
+      } else {
+        printf "STUCK ticket=%s lane=%s count=%d window=%d\n", p[1], p[2], count[k], window
+      }
       found=1
     }
   }

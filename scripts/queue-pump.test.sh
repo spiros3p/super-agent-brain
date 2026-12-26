@@ -397,12 +397,25 @@ bash "$Q" enqueue --repo svc-a --ticket stuck1 --lane build --task-class build -
   for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tstuck1\tbuild\treason\n' "176363000$i" "$i"; done
 } >"$TMP/state/dispatch-log.tsv"
 exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
-expect_pass "pump-stuck-loop" bash "$PUMP" --root "$TMP" --max 1
+expect_pass "pump-stuck-loop" env OPENCODE_EXEC_STATE="$TMP/state" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a stuck1)" = "blocked" ] || { echo "NOT OK: stuck1 should be blocked by stuck detector (got [$(row_status svc-a stuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "pump: stuck loop detected for stuck1" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason wrong ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "lane=build count=3" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason missing lane+count ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite stuck detection"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -q -- "--ticket stuck1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran stuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+rm -f "$TMP/state/dispatch-log.tsv"
+
+# 12d. Other ticket stuck (same lane): queued ticket Y still dispatches
+# and finishes (detector is global; pump blocks only on its own pair).
+bash "$Q" enqueue --repo svc-a --ticket notstuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "other stuck drains" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tother-stuck\tbuild\treason\n' "176363001$i" "$i"; done
+} >"$TMP/state/dispatch-log.tsv"
+expect_pass "pump-other-stuck-drains" env OPENCODE_EXEC_STATE="$TMP/state" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a notstuck1)" = "done" ] || { echo "NOT OK: notstuck1 should finish despite other stuck pair (got [$(row_status svc-a notstuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -q -- "--ticket notstuck1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran notstuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__notstuck1.blocked" ] || { echo "NOT OK: notstuck1 blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 rm -f "$TMP/state/dispatch-log.tsv"
 
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.

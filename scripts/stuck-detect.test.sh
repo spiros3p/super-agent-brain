@@ -21,6 +21,10 @@ row() { # <lane> <ticket>
   seqn=$((seqn + 1))
   printf '%s\t2026-11-20T00:00:00Z\t%s\tbuild\tm\thigh\t%s\tbuild\treason\n' "$seqn" "$1" "$2"
 }
+rowr() { # <lane> <ticket> <repo>
+  seqn=$((seqn + 1))
+  printf '%s\t2026-11-20T00:00:00Z\t%s\tbuild\tm\thigh\t%s\tbuild\treason\t%s\n' "$seqn" "$1" "$2" "$3"
+}
 
 # 1. Under threshold clean.
 LOG="$TMP/under.tsv"
@@ -73,6 +77,20 @@ rc=0; bash "$DETECT" "$LOG" --window 0 >/dev/null 2>&1 || rc=$?
 check bad-window-exit "$rc" "2"
 rc=0; bash "$DETECT" "$LOG" --threshold abc >/dev/null 2>&1 || rc=$?
 check bad-threshold-exit "$rc" "2"
+
+# 8. Cross-repo same ticket+lane split 2+1 is not summed (repo-aware key).
+LOG="$TMP/xrepo-split.tsv"
+{ printf '%s\n' "$HDR"; rowr build t1 svc-a; rowr build t1 svc-b; rowr build t1 svc-a; } >"$LOG"
+rc=0; out="$(bash "$DETECT" "$LOG")" || rc=$?
+check cross-repo-split-exit "$rc" "0"
+check cross-repo-split-no-stuck "$out" ""
+
+# 9. Same ticket+lane+repo x3 -> stuck, repo= appended at end of STUCK line.
+LOG="$TMP/xrepo-stuck.tsv"
+{ printf '%s\n' "$HDR"; rowr build t1 svc-a; rowr build t1 svc-b; rowr build t1 svc-a; rowr build t1 svc-a; } >"$LOG"
+rc=0; out="$(bash "$DETECT" "$LOG")" || rc=$?
+check repo-stuck-exit "$rc" "1"
+check repo-stuck-line "$out" "STUCK ticket=t1 lane=build count=3 window=20 repo=svc-a"
 
 echo "---"
 echo "passed: $pass, failed expectations: $fail"
