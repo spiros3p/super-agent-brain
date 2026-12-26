@@ -13,6 +13,10 @@
 # scope, it only runs what enqueue stored.
 # Singleton: a non-blocking flock on queue-pump.lock; a second pump exits 0.
 # Memory floor (ROUTING.md): under 500MB available stops the whole pump.
+# State rule (single rule): the pump's resolved STATE (--state or
+# REPO_QUEUE_STATE or <root>/.opencode-exec) is always exported as
+# OPENCODE_EXEC_STATE, so launched executors, stuck scans, and dispatch
+# evidence all land in the same state dir.
 # Usage: queue-pump.sh [--state <dir>] [--root <dir>] [--max <n>]
 # Exit 0 when the queue is drained or parked; 64 on policy refusal; 1 on error.
 # pre_dispatch (stuck check), post_run (critics/outcome) hook points live here (see ORCHESTRATOR.md §Lifecycle hooks).
@@ -43,8 +47,11 @@ case "$MAX" in
 esac
 
 ROOT="$(cd "$ROOT" && pwd -P)"
-STATE="${STATE_OVERRIDE:-${REPO_QUEUE_STATE:-$ROOT/.opencode-exec}}"
+# --state > REPO_QUEUE_STATE > preset OPENCODE_EXEC_STATE > default.
+STATE="${STATE_OVERRIDE:-${REPO_QUEUE_STATE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}}}"
 export REPO_QUEUE_STATE="$STATE"
+# Always align executor state to the pump's explicit state choice.
+export OPENCODE_EXEC_STATE="$STATE"
 QUEUE_BIN="$ROOT/scripts/repo-queue.sh"
 GUARD_BIN="$ROOT/scripts/dispatch-guard.sh"
 EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
@@ -182,7 +189,7 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # Detector errors (exit 2) log to stderr only; they must not strand
   # the queue.
   local stuck_out="" stuck_rc=0 stuck_line=""
-  stuck_out="$(bash "$STUCK_BIN" "${OPENCODE_EXEC_STATE:-$STATE}/dispatch-log.tsv")" || stuck_rc=$?
+  stuck_out="$(bash "$STUCK_BIN" "$STATE/dispatch-log.tsv")" || stuck_rc=$?
   if [ "$stuck_rc" -eq 1 ]; then
     if printf '%s\n' "$stuck_out" | grep -qF "STUCK ticket=$ticket lane=$lane "; then
       stuck_line="$(printf '%s\n' "$stuck_out" | grep -F "STUCK ticket=$ticket lane=$lane " | head -n 1)"

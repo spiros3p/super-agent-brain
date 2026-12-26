@@ -10,7 +10,9 @@
 # (every role fails closed without it; build needs an audit-confirmed
 # test-bug verdict to touch build_forbidden paths),
 # a ticket matching a dispatch-log.tsv row,
-# and a reviewer that is not "none yet". Otherwise one VIOLATION line per
+# a reviewer that is not "none yet", in a different model family than the
+# builder, with a review|review-fallback dispatch-log row for the ticket.
+# Otherwise one VIOLATION line per
 # problem and exit 1. Exit 2 on usage/infra errors (gh failure, no log).
 set -eu
 
@@ -220,6 +222,24 @@ reviewer_ok() { # <reviewer value>: present and not "none yet"
   [ -n "$lowered" ] && case "$lowered" in *"none yet"*) return 1 ;; *) return 0 ;; esac
 }
 
+model_family() { # <model>: mirror of pr-merge.sh model_family (family-prefix rule)
+  m="${1##*/}"
+  m="$(printf '%s' "$m" | tr 'A-Z' 'a-z')"
+  case "$m" in
+    *"-"*) printf '%s' "${m%%-*}" ;;
+    *) printf '%s' "$m" ;;
+  esac
+}
+
+log_has_review_row() { # <log> <ticket>: true when a review|review-fallback row exists
+  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  awk -F'\t' -v t="$2" '
+    NR==1 && $1=="ts_epoch" { next }
+    ($3=="review" || $3=="review-fallback") && $7==t { found=1 }
+    END { exit !found }
+  ' "$1"
+}
+
 log_has_ticket() { # <ticket>
   LOG="$(log_file)"
   [ -f "$LOG" ] || return 1
@@ -305,6 +325,17 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
   REVIEWER="$(printf '%s' "$BODY" | footer_value_of Reviewer)"
   if ! reviewer_ok "$REVIEWER"; then
     printf "VIOLATION %s#%s reviewer-none: '%s'\n" "$repo" "$pr" "$REVIEWER"
+    BAD=1
+  else
+    _bf="$(model_family "${BUILDER##* / }")"
+    _rf="$(model_family "${REVIEWER##* / }")"
+    if [ -n "$_bf" ] && [ "$_bf" = "$_rf" ]; then
+      printf "VIOLATION %s#%s reviewer-same-family: reviewer family '%s' equals builder family '%s'\n" "$repo" "$pr" "$_rf" "$_bf"
+      BAD=1
+    fi
+  fi
+  if [ -n "$TICKET" ] && ! log_has_review_row "$LOG" "$TICKET"; then
+    printf "VIOLATION %s#%s reviewer-no-evidence: ticket '%s' has no review|review-fallback dispatch in dispatch-log.tsv\n" "$repo" "$pr" "$TICKET"
     BAD=1
   fi
   return "$BAD"

@@ -19,7 +19,7 @@
 #   * local --dir must be a repo main checkout (scripts/workspace.conf) or
 #     the platform root for brain tickets, and the tree must be clean
 #   * smoke then batch: --batch requires a prior smoke row for the ticket
-#     in <root>/.opencode-exec/dispatch-log.tsv
+#     in ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/dispatch-log.tsv
 # Exit 64 on policy violation (matches opencode-exec.sh), 1 on internal error.
 set -euo pipefail
 
@@ -289,7 +289,7 @@ if [ "$BATCH" = "1" ]; then
   case "$LANE" in
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
-  LOG_FILE="$ROOT/.opencode-exec/dispatch-log.tsv"
+  LOG_FILE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-log.tsv"
   [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
   _smoke_repo=""
   if [ "$REMOTE" = "1" ]; then

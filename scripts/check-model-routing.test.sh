@@ -72,6 +72,18 @@ else
   echo "NOT OK: missing-rg-refused (rc=$rc): $out"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# 1c. failing rg (exit 2) fails closed, never "model routing OK" (mirror of
+# the grep-failure shim in check-brief-risk.test.sh).
+FAKERG="$TMP/fakebin"; mkdir -p "$FAKERG"
+printf '#!/bin/sh\nexit 2\n' >"$FAKERG/rg"; chmod +x "$FAKERG/rg"
+rg_rc=0; rg_out="$(PATH="$FAKERG:$PATH" bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || rg_rc=$?
+if [ "$rg_rc" -ne 0 ] && printf '%s' "$rg_out" | grep -qF "rg failed"; then
+  echo "ok: rg-failure-fails-closed (exit $rg_rc)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: rg-failure want nonzero + 'rg failed', got rc=$rg_rc out=[$rg_out]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
 # 2. review-fallback.json variant not thinking on a minimax-m3.1-flash lane.
 jq '.variant = "high"' "$TMP/opencode/models/review-fallback.json" >"$TMP/rf.json"
 mv "$TMP/rf.json" "$TMP/opencode/models/review-fallback.json"
