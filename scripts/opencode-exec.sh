@@ -81,6 +81,29 @@ die() {
   exit 64
 }
 
+# Secret-registry redaction (IDEA-047): stdin -> stdout passthrough when the
+# tool is absent. Fail closed on helper failure (like the secret lint):
+# buffer through temp files and die 64 on helper error, or on empty output
+# for non-empty input, instead of writing truncated evidence. Helper
+# stderr is NOT masked: redactor errors must surface.
+secret_redact_all() {
+  if [ -x "$ROOT/scripts/secret-registry.sh" ]; then
+    local _in _out _rc=0
+    _in="$(mktemp)" || die "secret redaction failed: cannot create temp file"
+    _out="$(mktemp)" || { rm -f "$_in"; die "secret redaction failed: cannot create temp file"; }
+    cat >"$_in" || { rm -f "$_in" "$_out"; die "secret redaction failed: cannot read input"; }
+    "$ROOT/scripts/secret-registry.sh" redact --all <"$_in" >"$_out" || _rc=$?
+    if [ "$_rc" -ne 0 ] || { [ -s "$_in" ] && [ ! -s "$_out" ]; }; then
+      rm -f "$_in" "$_out"
+      die "secret redaction failed (helper exit $_rc); refusing to write evidence unredacted"
+    fi
+    cat "$_out" || { rm -f "$_in" "$_out"; die "secret redaction failed: cannot write output"; }
+    rm -f "$_in" "$_out"
+  else
+    cat
+  fi
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --lane) LANE="${2:?--lane needs a value}"; shift 2 ;;
@@ -458,10 +481,10 @@ export OPENCODE_ORCHESTRATOR_VARIANT="high"
 
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
   "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
-  >"$STATE/last-run.txt"
+  | secret_redact_all >"$STATE/last-run.txt"
 printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
 if [ -n "$OWNER_CONFIRMATION" ]; then
-  printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" >>"$STATE/last-run.txt"
+  printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" | secret_redact_all >>"$STATE/last-run.txt"
 fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
@@ -482,7 +505,7 @@ else
 fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
-  >>"$LOG_FILE"
+  | secret_redact_all >>"$LOG_FILE"
 
 if [ -n "$VARIANT" ]; then
   args=(run --agent "$AGENT" -m "${MODEL}#${VARIANT}")

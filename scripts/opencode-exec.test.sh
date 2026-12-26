@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/secret-registry.sh" "$TMP/scripts/"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
 EOF
@@ -438,6 +438,27 @@ echo "ok: risk-low-last-run"; PASS=$((PASS+1))
 if grep -qF "owner_confirmation=" "$TMP/state/t-risk-low/last-run.txt"; then echo "NOT OK: clean run carries owner_confirmation"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: risk-low-no-confirmation"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-risk-low >/dev/null 2>&1 || true
+
+# (o) IDEA-047 review: secret-redaction helper failure fails closed (64),
+# no dispatch-log row written, executor never runs. Sabotage chosen:
+# TMPDIR points at a nonexistent dir so mktemp in the redaction path
+# (exec buffer / helper) fails deterministically before any evidence row.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+printf '%s\n' 'exec-redact-secret-1' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-redact-fail >/dev/null 2>&1
+: >"$STUB_LOG"
+redact_fail_rc=0
+TMPDIR="$TMP/no-such-dir-xyz" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-redact-fail --dir "$SVC" --task-class planning \
+    -- "plan redact failure check" >/dev/null 2>"$TMP/redact-fail.err" || redact_fail_rc=$?
+if [ "$redact_fail_rc" -eq 64 ] && grep -qF "secret redaction failed" "$TMP/redact-fail.err" \
+    && ! grep -qF "t-redact-fail" "$TMP/state/dispatch-log.tsv" \
+    && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: redact-helper-failure-dies-64-no-log-row"; PASS=$((PASS+1))
+else
+  echo "NOT OK: redact-helper-failure rc=$redact_fail_rc stderr:"; cat "$TMP/redact-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-redact-fail >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

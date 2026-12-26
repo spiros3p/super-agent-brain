@@ -195,9 +195,35 @@ fi
 FINAL_REASON="$(jq -r 'select(.type == "final") | .reason.kind // empty' "$TMP" 2>/dev/null | tail -n1 || true)"
 jq -r 'select(.type == "final") | .text // empty' "$TMP" 2>/dev/null >"$TEXT_TMP" || true
 
+# Redact registered secrets from the final text before it is composed into
+# OUT (IDEA-047); absent tool/registry leaves the text unchanged.
+# Deliberate fail-open: if the redactor itself fails, warn loudly on stderr
+# and proceed with the unredacted final text (digest never blocks on it).
+if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
+  _redact_tmp="$(mktemp)"
+  if "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TEXT_TMP" >"$_redact_tmp"; then
+    cat "$_redact_tmp" >"$TEXT_TMP"
+  else
+    echo "digest: WARNING: secret redaction failed for final text; proceeding unredacted (deliberate fail-open)" >&2
+  fi
+  rm -f "$_redact_tmp"
+fi
+
 if [[ "$FINAL_REASON" != "completed" || ! -s "$TEXT_TMP" ]]; then
   RAW="$OUT_DIR/${STAMP}-${MODE}.raw.jsonl"
-  cp "$TMP" "$RAW"
+  # Pipe the raw copy through the secret registry too (IDEA-047); plain cp
+  # is the fallback when the tool is absent or redaction fails.
+  # Deliberate fail-open: warn loudly on stderr, then fall back to plain cp.
+  if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
+    if "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TMP" >"$RAW"; then
+      :
+    else
+      echo "digest: WARNING: secret redaction failed for raw copy; falling back to unredacted copy (deliberate fail-open)" >&2
+      cp "$TMP" "$RAW"
+    fi
+  else
+    cp "$TMP" "$RAW"
+  fi
   echo "digest: no completed final text; raw output at $RAW" >&2
   exit 1
 fi

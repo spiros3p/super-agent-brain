@@ -29,6 +29,7 @@
 | `pr-merge.sh` | Merge a dev PR after review: enforces role scope, stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
 | `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
 | `record-verdict.sh` | Single writer for audit-confirmed test-bug verdicts (`<state>/verdicts.tsv`); refuses unless `--audit-ref` matches an `audits`/`research` dispatch row for the ticket |
+| `secret-registry.sh` | Per-ticket secret registry (`<state>/secrets.tsv`, mode 0600, flock-guarded) plus literal longest-first `[REDACTED]` redaction for the dispatch-log/last-run, verdicts, and digest surfaces |
 | `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
 | `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path/role scope |
 | `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
