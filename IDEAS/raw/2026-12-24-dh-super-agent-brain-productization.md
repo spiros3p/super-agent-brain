@@ -238,3 +238,55 @@ Add:
 
 ```bash
 super-agent init --non-interactive
+```
+
+## 5. Owner outcome (2026-12-26): advantages for super-agent-brain
+
+Answer first: productized, super-agent-brain wins on governance, portability,
+and cost control — where Paradev and OpenHands are weakest. It loses on UX,
+parallelism, and programmable runtime — where both live solutions are
+strongest. Borrow those gaps (IDEA-030..048), do not re-platform.
+
+### Vs Paradev (desktop parallel-agent app)
+
+- No app/account to adopt: markdown + shell scripts in-repo, runs in any
+  harness (dsh/opencode/Claude Code) in a plain terminal. Paradev needs its
+  Electron app; automations/cloud/mobile sit behind its paid plans.
+- Deterministic governance, not UI trust: fail-closed dispatch guard,
+  PR provenance footers, role-scope gates, secret scanning, verdict and
+  risk ledgers. Paradev safety is separate worktrees; brain safety is
+  enforceable rules plus audit trail — the enterprise/compliance story.
+- Cost discipline by design: lane routing, quota ladder design (IDEA-001),
+  subscription/free endpoints only. Paradev is BYO keys, no spend governance.
+- Brain loses: parallel try-two-approaches, diff/browser UX, phone check-in,
+  event automations. Its 1-local queue is deliberately serial (ADR-009).
+
+### Vs OpenHands (Agent Canvas frontend + Software Agent SDK engine)
+
+- Forkable template, not a platform to operate: one clone copies the whole
+  operating system; SETUP tailors it per platform. Canvas needs Agent
+  Server/automation backends running.
+- Multi-repo native: brain unit is the whole platform (services, routing,
+  checks across repos); Canvas conversations are per-workspace.
+- Brain loses: programmable agent engine (SDK event store, condenser,
+  security ensemble, critics), ACP interop, automations backend. Shell
+  equivalents are simpler and more brittle; IDEA-041..047 close the best gaps.
+
+### What productization adds (this guide)
+
+- Adoption: `init` under 5 minutes, `doctor` pass/fail checklist, `demo`
+  under 60 seconds (§2) — vs today's five-phase interactive SETUP. Difference
+  between a template devs copy and a product strangers finish.
+- Positioning: coordination layer above coding agents (§1), clear buyer
+  (3–15 repo teams), clear non-goals.
+- Revenue shape: open-core — free Community engine, paid Team/Enterprise
+  per active agent (§3.3). Governance/audit evidence is what enterprises pay for.
+- License gate first (IDEA-028): §3.2 recommends Apache-2.0/clean MIT for
+  Community; MITNC-1.0 adopted 2026-12-24 (PR #30) creates enterprise
+  legal-review friction. Explicit owner re-decision required, not silent switch.
+
+Bottom line: Paradev sells throughput, OpenHands sells programmability,
+productized super-agent-brain sells control — coordinated, auditable,
+cost-capped multi-repo agent work that runs anywhere git does. Moat is the
+guardrail evidence trail; borrow parallelism/UX/automations per index, keep
+zero-worktree/single-local governance.

@@ -13,7 +13,7 @@ Start next (small effort, medium/big win): `IDEA-042` post-run critics, `IDEA-04
 | File | SHA-256 | Indexed | Summary |
 |---|---|---|---|
 | `IDEAS/raw/2026-12-22-glm53flash-super-agent-brain_audit.md` | `701654e7e179` | `2026-12-25` | GLM external audit (30 findings) + improvement roadmap (M1 quota ladder, §6–7 features, C1–C10 consolidated takes) at commit `1638782` |
-| `IDEAS/raw/2026-12-24-dh-super-agent-brain-productization.md` | `a279c32df5ff` | `2026-12-25` | Productization plan: positioning/ICP/non-goals, MVP commands (init/doctor/demo), license + open-core tiers/pricing, engineering roadmap P0 (CI/doctor/non-interactive setup); copy truncates mid-§4.3 |
+| `IDEAS/raw/2026-12-24-dh-super-agent-brain-productization.md` | `a81ddcf3f18f` | `2026-12-26` | Productization plan: positioning/ICP/non-goals, MVP commands (init/doctor/demo), license + open-core tiers/pricing, engineering roadmap P0 (CI/doctor/non-interactive setup); copy truncates mid-§4.3, §5 owner outcome appended 2026-12-26 |
 | `IDEAS/raw/2026-12-26-paradev-audit.md` | `72b91dfb3581` | `2026-12-26` | Paradev (parallel-agent desktop app) audit: portable skills/commands/setup/entrypoint mechanics vs brain conflicts (worktrees, GUI) |
 | `IDEAS/raw/2026-12-26-openhands-audit.md` | `464f3dbf891f` | `2026-12-26` | OpenHands Agent Canvas audit: multi-backend agents, automations/profiles/skill-scopes; agent core now in SDK/automation/extensions repos |
 | `IDEAS/raw/2026-12-26-openhands-sdk-audit.md` | `c7deffd39388` | `2026-12-26` | OpenHands Software Agent SDK audit: skill triggers, condenser, stuck detector, security risk ensemble, critics, hooks, profiles, event store |
