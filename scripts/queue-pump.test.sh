@@ -428,6 +428,23 @@ bash "$Q" unblock --repo svc-a --ticket c-old >/dev/null
 expect_pass "pump-critic-old-branch-commit" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a c-old)" = "done" ] || { echo "NOT OK: c-old new commit on reused branch should finish (got [$(row_status svc-a c-old)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
+# 12e2. Tip-moved-but-tree-identical: --allow-empty commit on a reused
+# branch must block, even though whole-history vs base shows seeded work.
+git -C "$TMP/svc-a" checkout -q "$_old_base" 2>/dev/null || true
+git -C "$TMP/svc-a" branch -D opencode/c-old-empty >/dev/null 2>&1 || true
+git -C "$TMP/svc-a" checkout -qb opencode/c-old-empty
+printf 'old seeded work for empty\n' >>"$TMP/svc-a/file.txt"
+git -C "$TMP/svc-a" add -A
+git -C "$TMP/svc-a" commit -qm "old seeded commit for empty"
+git -C "$TMP/svc-a" checkout -q "$_old_base"
+bash "$Q" enqueue --repo svc-a --ticket c-old-empty --lane build --task-class build --dir "$TMP/svc-a" --brief "reused branch empty commit" >/dev/null
+export PUMP_STUB_MODE=emptycommit
+expect_pass "pump-critic-old-branch-emptycommit" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-old-empty)" = "blocked" ] || { echo "NOT OK: c-old-empty empty commit on reused branch should block (got [$(row_status svc-a c-old-empty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic empty patch for c-old-empty (empty commit)" "$TMP/state/queue/svc-a__c-old-empty.blocked" 2>/dev/null || { echo "NOT OK: c-old-empty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-old-empty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-old-empty.running" ] || { echo "NOT OK: c-old-empty sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
 # 12c. Stuck-loop detection (IDEA-043): pre-seeded dispatch-log with >=3
 # same ticket+lane rows in the last 20 blocks the ticket, exec never runs.
 bash "$Q" enqueue --repo svc-a --ticket stuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "stuck loop" >/dev/null

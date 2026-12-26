@@ -444,6 +444,7 @@ git -C "$SVC" branch -D opencode/t-risk-low >/dev/null 2>&1 || true
 # TMPDIR points at a nonexistent dir so mktemp in the redaction path
 # (exec buffer / helper) fails deterministically before any evidence row.
 git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-redact-fail >/dev/null 2>&1 || true
 printf '%s\n' 'exec-redact-secret-1' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-redact-fail >/dev/null 2>&1
 : >"$STUB_LOG"
 redact_fail_rc=0
@@ -456,6 +457,14 @@ if [ "$redact_fail_rc" -eq 64 ] && grep -qF "secret redaction failed" "$TMP/reda
   echo "ok: redact-helper-failure-dies-64-no-log-row"; PASS=$((PASS+1))
 else
   echo "NOT OK: redact-helper-failure rc=$redact_fail_rc stderr:"; cat "$TMP/redact-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# Post-attach trap: the 64 above must not strand the checkout on the
+# ticket branch this run created (restored to start, branch deleted).
+if [ "$redact_fail_rc" -eq 64 ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-redact-fail" >/dev/null 2>&1; then
+  echo "ok: redact-failure-restores-start-no-ticket-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: redact-failure strand rc=$redact_fail_rc branch=[$(cur "$SVC")] ticket-branch-exists=$(git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-redact-fail" >/dev/null 2>&1 && echo yes || echo no)"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-redact-fail >/dev/null 2>&1 || true

@@ -364,6 +364,11 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
       [ -n "$tip_after" ] || tip_after="ABSENT"
       if [ "$tip_after" = "$tip_before" ]; then
         critic_reason="pump: critic empty patch for $ticket (no new commits)"
+      elif [ "$tip_before" != "ABSENT" ] && git -C "$critic_dir" diff --quiet "$tip_before" "$tip_after" 2>/dev/null; then
+        # Tip moved but tree identical (--allow-empty on a reused branch):
+        # whole-history vs base still shows the old commits, so require a
+        # real tree change since the snapshot (ABSENT-before keeps above).
+        critic_reason="pump: critic empty patch for $ticket (empty commit)"
       fi
     fi
     if [ -n "$critic_reason" ]; then

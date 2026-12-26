@@ -434,15 +434,33 @@ if [ -n "$_dirty_tree" ]; then
 fi
 CURRENT_BRANCH="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
 START_BRANCH="$CURRENT_BRANCH"
+BRANCH_CREATED=0
+# Post-attach pre-exec failures (redaction/config die) would strand the
+# checkout on the ticket branch; the EXIT trap below restores START_BRANCH
+# (tree-clean, as post-run restore) and deletes a branch this run created.
+restore_on_preexec_fail() {
+  trap - EXIT
+  local _target="${START_BRANCH:-$BASE}"
+  if [ -z "$(dirty_lines "$REAL_DIR")" ]; then
+    git -C "$REAL_DIR" checkout --quiet "$_target" 2>/dev/null || true
+  fi
+  if [ "$BRANCH_CREATED" = "1" ]; then
+    git -C "$REAL_DIR" branch -D "$BRANCH" >/dev/null 2>&1 || true
+  fi
+}
 if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
   check_branch_base "$BRANCH"
+  trap restore_on_preexec_fail EXIT
 elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
   check_branch_base "$BRANCH"
   git -C "$REAL_DIR" checkout "$BRANCH" \
     || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+  trap restore_on_preexec_fail EXIT
 else
   git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
     || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
+  BRANCH_CREATED=1
+  trap restore_on_preexec_fail EXIT
   git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
@@ -526,6 +544,7 @@ fi
 args+=("$TASK")
 
 cd "$REAL_DIR"
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
