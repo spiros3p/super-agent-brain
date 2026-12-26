@@ -1,6 +1,6 @@
 # Workspace & Starter Skills Directory
 
-Lite index of bundled workspace skills plus common remote open-source engineering skills. `project-skill-picker` and `project-agent-skills-onboard` read `~/.agents/SKILL_DIRECTORY.md` when present and fall back to this file (`.agents/SKILL_DIRECTORY.md`) automatically.
+Lite index: bundled workspace skills plus common remote open-source engineering skills. `project-skill-picker` and `project-agent-skills-onboard` read `~/.agents/SKILL_DIRECTORY.md` when present, else fall back to this file (`.agents/SKILL_DIRECTORY.md`).
 
 Format: <origin>, <skill>, <short description (6-18 words, no commas)>, <locator>
 

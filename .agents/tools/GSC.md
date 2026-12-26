@@ -4,7 +4,7 @@ Use `scripts/gsc.sh`. Pinned CLI: `@gsc-cli/cli@0.0.4`.
 
 ## Access
 
-- Auth: service-account JSON at `~/.config/opencode/gsc/service-account.json` (`chmod 600`) if present; otherwise uses gcloud ADC (`~/.config/gcloud/application_default_credentials.json`) or `GOOGLE_APPLICATION_CREDENTIALS`.
+- Auth: service-account JSON at `~/.config/opencode/gsc/service-account.json` (`chmod 600`) if present; else use gcloud ADC (`~/.config/gcloud/application_default_credentials.json`) or `GOOGLE_APPLICATION_CREDENTIALS`.
 - Never commit, print, or log credentials.
 
 ## Install

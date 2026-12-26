@@ -1,7 +1,7 @@
 # SERVICES.md - Platform service index
 
-> The orchestrator reads this file to know what exists, where it lives, and where its agent instructions are. Per-service docs (`AGENTS.md`, skills listing, `ARCHITECTURE.md`) stay inside each service repo — never duplicate them here.
-> Populate this table during `SETUP.md` after moving or cloning your platform repositories into the workspace root.
+> Orchestrator reads this file to know what exists, where lives, where agent instructions are. Per-service docs (`AGENTS.md`, skills listing, `ARCHITECTURE.md`) stay inside each service repo — never duplicate them here.
+> Populate table during `SETUP.md` after moving/cloning platform repos into workspace root.
 
 | Service | Stack | Domain / entry point | Deploys via | Agent entry |
 |---|---|---|---|---|
@@ -21,7 +21,7 @@
 
 ## Remotes and paths
 
-Populated automatically by `SETUP.md` into this section and `scripts/workspace.conf`:
+`SETUP.md` populates this section and `scripts/workspace.conf` automatically:
 
 - [FILL: `<service-dir>: <git-remote-url>`]
 - Server SSH alias: [FILL: optional]
@@ -30,6 +30,6 @@ Populated automatically by `SETUP.md` into this section and `scripts/workspace.c
 
 ## Conventions
 
-- **Polyrepo in one workspace**: each service is a plain git clone inside this workspace root (never git submodules; never subtrees) and listed in `.gitignore` and `scripts/workspace.conf`.
-- **Zero worktrees**: one main checkout per repo, one active task per repo. Branch `opencode/<ticket>` from the latest default branch; safe-attach (never `-B`). Keep the branch after merge. See `DEPLOY.md`.
+- **Polyrepo in one workspace**: each service is plain git clone inside workspace root (never git submodules; never subtrees), listed in `.gitignore` and `scripts/workspace.conf`.
+- **Zero worktrees**: one main checkout per repo, one active task per repo. Branch `opencode/<ticket>` from latest default branch; safe-attach (never `-B`). Keep branch after merge. See `DEPLOY.md`.
 - **Autonomy**: dev deploy is `L2-dev` for dev-capable repos; production is owner-only. See `AUTONOMY.md` and `DEPLOY.md`.

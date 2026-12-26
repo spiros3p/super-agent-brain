@@ -2,17 +2,13 @@
 
 **Status: DRAFT - validate by hand before L3-lite eligibility.**
 
-- **Trigger**: Sentry error spike within 2 hours of a production deploy.
-- **Preconditions**: previous green deploy identified (CI run + image tag);
-  the failing deploy linked to a ticket.
+- **Trigger**: Sentry error spike within 2 hours of production deploy.
+- **Preconditions**: identify previous green deploy (CI run + image tag); link failing deploy to ticket.
 - **Steps**:
-  1. Confirm the correlation: error spike begins after deploy timestamp.
-  2. Re-run the GitHub Actions production workflow for the service with the
+  1. Confirm correlation: spike starts after deploy timestamp.
+  2. Re-run GitHub Actions production workflow for service with
      previous green ref [FILL: exact workflow dispatch procedure at init].
-  3. Watch the healthcheck and error rate for 10 minutes.
-- **Verification**: error rate returns to baseline; the rolled-back version
-  serves traffic (version endpoint or build hash).
-- **Rollback of the rollback**: none - if the previous green also fails, this
-  is a human incident immediately.
-- **Limits**: once per incident; never roll back across a schema migration;
-  always opens an incident file and an `ATTENTION.md` entry afterward.
+  3. Watch healthcheck + error rate for 10 minutes.
+- **Verification**: error rate returns to baseline; rolled-back version serves traffic (version endpoint or build hash).
+- **Rollback of the rollback**: none - if previous green also fails, declare human incident immediately.
+- **Limits**: once per incident; never roll back across schema migration; always open incident file and `ATTENTION.md` entry afterward.

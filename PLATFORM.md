@@ -2,7 +2,7 @@
 
 ## Platform layout
 
-[FILL: 1-paragraph overview of your platform architecture and how your repositories interact. Populated during `SETUP.md`.]
+[FILL: 1-paragraph platform architecture + repo interaction overview. Populated during `SETUP.md`.]
 
 ## Repo-type matrix
 
@@ -13,18 +13,18 @@
 | automation / worker | [FILL: e.g. workflows, jobs] | minimal core chain + investigate | - |
 | infra / utility | [FILL: e.g. infra, shared-lib] | minimal core chain | - |
 
-Every active service regardless of type maintains: `AGENTS.md` (with managed skills section), `CONTEXT.md`, `HANDOFF.md`, and `docs/DEPLOYMENT.md`.
+Every active service, any type, maintain: `AGENTS.md` (with managed skills section), `CONTEXT.md`, `HANDOFF.md`, `docs/DEPLOYMENT.md`.
 
 ## Platform-wide rules
 
-- Skills are never symlinked or shared between the platform root and children — each repo owns its materialized copies (use `.agents/skills/project-skill-picker/` and `.agents/skills/project-agent-skills-onboard/`).
-- Child repos reference platform operations docs (`ACCESS.md`, `DEPLOY.md`, `RISK-LOG.md`, `COMMS.md`); they never duplicate them.
+- Never symlink/share skills between platform root and children — each repo own materialized copies (use `.agents/skills/project-skill-picker/` and `.agents/skills/project-agent-skills-onboard/`).
+- Child repos reference platform ops docs (`ACCESS.md`, `DEPLOY.md`, `RISK-LOG.md`, `COMMS.md`); never duplicate them.
 
 ## Consistency checklist (audit basis)
 
-1. `AGENTS.md` exists, non-stub, carries a managed skills section.
-2. Docs floor present: `CONTEXT.md`, `HANDOFF.md`, `docs/DEPLOYMENT.md` (+ `docs/ARCHITECTURE.md` for frontend and backend repos).
-3. Skill set matches the repo-type matrix.
-4. `CONTEXT.md` / `HANDOFF.md` are current relative to recent commits.
-5. Deploy path and scripts are documented for the repo type.
-6. Deploy authority matches `DEPLOY.md`; no child doc grants production deploy/merge to an agent.
+1. `AGENTS.md` exists, non-stub, carries managed skills section.
+2. Docs floor present: `CONTEXT.md`, `HANDOFF.md`, `docs/DEPLOYMENT.md` (+ `docs/ARCHITECTURE.md` for frontend/backend repos).
+3. Skill set matches repo-type matrix.
+4. `CONTEXT.md` / `HANDOFF.md` stay current vs recent commits.
+5. Deploy path/scripts documented for repo type.
+6. Deploy authority matches `DEPLOY.md`; no child doc grants production deploy/merge to agent.
