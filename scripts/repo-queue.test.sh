@@ -186,6 +186,34 @@ grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/sta
 [ ! -f "$TMP/state/queue/svc-a__sweepdone-1.running" ] || { echo "NOT OK: sweepdone-1 sidecar must be gone"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: sweep-done0-block-outcome"; PASS=$((PASS+1))
 
+# 28. Finding 9: enqueue --owner-confirmation round-trips in args file.
+expect_pass "enqueue-owner-confirmation" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk" --owner-confirmation "owner approved in chat"
+oc_args=()
+while IFS= read -r _oc_line || [ -n "${_oc_line:-}" ]; do oc_args+=("$_oc_line"); done <"$TMP/state/queue/svc-a__hc-1.args"
+oc_val=""
+for ((oc_i = 0; oc_i + 1 < ${#oc_args[@]}; oc_i++)); do
+  if [ "${oc_args[$oc_i]}" = "--owner-confirmation" ]; then oc_val="${oc_args[$((oc_i + 1))]}"; fi
+done
+[ "$oc_val" = "owner approved in chat" ] || { echo "NOT OK: owner-confirmation round-trip ([${oc_val}])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$oc_val" = "owner approved in chat" ] && { echo "ok: owner-confirmation-round-trip"; PASS=$((PASS+1)); }
+expect_fail "owner-confirmation-tab" "must not contain" enqueue --repo svc-a --ticket hc-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\tb')"
+expect_fail "owner-confirmation-newline" "must not contain" enqueue --repo svc-a --ticket hc-3 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\nb')"
+
+# 29. Finding 11: .blocked removed on requeue, finish (from blocked), and
+# enqueue replacing a done row.
+expect_pass "enqueue-blockclean" enqueue --repo svc-a --ticket bc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "block clean"
+expect_pass "block-bc" block --repo svc-a --ticket bc-1 --reason "needs owner"
+[ -f "$TMP/state/queue/svc-a__bc-1.blocked" ] || { echo "NOT OK: bc-1 .blocked missing after block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "requeue-bc" requeue --repo svc-a --ticket bc-1
+[ ! -e "$TMP/state/queue/svc-a__bc-1.blocked" ] || { echo "NOT OK: .blocked survived requeue"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "block-bc-again" block --repo svc-a --ticket bc-1 --reason "needs owner again"
+expect_pass "finish-blocked-bc" finish --repo svc-a --ticket bc-1
+[ ! -e "$TMP/state/queue/svc-a__bc-1.blocked" ] || { echo "NOT OK: .blocked survived finish from blocked"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+printf 'stale reason\n' >"$TMP/state/queue/svc-a__bc-1.blocked"
+expect_pass "enqueue-after-done-bc" enqueue --repo svc-a --ticket bc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "redo"
+[ ! -e "$TMP/state/queue/svc-a__bc-1.blocked" ] || { echo "NOT OK: stale .blocked survived enqueue replacing done"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: blocked-cleanup"; PASS=$((PASS+1))
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

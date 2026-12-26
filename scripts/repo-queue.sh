@@ -16,7 +16,8 @@
 # oldest-first; queue-pump.sh drains in that order.
 # Usage:
 #   repo-queue.sh enqueue --repo <r> --ticket <t> --lane <l> --task-class <c>
-#     --dir <main-dir> (--brief <text> | --brief-file <file>)
+#     --dir <main-dir> [--owner-confirmation <text>] (--brief <text> | --brief-file <file>)
+#     enqueue --owner-confirmation for HIGH briefs
 #   repo-queue.sh start --repo <r> --ticket <t> --pid <pid>
 #   repo-queue.sh finish --repo <r> --ticket <t>
 #   repo-queue.sh block --repo <r> --ticket <t> [--reason <text>]
@@ -91,6 +92,10 @@ queue_prefix() { # <repo> <ticket> -> <qdir>/<slug>__<ticket>
   printf '%s/%s__%s' "$QDIR" "$(queue_slug "$1")" "$2"
 }
 
+remove_blocked_file() { # <repo> <ticket>
+  rm -f "$(queue_prefix "$1" "$2").blocked"
+}
+
 # Row helpers run with the lock held. TSV has no header in data ops.
 row_status() { # <repo> <ticket> -> status or empty
   awk -F'\t' -v r="$1" -v t="$2" 'NR > 1 && $1 == r && $2 == t { print $5; exit 0 }' "$QFILE"
@@ -117,7 +122,7 @@ delete_row() { # <repo> <ticket>
 }
 
 cmd_enqueue() {
-  local repo="" ticket="" lane="" tclass="" dir="" brief="" brief_file=""
+  local repo="" ticket="" lane="" tclass="" dir="" brief="" brief_file="" owner_confirmation=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
@@ -125,6 +130,7 @@ cmd_enqueue() {
       --lane) lane="${2:?--lane needs a value}"; shift 2 ;;
       --task-class) tclass="${2:?--task-class needs a value}"; shift 2 ;;
       --dir) dir="${2:?--dir needs a value}"; shift 2 ;;
+      --owner-confirmation) owner_confirmation="${2:?--owner-confirmation needs a value}"; shift 2 ;;
       --brief) brief="${2:?--brief needs a value}"; shift 2 ;;
       --brief-file) brief_file="${2:?--brief-file needs a value}"; shift 2 ;;
       -h|--help) usage; exit 64 ;;
@@ -140,6 +146,9 @@ cmd_enqueue() {
   [[ "$ticket" =~ $TICKET_RE ]] || fail "ticket must be kebab-case, dots allowed for versions: $ticket"
   check_lane "$lane"
   check_task_class "$tclass"
+  case "$owner_confirmation" in
+    *[$'\t\r\n']*) fail "--owner-confirmation must not contain tab, CR, or newline" ;;
+  esac
   [ -n "$brief" ] || [ -n "$brief_file" ] || fail "need --brief <text> or --brief-file <file>"
   [ -z "$brief" ] || [ -z "$brief_file" ] || fail "refusing --brief with --brief-file: pick one"
   if [ -n "$brief_file" ]; then
@@ -156,7 +165,7 @@ cmd_enqueue() {
   st="$(row_status "$repo" "$ticket")"
   case "$st" in
     queued|running|blocked) fail "ticket $ticket already $st for repo $repo (finish, block, or requeue first)" ;;
-    done) delete_row "$repo" "$ticket" ;; # re-enqueue replaces finished history
+    done) delete_row "$repo" "$ticket"; remove_blocked_file "$repo" "$ticket" ;; # re-enqueue replaces finished history
     "") ;;
     *) fail "internal: bad status [$st]" ;;
   esac
@@ -169,6 +178,9 @@ cmd_enqueue() {
   # One arg per line (no shell quoting/word-splitting): queue-pump.sh reads
   # this with mapfile into an argv array, so paths with spaces survive.
   printf '%s\n' "--lane" "$lane" "--ticket" "$ticket" "--task-class" "$tclass" "--dir" "$REAL_DIR" >"$prefix.args"
+  if [ -n "$owner_confirmation" ]; then
+    printf '%s\n' "--owner-confirmation" "$owner_confirmation" >>"$prefix.args"
+  fi
   echo "repo-queue: enqueued repo=$repo ticket=$ticket lane=$lane task_class=$tclass"
 }
 
@@ -227,6 +239,7 @@ cmd_finish() {
   esac
   rewrite_status "$repo" "$ticket" "done" "-"
   rm -f "$(queue_prefix "$repo" "$ticket").brief" "$(queue_prefix "$repo" "$ticket").args"
+  remove_blocked_file "$repo" "$ticket"
   echo "repo-queue: finished repo=$repo ticket=$ticket"
 }
 
@@ -278,6 +291,7 @@ cmd_requeue() {
     *) fail "cannot requeue ticket $ticket for repo $repo (status: ${st:-missing}; need running|blocked)" ;;
   esac
   rewrite_status "$repo" "$ticket" "queued" "-"
+  remove_blocked_file "$repo" "$ticket"
   echo "repo-queue: requeued repo=$repo ticket=$ticket"
 }
 
@@ -299,7 +313,7 @@ cmd_unblock() {
   st="$(row_status "$repo" "$ticket")"
   [ "$st" = "blocked" ] || fail "cannot unblock ticket $ticket for repo $repo (status: ${st:-missing}; need blocked)"
   rewrite_status "$repo" "$ticket" "queued" "-"
-  rm -f "$(queue_prefix "$repo" "$ticket").blocked"
+  remove_blocked_file "$repo" "$ticket"
   echo "repo-queue: unblocked repo=$repo ticket=$ticket"
 }
 
