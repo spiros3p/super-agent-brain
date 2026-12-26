@@ -92,12 +92,12 @@ FOOTER_LEN=$(printf '%s' "$FOOTER" | wc -c | tr -d ' ')
 # emit_elided <file> <len>: head + marker + tail + footer, <= budget.
 emit_elided() {
   local src="$1" src_len="$2"
-  local marker marker_len overhead content_len elided head_len tail_len i next_elided
+  local marker marker_len overhead content_len elided head_len tail_len _iter next_elided
   content_len=$BUDGET
   marker=""
   # Marker length depends on elided's digit count, which depends on the
   # content allowance the marker leaves; iterate to a fixed point.
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  for _iter in 1 2 3 4 5 6 7 8 9 10; do
     elided=$((src_len - content_len))
     [ "$elided" -ge 0 ] || elided=0
     marker="[condensed: elided $elided chars]"

@@ -25,6 +25,7 @@ A="(^[[:space:]]*([-+*]|[0-9]+\.)?[[:space:]]*[\`\"${SQ}]?|[;|&()\`\"${SQ}][[:sp
 # punctuation, or end of line (not only space-or-end).
 T="([[:space:]\`\"${SQ}.,;:)]|\$)"
 
+# shellcheck disable=SC2034 # used via collect() nameref indirection by name
 HIGH_PATTERNS=(
   "${A}(curl|wget)[^|;]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh${T}[^|;]*@@pipe_to_shell"
   "${A}rm[[:space:]]+(-[a-zA-Z]*[rf][a-zA-Z]*[[:space:]]+)+(/${T}|/\*|~|\.|~\/|\$HOME)@@rm_rf_root"
@@ -38,6 +39,7 @@ HIGH_PATTERNS=(
   "${A}(drop[[:space:]]+table|truncate[[:space:]]+table)${T}[^|;]*@@destructive_sql"
 )
 
+# shellcheck disable=SC2034 # used via collect() nameref indirection by name
 MED_PATTERNS=(
   "${A}git[[:space:]]+push${T}[^|;]*@@git_push"
   "${A}(curl|wget)[[:space:]]+[^|;]+@@download_command"
