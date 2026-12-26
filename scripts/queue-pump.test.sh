@@ -51,8 +51,9 @@ EOF
 # Per-arg log catches word-splitting regressions (paths with spaces).
 # Mimics the real wrapper's safe-attach (opencode/<ticket> cut from the
 # local base branch, never carried over from a previous ticket branch),
-# then per PUMP_STUB_MODE: noop (nothing), dirty (edit, no commit), or
-# commit (edit + commit; default for build lanes, noop for review lanes).
+# then per PUMP_STUB_MODE: noop (nothing), dirty (edit, no commit),
+# emptycommit (--allow-empty commit), or commit (edit + commit; default
+# for build lanes, noop for review lanes).
 cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
@@ -94,6 +95,7 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
       git -C "$stub_dir" commit -qm "stub $stub_ticket"
       ;;
     dirty) printf 'work %s\n' "$stub_ticket" >>"$stub_dir/file.txt" ;;
+    emptycommit) git -C "$stub_dir" commit --allow-empty -qm "stub empty $stub_ticket" ;;
     noop) ;;
   esac
 fi
@@ -359,16 +361,26 @@ expect_pass "pump-critic-empty" bash "$PUMP" --root "$TMP" --max 1
 unset PUMP_STUB_MODE
 [ "$(row_status svc-a c-empty)" = "blocked" ] || { echo "NOT OK: c-empty should be blocked by empty-patch critic (got [$(row_status svc-a c-empty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "pump: critic empty patch for c-empty" "$TMP/state/queue/svc-a__c-empty.blocked" 2>/dev/null || { echo "NOT OK: c-empty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-empty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-empty.running" ] || { echo "NOT OK: c-empty sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 bash "$Q" enqueue --repo svc-a --ticket c-dirty --lane build --task-class build --dir "$TMP/svc-a" --brief "no evidence" >/dev/null
 export PUMP_STUB_MODE=dirty
 expect_pass "pump-critic-no-evidence" bash "$PUMP" --root "$TMP" --max 1
 unset PUMP_STUB_MODE
 [ "$(row_status svc-a c-dirty)" = "blocked" ] || { echo "NOT OK: c-dirty should be blocked by no-evidence critic (got [$(row_status svc-a c-dirty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "pump: critic finished without commit evidence for c-dirty" "$TMP/state/queue/svc-a__c-dirty.blocked" 2>/dev/null || { echo "NOT OK: c-dirty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-dirty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-dirty.running" ] || { echo "NOT OK: c-dirty sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 git -C "$TMP/svc-a" checkout -q -- file.txt
 bash "$Q" enqueue --repo svc-a --ticket c-commit --lane build --task-class build --dir "$TMP/svc-a" --brief "commits work" >/dev/null
 expect_pass "pump-critic-commit" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a c-commit)" = "done" ] || { echo "NOT OK: c-commit should finish (got [$(row_status svc-a c-commit)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__c-commit.blocked" ] || { echo "NOT OK: c-commit blocked marker remains"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket c-emptycommit --lane build --task-class build --dir "$TMP/svc-a" --brief "allow-empty commit" >/dev/null
+export PUMP_STUB_MODE=emptycommit
+expect_pass "pump-critic-net-empty" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-emptycommit)" = "blocked" ] || { echo "NOT OK: c-emptycommit should be blocked by net-empty critic (got [$(row_status svc-a c-emptycommit)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic empty patch for c-emptycommit" "$TMP/state/queue/svc-a__c-emptycommit.blocked" 2>/dev/null || { echo "NOT OK: c-emptycommit block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-emptycommit.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-emptycommit.running" ] || { echo "NOT OK: c-emptycommit sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 bash "$Q" enqueue --repo svc-a --ticket c-plan --lane review --task-class review --dir "$TMP/svc-a" --brief "plan noop" >/dev/null
 export PUMP_STUB_MODE=noop
 expect_pass "pump-critic-plan-skips" bash "$PUMP" --root "$TMP" --max 1

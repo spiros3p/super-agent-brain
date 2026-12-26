@@ -322,9 +322,16 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
       else
         critic_reason="pump: critic finished without commit evidence for $ticket"
       fi
+    elif git -C "$critic_dir" diff --quiet "$merge_base" "$evidence" 2>/dev/null; then
+      # Ancestry advanced but tree is unchanged (--allow-empty / revert).
+      critic_reason="pump: critic empty patch for $ticket"
     fi
     if [ -n "$critic_reason" ]; then
-      # Sidecar kept with done,0 (as on exec failure): crash evidence.
+      # Blocked row needs no sidecar: remove it so stale-sweep cannot read
+      # done,0 as finished-success after an owner unblock. Unlike the
+      # exec-fail path above, which keeps failed,N deliberately as crash
+      # evidence, critic fail removes the sidecar.
+      rm -f "$pidfile"
       bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "$critic_reason" >/dev/null
       case "$critic_reason" in
         *"empty patch"*) echo "queue-pump: critic empty patch for $ticket; blocked, continuing" >&2 ;;
