@@ -53,7 +53,8 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   per-repo lock. Logs one TSV line plus last-run. The build task session
   leaves changes uncommitted; then `build`/`build-fallback` runs a second
   commit+push session in the same clone (agent `build`): stage all, commit
-  `"<lane>(<ticket>): <summary>"`, push `-u origin HEAD`. The push prompt
+  `"<lane>(<ticket>): <summary>"`, push `git push origin opencode/<ticket>`
+  (never `HEAD`). The push prompt
   refuses a wrong branch (not `opencode/<ticket>`, or `dev`/`main`/`production`)
   and empty changes (replies `no changes`, skipped cleanly). The wrapper
   verifies the push reply carries `opencode/<ticket>` plus the new SHA;
@@ -134,9 +135,10 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
 - Locks: one `flock -n` lock per repo (`owner_repo` slug) in
   `OPENCODE_RUNNER_LOCK_DIR`; second holder fails fast (exit 1).
 - Logging: one TSV line per fetch/run in
-  `<state>/dispatch-log.tsv` (columns `ts_epoch ts_iso lane agent model
-  variant ticket task_class reason`, variant `-` when empty) plus
-  per-ticket `last-run.txt` with the session id.
+  `<state>/dispatch-log.tsv` (11 columns remote-written: `ts_epoch ts_iso
+  lane agent model variant ticket task_class reason repo dir`, variant `-`
+  when empty, dir empty for remote rows; the local writer appends a 12th
+  `risk` column) plus per-ticket `last-run.txt` with the session id.
 
 Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
 

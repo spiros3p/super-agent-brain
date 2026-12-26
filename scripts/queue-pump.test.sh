@@ -22,6 +22,7 @@ cp "$HERE/queue-supervisor.sh" "$TMP/scripts/queue-supervisor.sh"
 cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
 cp "$HERE/stuck-detect.sh" "$TMP/scripts/stuck-detect.sh"
 cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
+cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
 cp "$HERE/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
 cat >"$TMP/opencode/models/build.json" <<'EOF'

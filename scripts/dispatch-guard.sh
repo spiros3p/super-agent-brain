@@ -32,6 +32,8 @@ ROOT="${DISPATCH_GUARD_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 LANE=""
 TICKET=""
 TASK_CLASS="unknown"
@@ -116,26 +118,10 @@ PY
 }
 AGENT="$(lane_get "$LANE_FILE" '.agent')"
 MODEL="$(lane_get "$LANE_FILE" '.model')"
-[ -n "$MODEL" ] || fail "lane $LANE has no model"
-[[ "$MODEL" == */* ]] || fail "lane model must be provider/model: $MODEL"
-[[ "$MODEL" != *"#"* ]] || fail "lane model must not contain #variant: $MODEL"
-case "$AGENT" in
-  build|plan) ;;
-  *) fail "lane $LANE has bad agent: $AGENT" ;;
-esac
+dr_model_shape_ok "dispatch-guard: FAIL:" guard "$LANE" "$MODEL" || exit 64
+dr_agent_ok "dispatch-guard: FAIL:" guard "$LANE" "$AGENT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-case "$MODEL" in
-  opencode-go/*|nvidia/*) ;;
-  opencode/deepseek-v4.1-flash-free) ;;
-  opencode/*) fail "only the free Zen model is allowed: $MODEL" ;;
-  *)
-    MODEL_PROV="${MODEL%%/*}"
-    case ",$CUSTOM_PROVIDERS," in
-      *",$MODEL_PROV,"*|*",$MODEL,"*) ;;
-      *) fail "unsupported model provider: $MODEL" ;;
-    esac
-    ;;
-esac
+dr_model_provider_ok "dispatch-guard: FAIL:" guard "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
 
 # Remote transport passes the exact lane-file model; local never passes --model.
 # Missing or mismatched remote --model is a policy violation (exit 64).
@@ -144,74 +130,16 @@ if [ "$REMOTE" = "1" ]; then
   [ "$MODEL_OVERRIDE" = "$MODEL" ] || fail "refusing --model mismatch ($MODEL_OVERRIDE != $MODEL): remote --model must equal opencode/models/$LANE.json .model"
 fi
 
-case "$TASK_CLASS" in
-  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
-  *) fail "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $TASK_CLASS" ;;
-esac
-
-# Review protocol both directions (matches opencode-exec.sh).
-case "$LANE" in
-  review|review-*)
-    [ "$TASK_CLASS" = "review" ] || fail "refusing review lane without --task-class review (lane=$LANE task_class=$TASK_CLASS)" ;;
-esac
-if [ "$TASK_CLASS" = "review" ]; then
-  case "$LANE" in
-    review|review-*) ;;
-    *) fail "refusing --task-class review on non-review lane (lane=$LANE): use --lane review (or review-fallback) with --task-class review" ;;
-  esac
-fi
-
-# Designer and tester lanes are exclusive both directions (matches
-# opencode-exec.sh): designer runs carry --task-class design, tester runs
-# carry --task-class test, and no other lane may claim those classes.
-case "$LANE" in
-  designer|designer-*)
-    [ "$TASK_CLASS" = "design" ] || fail "refusing designer lane without --task-class design (lane=$LANE task_class=$TASK_CLASS)" ;;
-  tester|tester-*)
-    [ "$TASK_CLASS" = "test" ] || fail "refusing tester lane without --task-class test (lane=$LANE task_class=$TASK_CLASS)" ;;
-esac
-if [ "$TASK_CLASS" = "design" ]; then
-  case "$LANE" in
-    designer|designer-*) ;;
-    *) fail "refusing --task-class design on non-designer lane (lane=$LANE): use --lane designer with --task-class design" ;;
-  esac
-fi
-if [ "$TASK_CLASS" = "test" ]; then
-  case "$LANE" in
-    tester|tester-*) ;;
-    *) fail "refusing --task-class test on non-tester lane (lane=$LANE): use --lane tester with --task-class test" ;;
-  esac
-fi
-
-# Flagship guard on resolved model (matches opencode-exec.sh).
-REASON_TRIMMED="${ARCHITECT_REASON//[[:space:]]/}"
-if [[ "$ARCHITECT_REASON" == *[[:cntrl:]]* ]]; then
-  fail "refusing flagship reason with control characters or newline"
-fi
-MODEL_LOWER="$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')"
-IS_FLAGSHIP=0
-case "$MODEL_LOWER" in
-  *gemini-4-argon*) IS_FLAGSHIP=1 ;;
-esac
-NEEDS_REASON=0
-case "$LANE" in
-  architect|architect-*) NEEDS_REASON=1 ;;
-esac
-if [ "$IS_FLAGSHIP" = "1" ]; then
-  NEEDS_REASON=1
-fi
-if [ "$NEEDS_REASON" = "1" ]; then
-  case "$TASK_CLASS" in
-    architecture|planning|unknown) ;;
-    *) fail "--task-class must be architecture|planning|unknown for flagship/architect dispatch (got: $TASK_CLASS)" ;;
-  esac
-fi
-if [ "$NEEDS_REASON" = "1" ] && [ -z "$REASON_TRIMMED" ]; then
-  fail "refusing flagship dispatch without --architect-reason/--flagship-reason: name the build blocker build cannot solve (use --lane build first)"
-fi
-if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
-  fail "refusing --architect-reason/--flagship-reason on non-flagship run (lane=$LANE model=$MODEL): reason only for architect lane or gemini-4-argon model"
-fi
+# Task-class/lane pairing + flagship guard come from dispatch-rules.sh;
+# call order preserves this guard's historical check sequence.
+dr_task_class_ok "dispatch-guard: FAIL:" "$TASK_CLASS" || exit 64
+dr_review_lane_ok "dispatch-guard: FAIL:" guard "$LANE" "$TASK_CLASS" || exit 64
+dr_review_class_ok "dispatch-guard: FAIL:" "$LANE" "$TASK_CLASS" || exit 64
+dr_designer_tester_ok "dispatch-guard: FAIL:" "$LANE" "$TASK_CLASS" || exit 64
+dr_reason_cntrl_ok "dispatch-guard: FAIL:" "$ARCHITECT_REASON" || exit 64
+NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
+dr_flagship_class_ok "dispatch-guard: FAIL:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
+dr_reason_presence_ok "dispatch-guard: FAIL:" guard "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
 # Remote review forbidden: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local. Fail-closed parity with remote-opencode-exec.sh.
 if [ "$REMOTE" = "1" ]; then
