@@ -33,6 +33,7 @@ suites=(
   scripts/pr-notify.test.sh
   scripts/digest.test.sh
   scripts/stuck-detect.test.sh
+  scripts/condense-context.test.sh
 )
 
 failed=()
