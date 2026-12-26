@@ -15,6 +15,7 @@
 # Memory floor (ROUTING.md): under 500MB available stops the whole pump.
 # Usage: queue-pump.sh [--state <dir>] [--root <dir>] [--max <n>]
 # Exit 0 when the queue is drained or parked; 64 on policy refusal; 1 on error.
+# pre_dispatch (stuck check), post_run (critics/outcome) hook points live here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
 fail() {

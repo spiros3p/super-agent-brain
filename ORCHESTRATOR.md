@@ -38,6 +38,17 @@ No dispatch without the guard. Run before every dispatch:
 4. Re-check `scripts/quota-meter.sh` before any flagship dispatch; queue when at/above warning.
 5. Confirm caps: 1 local executor globally, 1 active task per repo, 1 ticket / 1 branch / 1 PR.
 
+## Lifecycle hooks
+
+Named points only. No config file, no runner v1 — points document existing seams; opt-in precedent = env/flags only. Future (not built): optional `.agents/hooks/<point>.sh` scripts a runner may invoke.
+
+| Point | Lives today |
+|---|---|
+| `pre_dispatch` | `scripts/dispatch-guard.sh` (incl. queue-pump guard re-run) + `scripts/stuck-detect.sh` check in queue-pump |
+| `pre_exec` | `scripts/opencode-exec.sh` pre-exec sequence: sync/fetch, secret lint (`check-brief-secrets.sh`), risk lint (`check-brief-risk.sh`), opt-in `executor-preflight.sh` (`--preflight`/`OPENCODE_EXEC_PREFLIGHT` precedent) |
+| `post_run` | `scripts/queue-pump.sh` outcome handling: sidecar marker, post-run critics (IDEA-042), finish/block |
+| `post_merge` | `scripts/pr-merge.sh` (reviewer stamping + merge gates) |
+
 ## The operating loop
 
 1. **Intake** - a trigger arrives (human request, enabled check, CI event). Deduplicate via `.agents/skills/task-intake/SKILL.md`.

@@ -2,6 +2,7 @@
 # Launch one opencode executor in a repo main checkout. Keys come from the
 # opencode auth file; state is isolated per ticket so concurrent executors do
 # not share a session database.
+# pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
 export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
