@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/secret-registry.sh. Tmp state only, no network.
+# record-verdict note redaction is covered here by a direct registry+verdict
+# pipe check (chosen over extending role-scope.test.sh).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SR="$HERE/secret-registry.sh"
+
+TMP="$(mktemp -d /tmp/secret-registry-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+STATE="$TMP/state"
+export OPENCODE_EXEC_STATE="$STATE"
+
+pass=0; fail=0
+check() { # <name> <got> <want>
+  if [ "$2" = "$3" ]; then pass=$((pass+1)); printf 'ok   %s\n' "$1";
+  else fail=$((fail+1)); printf 'FAIL %s\n  got:  %s\n  want: %s\n' "$1" "$2" "$3"; fi
+}
+assert_absent() { # <name> <needle> <file> (never prints the needle)
+  if grep -qF -- "$2" "$3"; then fail=$((fail+1)); printf 'FAIL %s (found forbidden string)\n' "$1";
+  else pass=$((pass+1)); printf 'ok   %s\n' "$1"; fi
+}
+assert_present() { # <name> <needle> <file>
+  if grep -qF -- "$2" "$3"; then pass=$((pass+1)); printf 'ok   %s\n' "$1";
+  else fail=$((fail+1)); printf 'FAIL %s (missing expected string)\n' "$1"; fi
+}
+
+# 1. Missing registry: redact passthrough byte-identical (incl. no final NL).
+printf 'bin \xff\x01 abcd1234 no-newline' >"$TMP/in.bin"
+rc=0
+OPENCODE_EXEC_STATE="$TMP/no-state" bash "$SR" redact --all <"$TMP/in.bin" >"$TMP/out.bin" || rc=$?
+check missing-registry-exit "$rc" "0"
+if cmp -s "$TMP/in.bin" "$TMP/out.bin"; then pass=$((pass+1)); printf 'ok   %s\n' "missing-registry-byte-identical"; else fail=$((fail+1)); printf 'FAIL %s\n' "missing-registry-byte-identical"; fi
+
+# 2. Add + redact roundtrip; add output never carries the raw secret.
+rc=0
+printf '%s\n' 'roundtrip-secret-1' | bash "$SR" add --ticket tick-a >"$TMP/add-out" 2>"$TMP/add-err" || rc=$?
+check add-exit "$rc" "0"
+assert_absent add-stdout-no-secret 'roundtrip-secret-1' "$TMP/add-out"
+assert_absent add-stderr-no-secret 'roundtrip-secret-1' "$TMP/add-err"
+out="$(printf 'prefix roundtrip-secret-1 suffix\n' | bash "$SR" redact --all)"
+check redact-roundtrip "$out" 'prefix [REDACTED] suffix'
+out="$(printf 'roundtrip-secret-1 and roundtrip-secret-1\n' | bash "$SR" redact)"
+check redact-multi-per-line "$out" '[REDACTED] and [REDACTED]'
+
+# 3. Registry file mode is 0600.
+check registry-mode "$(stat -c '%a' "$STATE/secrets.tsv")" "600"
+
+# 4. Longest-first overlap: longer value wins whole, no residue.
+printf '%s\n' 'abcd1234' | bash "$SR" add --ticket tick-a >/dev/null 2>&1
+printf '%s\n' 'abcd1234XYZ99' | bash "$SR" add --ticket tick-a >/dev/null 2>&1
+printf 'pre abcd1234XYZ99 post abcd1234 end\n' | bash "$SR" redact --all >"$TMP/overlap-out"
+check overlap-longest-first "$(cat "$TMP/overlap-out")" 'pre [REDACTED] post [REDACTED] end'
+assert_absent overlap-no-residue 'XYZ99' "$TMP/overlap-out"
+assert_absent redact-no-raw-secret 'abcd1234XYZ99' "$TMP/overlap-out"
+
+# 5. Regex-metachar secret matches literally only; near-miss untouched.
+printf '%s\n' 'a.b*c+d?e[f]h' | bash "$SR" add --ticket tick-b >/dev/null 2>&1
+out="$(printf 'lit a.b*c+d?e[f]h near aXb*c+d?e[f]h end\n' | bash "$SR" redact --all)"
+check metachar-literal "$out" 'lit [REDACTED] near aXb*c+d?e[f]h end'
+
+# 6. Per-ticket scoping vs --all (and no-flag defaults to --all).
+printf '%s\n' 'ticketb-secret-9' | bash "$SR" add --ticket tick-b >/dev/null 2>&1
+inp='roundtrip-secret-1 ticketb-secret-9'
+out="$(printf '%s\n' "$inp" | bash "$SR" redact --ticket tick-a)"
+check scope-ticket-a "$out" '[REDACTED] ticketb-secret-9'
+out="$(printf '%s\n' "$inp" | bash "$SR" redact --ticket tick-b)"
+check scope-ticket-b "$out" 'roundtrip-secret-1 [REDACTED]'
+out="$(printf '%s\n' "$inp" | bash "$SR" redact --all)"
+check scope-all "$out" '[REDACTED] [REDACTED]'
+out="$(printf '%s\n' "$inp" | bash "$SR" redact)"
+check scope-no-flag-is-all "$out" '[REDACTED] [REDACTED]'
+
+# 7. Final-newline absence preserved by redact.
+printf 'tail roundtrip-secret-1' | bash "$SR" redact --all >"$TMP/nonl-out"
+exp='tail [REDACTED]'
+check no-final-newline-content "$(cat "$TMP/nonl-out")" "$exp"
+check no-final-newline-bytes "$(wc -c <"$TMP/nonl-out" | tr -d ' ')" "$(printf '%s' "$exp" | wc -c | tr -d ' ')"
+
+# 8. Add validation: short / empty / tab / embedded-newline all die 64.
+rc=0; printf 'abc123\n' | bash "$SR" add --ticket tick-a >"$TMP/short-out" 2>"$TMP/short-err" || rc=$?
+check short-add-exit "$rc" "64"
+assert_absent short-add-no-secret 'abc123' "$TMP/short-out"
+assert_absent short-add-err-no-secret 'abc123' "$TMP/short-err"
+rc=0; printf '' | bash "$SR" add --ticket tick-a >/dev/null 2>&1 || rc=$?
+check empty-add-exit "$rc" "64"
+rc=0; printf 'abcd\t1234\n' | bash "$SR" add --ticket tick-a >/dev/null 2>&1 || rc=$?
+check tab-add-exit "$rc" "64"
+rc=0; printf 'abcd1234\nsecond1\n' | bash "$SR" add --ticket tick-a >/dev/null 2>&1 || rc=$?
+check embedded-newline-add-exit "$rc" "64"
+
+# 9. record-verdict pipe check: --note secret redacted in verdicts.tsv.
+RV_STATE="$TMP/rv-state"; mkdir -p "$RV_STATE"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$RV_STATE/dispatch-log.tsv"
+printf '1700000100\t2026-12-01T00:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-rv\tresearch\t\n' >>"$RV_STATE/dispatch-log.tsv"
+printf '%s\n' 'verdict-secret-42' | OPENCODE_EXEC_STATE="$RV_STATE" bash "$SR" add --ticket tick-rv >/dev/null 2>&1
+rc=0
+ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$RV_STATE" bash "$HERE/record-verdict.sh" \
+  --ticket tick-rv --audit-ref 1700000100 --path 'tests/**' \
+  --note 'leak verdict-secret-42 end' >"$TMP/rv-out" 2>"$TMP/rv-err" || rc=$?
+check record-verdict-exit "$rc" "0"
+assert_present verdict-note-redacted '[REDACTED]' "$RV_STATE/verdicts.tsv"
+assert_absent verdict-note-no-secret 'verdict-secret-42' "$RV_STATE/verdicts.tsv"
+assert_absent record-verdict-out-no-secret 'verdict-secret-42' "$TMP/rv-out"
+assert_absent record-verdict-err-no-secret 'verdict-secret-42' "$TMP/rv-err"
+
+echo "---"
+echo "passed: $pass, failed expectations: $fail"
+[ "$fail" -eq 0 ]

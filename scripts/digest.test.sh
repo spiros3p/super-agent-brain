@@ -17,6 +17,7 @@ cat >"$TMP/bin/dsh-stub" <<'EOF'
 printf '%s\n' "$@" >>"${DIGEST_STUB_LOG:?}"
 case "${DIGEST_STUB_MODE:-ok}" in
   ok) printf '%s\n' '{"type":"session","sessionId":"sess-test-1"}' '{"type":"final","reason":{"kind":"completed"},"text":"stub digest body"}' ;;
+  secret) printf '%s\n' '{"type":"session","sessionId":"sess-secret"}' '{"type":"final","reason":{"kind":"completed"},"text":"body digest-secret-12345 end"}' ;;
   incomplete) printf '%s\n' '{"type":"final","reason":{"kind":"aborted"},"text":"partial"}' ;;
   fail) echo "stub dsh boom" >&2; exit 3 ;;
 esac
@@ -104,6 +105,22 @@ rc=0
 DSH_BIN="/nonexistent/dsh-xyz" bash "$DIGEST" daily >"$TMP/out" 2>"$TMP/err" || rc=$?
 eq "missing-dsh-exit" "$rc" "1"
 has "missing-dsh-msg" "$TMP/err" "dsh failed"
+
+# 9. Registered secret in stub final text -> OUT/stdout carry [REDACTED] only.
+mkdir -p "$TMP/exec-secret"
+printf '%s\n' 'digest-secret-12345' | OPENCODE_EXEC_STATE="$TMP/exec-secret" bash "$HERE/secret-registry.sh" add --ticket digest-ticket >/dev/null 2>&1
+export OPENCODE_EXEC_STATE="$TMP/exec-secret"
+run_digest secret daily
+unset OPENCODE_EXEC_STATE
+eq "secret-redact-exit" "$rc" "0"
+has "secret-redact-out" "$TMP/out" "[REDACTED]"
+lacks "secret-redact-stdout-clean" "$TMP/out" "digest-secret-12345"
+out_md_secret="$(ls "$STATE_DIR"/digests/*-daily.md 2>/dev/null | head -n1)"
+if [ -n "$out_md_secret" ] && grep -qF "[REDACTED]" "$out_md_secret" && ! grep -qF "digest-secret-12345" "$out_md_secret"; then
+  ok "secret-redact-file"
+else
+  bad "secret-redact-file"
+fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

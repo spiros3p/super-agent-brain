@@ -80,6 +80,16 @@ if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
   die "audit-ref '$AUDIT_REF' does not match an audits/research dispatch row for ticket '$TICKET' in $LOG"
 fi
 
+# Redact this ticket's registered secrets from the note (IDEA-047);
+# missing tool/registry leaves the note unchanged and never blocks the write.
+if [ -x "$ROOT/scripts/secret-registry.sh" ]; then
+  _rv_tmp="$(mktemp)" || die "cannot create temp file"
+  if printf '%s' "$NOTE" | "$ROOT/scripts/secret-registry.sh" redact --ticket "$TICKET" >"$_rv_tmp" 2>/dev/null; then
+    NOTE="$(cat "$_rv_tmp")"
+  fi
+  rm -f "$_rv_tmp"
+fi
+
 mkdir -p "$STATE"
 exec 9>"$STATE/verdicts.lock" || die "cannot open verdicts lock"
 flock 9 || die "cannot lock verdicts ledger"
