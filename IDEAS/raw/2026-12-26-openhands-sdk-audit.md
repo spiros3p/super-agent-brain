@@ -73,7 +73,8 @@ code. Portable value = runtime mechanisms that have shell/markdown analogs.
    recent dispatch-log/last-run rows (same lane + same error ≥N, monologue
    = repeated dispatches without owner input). Park + notify via COMMS
    instead of retrying. Thresholds/window portable as awk; 20-event window
-   and 4-repeat minimum are sane starting constants.
+   and repeat minimums 3–4 (action-error/monologue 3, action-observation 4;
+   SDK defaults) are sane starting constants.
 
 ### P1 — structural
 
