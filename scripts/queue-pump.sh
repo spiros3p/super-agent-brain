@@ -51,10 +51,11 @@ SUP_BIN="$ROOT/scripts/queue-supervisor.sh"
 MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
+STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
 
-for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN"; do
+for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 
@@ -173,6 +174,22 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   if ! bash "$GUARD_BIN" "${ARGS[@]}"; then
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: dispatch-guard re-run failed" >/dev/null
     return 2
+  fi
+
+  # Stuck-loop detection over dispatch evidence: a ticket+lane pair
+  # repeated in the recent window blocks instead of re-dispatching.
+  # Detector errors (exit 2) log to stderr only; they must not strand
+  # the queue.
+  local stuck_out="" stuck_rc=0 stuck_line=""
+  stuck_out="$(bash "$STUCK_BIN" "$STATE/dispatch-log.tsv")" || stuck_rc=$?
+  if [ "$stuck_rc" -eq 1 ]; then
+    stuck_line="$(printf '%s\n' "$stuck_out" | head -n 1)"
+    bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: stuck loop detected for $ticket $stuck_line" >/dev/null
+    echo "queue-pump: stuck loop detected for $ticket; blocked, continuing" >&2
+    printf '%s\n' "$stuck_out" >&2
+    return 2
+  elif [ "$stuck_rc" -ne 0 ]; then
+    echo "queue-pump: stuck-detect exited $stuck_rc; proceeding" >&2
   fi
 
   if ! bash "$MODE_BIN" ensure-local; then

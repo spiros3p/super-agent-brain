@@ -31,6 +31,7 @@ suites=(
   scripts/quota-meter.test.sh
   scripts/pr-notify.test.sh
   scripts/digest.test.sh
+  scripts/stuck-detect.test.sh
 )
 
 failed=()
