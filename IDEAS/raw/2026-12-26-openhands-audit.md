@@ -27,7 +27,8 @@ run history, dispatch), reusable skills/plugins/integrations =
   own model`, profile selector in automation forms).
 - **Skills settings**: per-scope skill enable/disable (`src/utils/skill-scope.ts`,
   skills pills in UI, settings service tests). Repo skills in
-  `.agents/skills/` (8): frontend-development, e2e-testing,
+  `.agents/skills/` (8 dirs + 2 standalone skill files
+  `custom-codereview-guide.md`, `release.md`): frontend-development, e2e-testing,
   frontend-api-contracts, local-stack-runtime, desktop-electron,
   telemetry-analytics, pr-design-doc, verify-openhands.
 - **`pr-design-doc` skill**: self-contained HTML design doc under versioned

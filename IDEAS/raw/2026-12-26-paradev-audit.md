@@ -40,7 +40,7 @@ setup hooks, entrypoint conventions, status/attention patterns.
   to them. Per-tool discovery notes (Codex, OpenCode, Vibe, Kimi, Grok).
 - **Multi-entrypoint**: `CLAUDE.md`, `CODEX.md`, `WARP.md` are one-liners `@AGENTS.md`.
 - **Per-repo setup/teardown** (`.paradev/config.json` + `.paradev/*.sh` +
-  `lib/setup/steps.sh`): declarative `setup`/`teardown`/`run`/`start` commands;
+  `.paradev/lib/setup/steps.sh`): declarative `setup`/`teardown`/`run`/`start` commands;
   setup as named idempotent `step_*` functions (load env, check deps, install,
   write env, validate env...), shared `lib/common.sh`.
 - **Provider accounts** (`docs/agent-tooling.md`): multi-login via config-dir
