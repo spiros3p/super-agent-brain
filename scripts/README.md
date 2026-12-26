@@ -21,6 +21,7 @@
 | `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
 | `check-brief-secrets.sh` | Scan task briefs for accidental API keys, tokens, or secret literals before dispatch |
 | `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons; optional PR provenance check with `--repos` / `PROVENANCE_REPOS` |
+| `stuck-detect.sh` | Zero-token `awk` stuck-loop scan of `dispatch-log.tsv`: flags ticket+lane pairs repeated >= threshold (default 3) in the last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
 | `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
 | `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer including `- Role: build|designer|tester` (`--role`); enforces role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |

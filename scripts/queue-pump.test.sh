@@ -20,6 +20,7 @@ cp "$HERE/queue-pump.sh" "$TMP/scripts/queue-pump.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
 cp "$HERE/queue-supervisor.sh" "$TMP/scripts/queue-supervisor.sh"
 cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
+cp "$HERE/stuck-detect.sh" "$TMP/scripts/stuck-detect.sh"
 cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
 cp "$HERE/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
@@ -387,6 +388,35 @@ expect_pass "pump-critic-plan-skips" bash "$PUMP" --root "$TMP" --max 1
 unset PUMP_STUB_MODE
 [ "$(row_status svc-a c-plan)" = "done" ] || { echo "NOT OK: c-plan (review noop) should finish, critics skipped (got [$(row_status svc-a c-plan)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__c-plan.blocked" ] || { echo "NOT OK: c-plan blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 12c. Stuck-loop detection (IDEA-043): pre-seeded dispatch-log with >=3
+# same ticket+lane rows in the last 20 blocks the ticket, exec never runs.
+bash "$Q" enqueue --repo svc-a --ticket stuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "stuck loop" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tstuck1\tbuild\treason\n' "176363000$i" "$i"; done
+} >"$TMP/state/dispatch-log.tsv"
+exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
+expect_pass "pump-stuck-loop" env OPENCODE_EXEC_STATE="$TMP/state" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a stuck1)" = "blocked" ] || { echo "NOT OK: stuck1 should be blocked by stuck detector (got [$(row_status svc-a stuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: stuck loop detected for stuck1" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason wrong ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "lane=build count=3" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason missing lane+count ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite stuck detection"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -q -- "--ticket stuck1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran stuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+rm -f "$TMP/state/dispatch-log.tsv"
+
+# 12d. Other ticket stuck (same lane): queued ticket Y still dispatches
+# and finishes (detector is global; pump blocks only on its own pair).
+bash "$Q" enqueue --repo svc-a --ticket notstuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "other stuck drains" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tother-stuck\tbuild\treason\n' "176363001$i" "$i"; done
+} >"$TMP/state/dispatch-log.tsv"
+expect_pass "pump-other-stuck-drains" env OPENCODE_EXEC_STATE="$TMP/state" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a notstuck1)" = "done" ] || { echo "NOT OK: notstuck1 should finish despite other stuck pair (got [$(row_status svc-a notstuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -q -- "--ticket notstuck1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran notstuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__notstuck1.blocked" ] || { echo "NOT OK: notstuck1 blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$TMP/state/dispatch-log.tsv"
 
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
