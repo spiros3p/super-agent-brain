@@ -1,8 +1,8 @@
 # COMMS.md - Outbound notifications and ticket index
 
-> Outbound notifications (Telegram / webhook via `scripts/ticket.sh`) are **optional** and disabled until configured during `SETUP.md`. Even without an external webhook, `TICKETS.json` works locally as your structured action/review/blocked ledger.
+> Outbound notifications (Telegram / webhook via `scripts/ticket.sh`) **optional**, disabled until configured during `SETUP.md`. Even without external webhook, `TICKETS.json` works locally as structured action/review/blocked ledger.
 
-Answer first: outbound notifications are one-way (inform only). The owner replies in the main orchestrator chat with `<repo>#<YYYYMMDDHHMM> <answer>`. Outbound channels never authorize production or scope.
+Answer first: outbound notifications one-way (inform only). Owner replies in main orchestrator chat with `<repo>#<YYYYMMDDHHMM> <answer>`. Outbound channels never authorize production or scope.
 
 ## Categories
 
@@ -15,7 +15,7 @@ Answer first: outbound notifications are one-way (inform only). The owner replie
 
 ## Ticket ID format
 
-`<repo>#<YYYYMMDDHHMM>` in your configured timezone (default `UTC` or `TZ`), lowercase repo name:
+`<repo>#<YYYYMMDDHHMM>` in configured timezone (default `UTC` or `TZ`), lowercase repo name:
 
 - `web-app#202611251200`
 - Same repo and minute: `-2`, `-3`
@@ -23,6 +23,6 @@ Answer first: outbound notifications are one-way (inform only). The owner replie
 
 ## Reply protocol
 
-Owner replies in the **main orchestrator chat**:
+Owner replies in **main orchestrator chat**:
 `<ticket-id> <answer>` (e.g. `web-app#202611251200 approved`).
-The orchestrator records the reply via `scripts/ticket.sh reply <ticket-id> "<answer>"`, executes the unblocked step, and closes the ticket via `scripts/ticket.sh close <ticket-id>`.
+Orchestrator records reply via `scripts/ticket.sh reply <ticket-id> "<answer>"`, executes unblocked step, closes ticket via `scripts/ticket.sh close <ticket-id>`.

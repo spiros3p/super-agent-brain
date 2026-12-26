@@ -1,19 +1,19 @@
 # ROUTING.md - Harness seats, model routing, fallbacks, quotas
 
-> **Default rule: predictable cost, zero surprise API spend.** Our default template uses OpenCode Go Plus, free OpenCode Zen, and free NVIDIA NIM endpoints. During `SETUP.md`, you can keep these defaults or customize your harnesses, providers, and per-lane models.
+> **Default rule: predictable cost, zero surprise API spend.** Default template uses OpenCode Go Plus, free OpenCode Zen, free NVIDIA NIM endpoints. During `SETUP.md`, keep defaults or customize harnesses, providers, per-lane models.
 
 ## Seats (Harnesses)
 
-- **Orchestrator seat (default: `dsh`)** - web/tui session at the platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
+- **Orchestrator seat (default: `dsh` (DeepSeek Harness))** - web/tui session at platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
   - Default loop model: `opencode-go/deepseek-v4.1-flash` (`reasoningEffort: high`).
   - Fallback loop model: `nvidia/minimaxai/minimax-m3.1-flash` (`reasoningEffort: high`) via `scripts/dsh-orchestrator.sh --fallback` (patch `dsh/models/orchestrator-fallback.yml`); then queue.
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
-- **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung is a JSON lane file in `opencode/models/<lane>.json`.
-  - Build, designer, and tester lanes use the built-in `build` agent (file edits + bash enabled).
-  - Review, planning, decision, and audit lanes use the built-in `plan` agent (edit and bash denied).
-  - Designer and tester are editing roles with exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
+- **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
+  - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
+  - Review, planning, decision, audit lanes use built-in `plan` agent (edit and bash denied).
+  - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
 
-> **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask your setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` to verify provider rules, reviewer-builder family diversity, and that this table matches the lane files.
+> **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
 
 ## Routing table
 
@@ -30,45 +30,46 @@
 | Review | opencode `plan` | `opencode-go/glm-5.3-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 
-**Smoke lane**: `opencode/models/smoke.json` is a zero-cost free-Zen `plan` lane (`opencode/deepseek-v4.1-flash-free`, high) used by setup/boot checks. New scope runs `smoke` first, then the batch with `--batch`.
+**Smoke lane**: `opencode/models/smoke.json` is zero-cost free-Zen `plan` lane (`opencode/deepseek-v4.1-flash-free`, high) for setup/boot checks. New scope runs `smoke` first, then batch with `--batch`.
 
-**Reviewer diversity (`DECISIONS/ADR-005-reviewer-diversity.md`)**: the reviewer must be from a different model family than the builder. Skip any fallback rung that matches the builder's family. The review executor is the read-only `plan` agent: it comments, it never edits.
+**Reviewer diversity (`DECISIONS/ADR-005-reviewer-diversity.md`)**: reviewer must come from different model family than builder. Skip fallback rung matching builder's family. Review executor uses read-only `plan` agent: comments, never edits.
 
-**Lane files**: each opencode row maps to `opencode/models/<lane>.json` (default) and `<lane>-fallback.json` (fallback 1). The lane file declares `agent`, `model`, and `variant`. `scripts/check-model-routing.sh` fails if this table and the lane files disagree.
+**Lane files**: each opencode row maps to `opencode/models/<lane>.json` (default) and `<lane>-fallback.json` (fallback 1). Lane file declares `agent`, `model`, `variant`. `scripts/check-model-routing.sh` fails if table and lane files disagree.
 
 ## Lane resolution
 
-Task-class decides the lane; the lane file decides the agent and model:
+Task-class decides lane; lane file decides agent and model. Pass `--task-class` on every dispatch (code defaults `unknown`; not enforced without it):
 `task-class` -> `lane` -> `opencode/models/<lane>.json` (`agent` + `model` + optional `variant`) -> fallback chain.
 
 - Map:
   - `build|fix|config|vendor|docs|ci|platform` -> `build`
-  - `design` -> `designer` (exclusive: `designer`/`designer-fallback` lane only; other lanes reject the class and the designer lane rejects other classes)
+  - `design` -> `designer` (exclusive: `designer`/`designer-fallback` lane only; other lanes reject class, designer lane rejects other classes)
   - `test` -> `tester` (exclusive: `tester`/`tester-fallback` lane only; build no longer accepts `test`)
   - `research` -> `audits`
   - `review` -> `review`
   - `architecture|planning` -> try `build` / `decisions` first; escalate to `architect` / `planning` only with `--flagship-reason "<named build blocker>"`
   - `unknown` -> cheapest fit, default `build`
-- Designer and tester are editing roles: designer writes only design blueprints/tokens/mockup notes under the repo's designer paths and zero code/HTML; tester is the only role that creates/edits/deletes tests, test config, fixtures, and snapshots. Both are gated by the committed `.opencode-scope.json` (designer/tester PRs fail closed without it) and the `- Role:` PR footer line. The pipeline is build -> tester -> review -> merge.
+- Designer and tester: editing roles — designer writes only design blueprints/tokens/mockup notes under repo designer paths, zero code/HTML; tester only role creates/edits/deletes tests, test config, fixtures, snapshots. Both gated by committed `.opencode-scope.json` (designer/tester PRs fail closed without it) and `- Role:` PR footer line. Pipeline: build -> tester -> review -> merge.
 - Preflight every dispatch with `scripts/dispatch-guard.sh`.
-- **Architect** always requires `--architect-reason/--flagship-reason` naming the blocker a normal build cannot solve (regardless of which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires the same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — a supplied reason never launders routine work into a flagship run.
-- **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), so it needs no reason flag. If it ever resolves to `gemini-4-argon`, the gemini reason guard applies.
+- **Architect** always requires `--architect-reason/--flagship-reason` naming blocker normal build cannot solve (regardless which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — supplied reason never launders routine work into flagship run.
+- **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), needs no reason flag. If resolves to `gemini-4-argon`, gemini reason guard applies.
 - **Remote transport**: `build`/`build-fallback` plus read-only `audits`/`architect` (`plan` agent, never push); `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Push/PR mechanics and dispatch rule: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule. Remote never merges, tags, or targets `production`; `scripts/dispatch-guard.sh` + `scripts/remote-opencode-exec.sh` enforce fail-closed.
 
 ## Effort notation
 
-- opencode: `--variant high` is the default rung effort. NVIDIA MiniMax-M3.1-Flash uses `--variant thinking` in opencode (the provider exposes only `none` and `thinking`; `high` is rejected).
-- dsh accepted effort values: `low`, `medium`, `high`, `xhigh`, `max`. NVIDIA MiniMax-M3.1-Flash in dsh uses `high` (it rejects `thinking`).
-- Never write `null` as a reasoning effort. Never put `#variant` in a model string.
+- opencode: `--variant high` default rung effort. NVIDIA MiniMax-M3.1-Flash uses `--variant thinking` in opencode (provider exposes only `none` and `thinking`; `high` rejected).
+- dsh accepted effort values: `low`, `medium`, `high`, `xhigh`, `max`. NVIDIA MiniMax-M3.1-Flash in dsh uses `high` (rejects `thinking`).
+- Never write `null` as reasoning effort. Never put `#variant` in model string.
 
 ## Fallbacks are manual and orchestrated
 
-- dsh does not switch models inside a session; restart with `scripts/dsh-orchestrator.sh --fallback`, then queue.
-- opencode has no cross-model fallback; the orchestrator re-dispatches the next lane file manually.
-- Do not auto-retry after side effects. Classify the failure first; then re-dispatch or queue.
-- Terminal fallback is always queue-on-exhaustion.
+- dsh does not switch models inside session; restart with `scripts/dsh-orchestrator.sh --fallback`, then queue.
+- opencode has no cross-model fallback; orchestrator re-dispatches next lane file manually.
+- Do not auto-retry after side effects. Classify failure first; then re-dispatch or queue.
+- Terminal fallback always queue-on-exhaustion.
 
 ## Quota telemetry
 
 - `scripts/quota-meter.sh` reads `https://opencode.ai/zen/go/v1/usage` using `~/.local/share/opencode/auth.json` (or `OPENCODE_GO_API_KEY`).
 - Rolling windows: 5-hour, weekly, monthly. Warn at 80% (exit 2), critical at 95% (exit 3).
+- Default endpoints subscription/free only (OpenCode Go Plus, free OpenCode Zen, NVIDIA NIM free); never pay-as-you-go unless owner explicitly enables here.

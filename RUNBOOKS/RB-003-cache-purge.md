@@ -2,12 +2,12 @@
 
 **Status: DRAFT - validate by hand before L3-lite eligibility.**
 
-- **Trigger**: stale content confirmed by checksum (rendered page differs from the deployed build in a way only cache could explain).
-- **Preconditions**: CDN/Cloudflare zone identified; purge scope known and narrow (prefix or exact URL). Never `purge_everything`, never tag-only.
+- **Trigger**: stale content confirmed by checksum (rendered page ≠ deployed build; only cache explains).
+- **Preconditions**: identify CDN/Cloudflare zone; know narrow purge scope (prefix or exact URL). Never `purge_everything`, never tag-only purge.
 - **Steps**:
-  1. Reproduce the staleness once (fetch + compare checksum).
-  2. Purge via CDN API or dashboard for the narrowest scope: a prefix purge (scheme-less `host/path`) or an exact file URL. Never `purge_everything`.
-  3. Re-fetch and compare checksum again.
-- **Verification**: checksum matches the deployed build.
+  1. Reproduce staleness once: fetch + compare checksum.
+  2. Purge via CDN API/dashboard, narrowest scope: prefix purge (scheme-less `host/path`) or exact file URL. Never `purge_everything`.
+  3. Re-fetch, compare checksum again.
+- **Verification**: checksum matches deployed build.
 - **Rollback**: none needed (cache re-warms).
-- **Limits**: `purge_everything` is forbidden (evicts every site in the zone). Prefix or exact-file purges only; max 5 narrow purges per day.
+- **Limits**: `purge_everything` forbidden (evicts every site in zone). Prefix/exact-file purges only; max 5 narrow purges/day.

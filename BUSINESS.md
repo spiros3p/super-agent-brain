@@ -1,19 +1,19 @@
 # BUSINESS.md - Platform mission, users, and hard business rules
 
-> The orchestrator treats every rule in this file as a hard constraint for product, engineering, SEO, and content work. Populated during `SETUP.md`.
+> Orchestrator treats every rule here hard constraint for product, engineering, SEO, content. Populated during `SETUP.md`.
 
 ## The brief
 
-[FILL: What does your platform do? Who are the primary users and customers? What is the business model?]
+[FILL: Platform do what? Primary users/customers who? Business model what?]
 
 ## Derived facts the orchestrator uses
 
-- **Current state**: [FILL: current stage, markets, scale, active platforms]
-- **Audiences**: [FILL: primary user segments and customer segments]
-- **KPIs that matter**: [FILL: 3-5 core product/business metrics that matter, not vanity metrics]
+- **Current state**: [FILL: stage, markets, scale, active platforms]
+- **Audiences**: [FILL: primary user/customer segments]
+- **KPIs that matter**: [FILL: 3-5 core product/business metrics matter, not vanity]
 
 ## Hard business rules (never violate, never "optimize" around)
 
-1. [FILL: Hard rule 1 — e.g. core trust, privacy, or pricing invariant]
-2. [FILL: Hard rule 2 — e.g. data integrity or customer boundary]
-3. [FILL: Hard rule 3 — any proposal touching these invariants requires an explicit human decision recorded in `DECISIONS/`]
+1. [FILL: Hard rule 1 — e.g. core trust, privacy, pricing invariant]
+2. [FILL: Hard rule 2 — e.g. data integrity, customer boundary]
+3. [FILL: Hard rule 3 — proposal touching invariants requires explicit human decision in `DECISIONS/`]

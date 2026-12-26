@@ -2,18 +2,13 @@
 
 **Status: DRAFT - validate by hand before L3-lite eligibility.**
 
-- **Trigger**: 3 consecutive healthcheck failures on a service, no deploy in
-  the last 2 hours.
-- **Preconditions**: service identified by name; no active incident already
-  holding a restart budget; not inside a deploy window.
+- **Trigger**: 3 consecutive healthcheck failures on service, no deploy in last 2 hours.
+- **Preconditions**: service identified by name; no active incident already holding restart budget; not inside deploy window.
 - **Steps**:
-  1. Confirm the trigger conditions from logs (not from memory).
+  1. Confirm trigger conditions from logs (not from memory).
   2. `ssh <server-alias>` then `docker compose restart <service>`
      [FILL: actual compose project path and service names at init].
-  3. Wait 60s; run the healthcheck manually.
-- **Verification**: healthcheck green twice, 30s apart; error rate in Sentry
-  flat for 5 minutes.
-- **Rollback**: a restart has no rollback; if the service will not come back
-  up, escalate to the human immediately (this is a new incident, not a retry).
-- **Limits**: once per incident per hour; never restart Postgres (SPOF - see
-  `ARCHITECTURE.md`); never chain into RB-002 automatically.
+  3. Wait 60s; run healthcheck manually.
+- **Verification**: healthcheck green twice, 30s apart; Sentry error rate flat 5 minutes.
+- **Rollback**: restart has no rollback; if service will not come back up, escalate to human immediately (new incident, not retry).
+- **Limits**: once per incident per hour; never restart Postgres (SPOF - see `ARCHITECTURE.md`); never chain into RB-002 automatically.

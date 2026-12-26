@@ -1,56 +1,56 @@
 # scripts/ - Deterministic helpers
 
-> Scripts produce deterministic FACTS and enforce hard guardrails so the LLM seats never burn tokens or bypass policy. `digest.sh` is the one read-only exception: it launches a headless read-only orchestrator digest session.
+> Scripts produce deterministic FACTS, enforce hard guardrails — LLM seats never burn tokens/bypass policy. `digest.sh` sole read-only exception: launches headless read-only orchestrator digest session.
 
 | Script | Purpose |
 |---|---|
-| `bootstrap.sh` | Clone or fetch all service repos listed in `scripts/workspace.conf` (plain git clones, never submodules) |
-| `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` to workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
-| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with the lane's model |
-| `dispatch-guard.sh` | Pre-dispatch gate: validates lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
-| `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed with dispatch-log evidence for merge/transport; `task|owner-only` denied with exit 64) |
+| `bootstrap.sh` | Clone/fetch all repos listed in `scripts/workspace.conf` (plain git clones, never submodules) |
+| `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
+| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with lane model |
+| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
+| `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
-| `main-dir.sh` | Validate that a dispatch path is a registered service main checkout (`scripts/workspace.conf`) or the workspace root (`platform`) |
-| `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews sorted first) |
-| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
+| `main-dir.sh` | Validate dispatch path registered service main checkout (`scripts/workspace.conf`) or workspace root (`platform`) |
+| `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews first) |
+| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
-| `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller intentional differences documented in the lib header) |
-| `queue-supervisor.sh` | Sole atomic sidecar writer for a spawned executor: writes supervisor/executor pid+starttime, installs TERM/INT group-kill trap, records `done,0` / `failed,N` outcomes |
+| `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |
+| `queue-supervisor.sh` | Sole atomic sidecar writer for spawned executor: write supervisor/executor pid+starttime, install TERM/INT group-kill trap, record `done,0`/`failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
-| `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
-| `check-model-routing.sh` | Validate `dsh/models/*.yml` and `opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, and `thinking` variant for `minimax-m3.1-flash` in opencode |
-| `check-brief-secrets.sh` | Scan task briefs for accidental API keys, tokens, or secret literals before dispatch |
-| `check-brief-risk.sh` | Classify brief (stdin) risk LOW/MED/HIGH by dangerous-shell patterns; HIGH exits 3 and requires owner confirmation at exec; pattern names only, never line content |
-| `audit-lane-dispatch.sh` | Zero-token `awk` audit of `.opencode-exec/dispatch-log.tsv` for flagship overuse or missing reasons; optional PR provenance check with `--repos` / `PROVENANCE_REPOS` |
-| `stuck-detect.sh` | Zero-token `awk` stuck-loop scan of `dispatch-log.tsv`: flags ticket+lane pairs repeated >= threshold (default 3) in the last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
+| `executor-preflight.sh` | Remote-first health probe + local fallback preflight |
+| `check-model-routing.sh` | Validate `dsh/models/*.yml`/`opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, `thinking` variant for `minimax-m3.1-flash` in opencode |
+| `check-brief-secrets.sh` | Scan briefs for accidental API keys/tokens/secret literals pre-dispatch |
+| `check-brief-risk.sh` | Classify brief (stdin) risk LOW/MED/HIGH via dangerous-shell patterns; HIGH exit 3, require owner confirmation at exec; pattern names only, never line content |
+| `audit-lane-dispatch.sh` | Zero-token `awk` audit `.opencode-exec/dispatch-log.tsv` flagship overuse/missing reasons; optional PR provenance check `--repos`/`PROVENANCE_REPOS` |
+| `stuck-detect.sh` | Zero-token `awk` stuck-loop scan `dispatch-log.tsv`: flag ticket+lane pairs repeated >= threshold (default 3) in last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
-| `release-guard.sh` | Pre-transport release gate: verifies `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, and platform `dispatch-log.tsv` |
-| `pr-create.sh` | Create a GitHub PR with the fail-closed `## Agents & models` provenance footer including `- Role: build|designer|tester` (`--role`); enforces role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
-| `pr-merge.sh` | Merge a dev PR after review: enforces role scope, stamps Reviewer, refuses `production` base and bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race guard on head SHA |
+| `release-guard.sh` | Pre-transport release gate: verify `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, platform `dispatch-log.tsv` |
+| `pr-create.sh` | Create GitHub PR w/ fail-closed `## Agents & models` provenance footer incl. `- Role: build|designer|tester` (`--role`); enforce role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
+| `pr-merge.sh` | Merge dev PR after review: enforce role scope, stamp Reviewer, refuse `production` base/bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race-guard head SHA |
 | `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
-| `record-verdict.sh` | Single writer for audit-confirmed test-bug verdicts (`<state>/verdicts.tsv`); refuses unless `--audit-ref` matches an `audits`/`research` dispatch row for the ticket |
-| `secret-registry.sh` | Per-ticket secret registry (`<state>/secrets.tsv`, mode 0600, flock-guarded) plus literal longest-first `[REDACTED]` redaction for the dispatch-log/last-run, verdicts, and digest surfaces |
+| `record-verdict.sh` | Single writer audit-confirmed test-bug verdicts (`<state>/verdicts.tsv`); refuse unless `--audit-ref` matches `audits`/`research` dispatch row for ticket |
+| `secret-registry.sh` | Per-ticket secret registry (`<state>/secrets.tsv`, mode 0600, flock-guarded) + literal longest-first `[REDACTED]` redaction dispatch-log/last-run, verdicts, digest surfaces |
 | `brain-builder-scope.sh` | Path-scope gate for `dsh / orchestrator / <model>` brain-only builder records (sourced by pr-create/pr-merge/provenance) |
-| `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`) with fail-closed builder/path/role scope |
-| `pr-notify.sh` | Record/send an `ACTION` ticket with the PR URL and 2–3 lines of review context |
-| `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
-| `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.json` |
-| `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder for open tickets and mark 72h tickets `stale` |
+| `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`), fail-closed builder/path/role scope |
+| `pr-notify.sh` | Record/send `ACTION` ticket w/ PR URL, 2–3 review-context lines |
+| `gh-agent.sh` | Run `gh` as dedicated agent identity from `~/.config/<workspace-slug>/gh-agent.env` |
+| `ticket.sh` / `ticket.py` | Create/send/reply/close/list tickets in `TICKETS.json` |
+| `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder open tickets, mark 72h `stale` |
 | `tickets-remind.test.sh` | Offline tests for `tickets_remind.py` (unsent→open, idempotent 24h reminder, 72h stale, answered/closed untouched; stubbed send) |
-| `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges via `pr-merge.sh`; patch-only proven from the PR diff, dep files only) |
-| `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
-| `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
-| `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context to stdout (passthrough ≤ budget, else head/tail elision or `--summary` content, plus `raw:`/`digest:` pointer footer); unwired helper, exit 2 on usage/io error |
-| `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
+| `auto-merge-deps.sh` | Gate/auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default; `--apply` merge via `pr-merge.sh`; patch-only proven PR diff, dep files only) |
+| `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older 72h (dry-run default; `--apply` closes) |
+| `digest.sh` | Run daily/weekly read-only digest in `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
+| `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
+| `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
-| `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network); wired into CI `.github/workflows/offline-suite.yml` on PRs and pushes to `main`/`dev` |
+| `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
-| `check-adr-refs.test.sh` | Offline test: fails on stale ADR-0xx refs and verifies referenced ADR files exist |
+| `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
 
 ## Running the offline test suite
 
-Every core guard and queue script ships with an offline unit test suite. Run all of it with:
+Every core guard/queue script ships offline unit test suite. Run all:
 
 ```sh
 bash scripts/run-tests.sh

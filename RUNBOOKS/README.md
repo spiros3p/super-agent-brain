@@ -1,6 +1,6 @@
 # RUNBOOKS - Numbered, idempotent operational procedures
 
-> A runbook is a recipe the system may execute (at `L3-lite`) or a human may run by hand. Every runbook MUST be validated by hand once before it becomes `L3-lite` eligible. Every runbook is idempotent. Changes to runbooks arrive via PRs.
+> Runbook = recipe system may execute (at `L3-lite`) or human may run by hand. Validate every runbook by hand once before it becomes `L3-lite` eligible. Every runbook idempotent. Changes to runbooks arrive via PRs.
 
 Template: every `RB-0NN-*.md` contains Trigger / Preconditions / Steps / Verification / Rollback / Limits.
 
