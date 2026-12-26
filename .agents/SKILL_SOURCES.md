@@ -18,3 +18,12 @@ Every skill vendored under `.agents/skills/` records its upstream repository, pu
   - WordPress skills: at first WordPress fork.
 - To refresh a row: fetch the new default-branch HEAD, re-check the license, update the commit and files, and update this table in the same PR.
 - Local skill ported from sister repo: `ideas-intake` (`.agents/skills/ideas-intake/`) ported 2026-12-25 from `Freddo-Espresso-Buddy/freb-workspace-orchestrator` PR #108 (merge `adc7970263e8a9b5fccd41044b4163ff7402b877`); mechanics verbatim, examples/evals adapted to this brain, locally owned thereafter.
+
+## Scopes and enablement
+
+Single home for scope/enablement state.
+
+- `platform`: this brain, `.agents/skills/`.
+- `child`: each child repo owns its service-specific skills.
+- `user`: home index `~/.agents/SKILL_DIRECTORY.md` (see `.agents/skills/project-skill-picker/SKILL.md`, `.agents/skills/project-agent-skills-onboard/SKILL.md`).
+- Default: enabled in its scope. Opt-outs only via `disabled:` list here; empty today, none disabled.
