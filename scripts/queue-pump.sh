@@ -7,7 +7,8 @@
 # the recorded dispatch (opencode-exec.sh with the stored brief), then
 # orchestrator-jobs clear + queue finish + executor-mode stop-local.
 # Fail closed at every step (guard/exec failure blocks the ticket; infra
-# failure requeues and stops the pump). The queue lock is held for mark
+# failure requeues and stops the pump). Post-run critics stop exit-0 runs claiming done with no landed work.
+# The queue lock is held for mark
 # transitions only, never across exec. Pickup-only: the pump never invents
 # scope, it only runs what enqueue stored.
 # Singleton: a non-blocking flock on queue-pump.lock; a second pump exits 0.
@@ -253,6 +254,84 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: exec exited $exec_code" >/dev/null
     echo "queue-pump: exec failed for $ticket (exit $exec_code); blocked, continuing" >&2
     return 2
+  fi
+
+  # Post-run critics (editing lanes only): an exit-0 build must land a
+  # commit, not just claim done. Plan lanes never edit, so they skip both.
+  local critic_agent=""
+  if [ -n "$lane" ] && [ -f "$ROOT/opencode/models/$lane.json" ]; then
+    critic_agent="$(jq -r '.agent // "build"' "$ROOT/opencode/models/$lane.json" 2>/dev/null || true)"
+  fi
+  # Unreadable/missing lane file cannot prove a plan lane: fail closed
+  # as editing (opencode-exec.sh defaults a missing .agent to build).
+  if [ "$critic_agent" != "plan" ]; then
+    local critic_dir="$have_dir" critic_dirty="" critic_reason=""
+    local base_ref="" base_name="" evidence="" merge_base=""
+    critic_dirty="$(git -C "$critic_dir" status --porcelain 2>/dev/null || true)"
+    if [ "$critic_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
+      critic_dirty="$(printf '%s\n' "$critic_dirty" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
+    fi
+    # Base resolution reuses opencode-exec.sh's pattern (recorded base,
+    # then origin/HEAD, then origin/dev, else main) against local refs
+    # only -- no network/PR lookup. The recorded base is checked first
+    # under both remote-tracking and local refs.
+    base_name="$(git -C "$critic_dir" config --get "branch.opencode/$ticket.opencodeBase" 2>/dev/null || true)"
+    if [ -n "$base_name" ]; then
+      if git -C "$critic_dir" rev-parse --verify --quiet "refs/remotes/origin/$base_name^{commit}" >/dev/null 2>&1; then
+        base_ref="refs/remotes/origin/$base_name"
+      elif git -C "$critic_dir" rev-parse --verify --quiet "refs/heads/$base_name^{commit}" >/dev/null 2>&1; then
+        base_ref="refs/heads/$base_name"
+      fi
+    fi
+    if [ -z "$base_ref" ]; then
+      local _critic_head_ref="" _critic_cand=""
+      _critic_head_ref="$(git -C "$critic_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+      if [ -n "$_critic_head_ref" ]; then
+        base_name="${_critic_head_ref#refs/remotes/origin/}"
+      elif git -C "$critic_dir" rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null 2>&1; then
+        base_name="dev"
+      else
+        base_name="main"
+      fi
+      for _critic_cand in "refs/remotes/origin/$base_name" "refs/remotes/origin/dev" "refs/remotes/origin/main" "refs/heads/dev" "refs/heads/main" "refs/heads/master" "refs/remotes/origin/master"; do
+        if git -C "$critic_dir" rev-parse --verify --quiet "${_critic_cand}^{commit}" >/dev/null 2>&1; then
+          base_ref="$_critic_cand"; break
+        fi
+      done
+    fi
+    # Evidence is the ticket branch when the wrapper created one (it
+    # survives the wrapper's post-run branch restore); else HEAD.
+    if git -C "$critic_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" >/dev/null 2>&1; then
+      evidence="$(git -C "$critic_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" 2>/dev/null || true)"
+    else
+      evidence="$(git -C "$critic_dir" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+    fi
+    if [ -n "$base_ref" ] && [ -n "$evidence" ]; then
+      merge_base="$(git -C "$critic_dir" merge-base "$evidence" "$base_ref" 2>/dev/null || true)"
+    fi
+    if [ -z "$merge_base" ] || [ -z "$evidence" ]; then
+      # Evidence cannot be established for an editing lane: fail closed.
+      if [ -n "$critic_dirty" ]; then
+        critic_reason="pump: critic finished without commit evidence for $ticket"
+      else
+        critic_reason="pump: critic empty patch for $ticket"
+      fi
+    elif [ "$evidence" = "$merge_base" ]; then
+      if [ -z "$critic_dirty" ]; then
+        critic_reason="pump: critic empty patch for $ticket"
+      else
+        critic_reason="pump: critic finished without commit evidence for $ticket"
+      fi
+    fi
+    if [ -n "$critic_reason" ]; then
+      # Sidecar kept with done,0 (as on exec failure): crash evidence.
+      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "$critic_reason" >/dev/null
+      case "$critic_reason" in
+        *"empty patch"*) echo "queue-pump: critic empty patch for $ticket; blocked, continuing" >&2 ;;
+        *) echo "queue-pump: critic finished without commit evidence for $ticket; blocked, continuing" >&2 ;;
+      esac
+      return 2
+    fi
   fi
 
   bash "$QUEUE_BIN" finish --repo "$repo" --ticket "$ticket" >/dev/null

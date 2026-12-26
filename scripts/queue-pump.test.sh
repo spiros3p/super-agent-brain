@@ -49,12 +49,54 @@ esac
 EOF
 # Stub opencode-exec: log argv, succeed (no real executor runs).
 # Per-arg log catches word-splitting regressions (paths with spaces).
+# Mimics the real wrapper's safe-attach (opencode/<ticket> cut from the
+# local base branch, never carried over from a previous ticket branch),
+# then per PUMP_STUB_MODE: noop (nothing), dirty (edit, no commit), or
+# commit (edit + commit; default for build lanes, noop for review lanes).
 cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
 printf '<%s>\n' "$@" >>"${PUMP_EXEC_ARGS_LOG:-/dev/null}"
 if [ -n "${PUMP_EXEC_PIDFILE:-}" ]; then printf '%s' "$$" >"$PUMP_EXEC_PIDFILE"; fi
 if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
+stub_dir=""; stub_ticket=""; stub_lane=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir) stub_dir="${2:-}"; shift 2 ;;
+    --ticket) stub_ticket="${2:-}"; shift 2 ;;
+    --lane) stub_lane="${2:-}"; shift 2 ;;
+    --) break ;;
+    *) shift ;;
+  esac
+done
+stub_mode="${PUMP_STUB_MODE:-}"
+if [ -z "$stub_mode" ]; then
+  case "$stub_lane" in review*) stub_mode=noop ;; *) stub_mode=commit ;; esac
+fi
+if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if git -C "$stub_dir" rev-parse --verify --quiet "refs/heads/opencode/$stub_ticket" >/dev/null 2>&1; then
+    git -C "$stub_dir" checkout -q "opencode/$stub_ticket"
+  else
+    stub_base=""
+    for _b in dev main master; do
+      if git -C "$stub_dir" rev-parse --verify --quiet "refs/heads/$_b" >/dev/null 2>&1; then stub_base="refs/heads/$_b"; break; fi
+    done
+    if [ -n "$stub_base" ]; then
+      git -C "$stub_dir" checkout -q -b "opencode/$stub_ticket" "$stub_base"
+    else
+      git -C "$stub_dir" checkout -q -b "opencode/$stub_ticket"
+    fi
+  fi
+  case "$stub_mode" in
+    commit)
+      printf 'work %s\n' "$stub_ticket" >>"$stub_dir/file.txt"
+      git -C "$stub_dir" add -A
+      git -C "$stub_dir" commit -qm "stub $stub_ticket"
+      ;;
+    dirty) printf 'work %s\n' "$stub_ticket" >>"$stub_dir/file.txt" ;;
+    noop) ;;
+  esac
+fi
 exit 0
 EOF
 # Logging jobs-ledger wrapper: record argv, delegate to the real ledger.
@@ -307,6 +349,32 @@ runs_pd2="$(grep -c -- '--ticket pd2' "$PUMP_EXEC_LOG" || true)"
 case "$(row_status svc-a pd2)" in
   done) if [ "$runs_pd2" = "1" ]; then echo "ok: pump-death-success-finishes-once"; PASS=$((PASS+1)); fi ;;
 esac
+
+# 12b. Post-run critics (IDEA-042): editing lanes only. Empty patch and
+# finished-without-commit-evidence block loud; a commit finishes; a plan
+# lane (review) no-op still finishes with critics skipped.
+bash "$Q" enqueue --repo svc-a --ticket c-empty --lane build --task-class build --dir "$TMP/svc-a" --brief "empty patch" >/dev/null
+export PUMP_STUB_MODE=noop
+expect_pass "pump-critic-empty" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-empty)" = "blocked" ] || { echo "NOT OK: c-empty should be blocked by empty-patch critic (got [$(row_status svc-a c-empty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic empty patch for c-empty" "$TMP/state/queue/svc-a__c-empty.blocked" 2>/dev/null || { echo "NOT OK: c-empty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-empty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket c-dirty --lane build --task-class build --dir "$TMP/svc-a" --brief "no evidence" >/dev/null
+export PUMP_STUB_MODE=dirty
+expect_pass "pump-critic-no-evidence" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-dirty)" = "blocked" ] || { echo "NOT OK: c-dirty should be blocked by no-evidence critic (got [$(row_status svc-a c-dirty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic finished without commit evidence for c-dirty" "$TMP/state/queue/svc-a__c-dirty.blocked" 2>/dev/null || { echo "NOT OK: c-dirty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-dirty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$TMP/svc-a" checkout -q -- file.txt
+bash "$Q" enqueue --repo svc-a --ticket c-commit --lane build --task-class build --dir "$TMP/svc-a" --brief "commits work" >/dev/null
+expect_pass "pump-critic-commit" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c-commit)" = "done" ] || { echo "NOT OK: c-commit should finish (got [$(row_status svc-a c-commit)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket c-plan --lane review --task-class review --dir "$TMP/svc-a" --brief "plan noop" >/dev/null
+export PUMP_STUB_MODE=noop
+expect_pass "pump-critic-plan-skips" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-plan)" = "done" ] || { echo "NOT OK: c-plan (review noop) should finish, critics skipped (got [$(row_status svc-a c-plan)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__c-plan.blocked" ] || { echo "NOT OK: c-plan blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
