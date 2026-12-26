@@ -203,6 +203,13 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     return 1
   fi
 
+  # Record the ticket-branch tip BEFORE spawning: the post-run critic must
+  # prove THIS run moved it (a reused branch's old commits must not pass a
+  # no-op run on whole-history evidence alone).
+  local tip_before="ABSENT"
+  tip_before="$(git -C "$have_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" 2>/dev/null || true)"
+  [ -n "$tip_before" ] || tip_before="ABSENT"
+
   # Spawn the executor FIRST so the ledger records the real child PID + its
   # /proc starttime (never the pump's own $$): stale-sweep requeueing a live
   # executor was the audit-#11 double-run window. If the pump dies here, the
@@ -347,6 +354,22 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     elif git -C "$critic_dir" diff --quiet "$merge_base" "$evidence" 2>/dev/null; then
       # Ancestry advanced but tree is unchanged (--allow-empty / revert).
       critic_reason="pump: critic empty patch for $ticket"
+    fi
+    # Tip-moved evidence: a reused opencode/<ticket> branch carrying old
+    # commits passes the whole-history checks above on a no-op run. Require
+    # this run to have moved the tip (absent->present counts).
+    if [ -z "$critic_reason" ]; then
+      local tip_after="ABSENT"
+      tip_after="$(git -C "$critic_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" 2>/dev/null || true)"
+      [ -n "$tip_after" ] || tip_after="ABSENT"
+      if [ "$tip_after" = "$tip_before" ]; then
+        critic_reason="pump: critic empty patch for $ticket (no new commits)"
+      elif [ "$tip_before" != "ABSENT" ] && git -C "$critic_dir" diff --quiet "$tip_before" "$tip_after" 2>/dev/null; then
+        # Tip moved but tree identical (--allow-empty on a reused branch):
+        # whole-history vs base still shows the old commits, so require a
+        # real tree change since the snapshot (ABSENT-before keeps above).
+        critic_reason="pump: critic empty patch for $ticket (empty commit)"
+      fi
     fi
     if [ -n "$critic_reason" ]; then
       # Blocked row needs no sidecar: remove it so stale-sweep cannot read

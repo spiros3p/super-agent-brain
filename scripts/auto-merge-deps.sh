@@ -318,6 +318,25 @@ for (aMaj, aMin, aPat, aPre), (bMaj, bMin, bPat, bPre) in zip(removed_vers, adde
         print("SKIP refusing-non-patch (invalid/prerelease/rollback)")
         raise SystemExit(0)
 
+# Line-pair proof: versions alone prove nothing about the rest of a line
+# (an added postinstall script or a same-line dependency rename would pass
+# the check above). Pair removed/added lines in order, strip semver tokens
+# (and normalize the hash token on integrity lines), and require the
+# remaining text of every pair to be byte-identical.
+if len(removed_lines) != len(added_lines):
+    print("SKIP not-a-patch-bump (unpaired-diff-lines)")
+    raise SystemExit(0)
+def stripped(line):
+    s2 = SEMVER.sub("", line)
+    if "integrity" in line.lower():
+        s2 = re.sub(r'("integrity"\s*:\s*")[^"]*(")', r"\1HASH\2", s2)
+        s2 = re.sub(r"sha\d+-[A-Za-z0-9+/=_-]+", "shaHASH", s2)
+    return s2
+for _r, _a in zip(removed_lines, added_lines):
+    if stripped(_r) != stripped(_a):
+        print("SKIP not-a-patch-bump (diff-line-mismatch)")
+        raise SystemExit(0)
+
 oid = s(d.get("headRefOid", ""))
 if not re.fullmatch(r"[0-9a-fA-F]{4,64}", oid):
     print("SKIP missing-head-oid")

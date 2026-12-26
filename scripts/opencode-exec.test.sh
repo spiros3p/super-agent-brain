@@ -444,6 +444,7 @@ git -C "$SVC" branch -D opencode/t-risk-low >/dev/null 2>&1 || true
 # TMPDIR points at a nonexistent dir so mktemp in the redaction path
 # (exec buffer / helper) fails deterministically before any evidence row.
 git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-redact-fail >/dev/null 2>&1 || true
 printf '%s\n' 'exec-redact-secret-1' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-redact-fail >/dev/null 2>&1
 : >"$STUB_LOG"
 redact_fail_rc=0
@@ -457,8 +458,53 @@ if [ "$redact_fail_rc" -eq 64 ] && grep -qF "secret redaction failed" "$TMP/reda
 else
   echo "NOT OK: redact-helper-failure rc=$redact_fail_rc stderr:"; cat "$TMP/redact-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# Post-attach trap: the 64 above must not strand the checkout on the
+# ticket branch this run created (restored to start, branch deleted).
+if [ "$redact_fail_rc" -eq 64 ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-redact-fail" >/dev/null 2>&1; then
+  echo "ok: redact-failure-restores-start-no-ticket-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: redact-failure strand rc=$redact_fail_rc branch=[$(cur "$SVC")] ticket-branch-exists=$(git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-redact-fail" >/dev/null 2>&1 && echo yes || echo no)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-redact-fail >/dev/null 2>&1 || true
+
+# (p) missing auth file: refusal (64) BEFORE branch-attach — checkout stays
+# on its start branch, no ticket branch created or left checked out.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-noauth >/dev/null 2>&1 || true
+noauth_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/no-such-auth.json" \
+    bash "$EXEC" --lane plan --ticket t-noauth --dir "$SVC" --task-class planning \
+    -- "plan noauth check" >/dev/null 2>"$TMP/noauth.err" || noauth_rc=$?
+if [ "$noauth_rc" -eq 64 ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-noauth" >/dev/null 2>&1; then
+  echo "ok: missing-auth-64-branch-unchanged-no-ticket-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: missing-auth rc=$noauth_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/noauth.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# (q) clean agent branch-switch: wrapper restores the start branch anyway.
+cat >"$TMP/stub-switch.sh" <<'EOF'
+#!/usr/bin/env bash
+git checkout -qb agent-switched
+exit 0
+EOF
+chmod +x "$TMP/stub-switch.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D agent-switched >/dev/null 2>&1 || true
+switch_rc=0
+OPENCODE_BIN="$TMP/stub-switch.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-switch --dir "$SVC" --task-class planning \
+    -- "plan switch check" >/dev/null 2>"$TMP/switch.err" || switch_rc=$?
+if [ "$switch_rc" -eq 0 ] && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: clean-branch-switch-restores-start"; PASS=$((PASS+1))
+else
+  echo "NOT OK: switch rc=$switch_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/switch.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D agent-switched >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-switch >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

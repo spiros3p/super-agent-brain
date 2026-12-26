@@ -341,9 +341,10 @@ cmd_stale_sweep() {
         echo "repo-queue: sweep skip repo=$r ticket=$t (executor pid=$cp alive after pump death)" >&2
         continue
       fi
-      # Child gone: a recorded successful exit finishes the row (never
-      # re-run finished work). Reap its job row first so the next pump can
-      # record; jobs list prunes dead-pid rows itself.
+      # Child gone: a recorded outcome blocks the row for inspection (never
+      # re-run finished work, never finish without critics). Reap its job
+      # row first so the next pump can record; jobs list prunes dead-pid
+      # rows itself.
       if [ -f "$pidfile" ] && [ -n "$cj" ] && [ -x "$ROOT/scripts/orchestrator-jobs.sh" ]; then
         bash "$ROOT/scripts/orchestrator-jobs.sh" clear --job-id "$cj" >/dev/null 2>&1 || true
       fi
@@ -351,9 +352,13 @@ cmd_stale_sweep() {
         local result=""
         result="$(cut -f4 "$pidfile" 2>/dev/null || true)"
         if [ "$result" = "done,0" ]; then
-          rewrite_status "$r" "$t" "done" "-"
-          rm -f "$QDIR/$(queue_slug "$r")__$t.brief" "$QDIR/$(queue_slug "$r")__$t.args" "$pidfile"
-          echo "repo-queue: sweep finished repo=$r ticket=$t (executor exited 0 after pump death)" >&2
+          # Fail closed: the pump never ran its post-run critics for this
+          # run, so a swept done,0 must not finish the row. Block it with
+          # payloads kept (blocked semantics: inspect, then finish).
+          rewrite_status "$r" "$t" "blocked" "-"
+          printf '%s\n' "swept done,0; post-run critics not run; inspect then finish" >"$(queue_prefix "$r" "$t").blocked"
+          rm -f "$pidfile"
+          echo "repo-queue: sweep blocked repo=$r ticket=$t (swept done,0; post-run critics not run)" >&2
           continue
         fi
         case "$result" in

@@ -336,6 +336,49 @@ dirty_lines() {
   printf '%s' "$_out"
 }
 
+# Pre-exec gates BEFORE fetch/branch-attach: secret scan, risk gate,
+# preflight, and auth check need only the brief/flags, so any refusal here
+# leaves the checkout on its start branch (no ticket branch attached yet).
+# Secret lint: pipe the brief through check-brief-secrets.sh; fail closed.
+# Blocks dispatch on hits or on checker failure; never prints secret values.
+CHECK_SECRETS="$ROOT/scripts/check-brief-secrets.sh"
+[ -x "$CHECK_SECRETS" ] || die "missing secret checker: $CHECK_SECRETS"
+if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
+  die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
+fi
+
+# Risk lint: pipe the brief through check-brief-risk.sh beside the secret
+# scan; HIGH requires --owner-confirmation (recorded in last-run only).
+# The remote path (remote-opencode-exec.sh) is intentionally NOT wired v1.
+CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
+[ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
+if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
+  die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
+fi
+RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
+RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
+RISK_LEVEL="$(printf '%s\n' "$RISK_OUT" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
+case "$_risk_rc:$RISK_LEVEL" in
+  0:LOW|0:MED) ;;
+  3:HIGH)
+    if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<evidence-text>' with owner approval evidence to confirm before dispatch"
+    fi
+    echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
+  *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
+esac
+
+# Executor host preflight (opt-in): --preflight or OPENCODE_EXEC_PREFLIGHT=1.
+# Fail-closed when enabled; default off so existing flows are unaffected.
+if [ "$PREFLIGHT" = "1" ]; then
+  PREFLIGHT_BIN="$ROOT/scripts/executor-preflight.sh"
+  [ -x "$PREFLIGHT_BIN" ] || die "missing preflight checker: $PREFLIGHT_BIN"
+  bash "$PREFLIGHT_BIN" --dir "$REAL_DIR" \
+    || die "executor preflight failed (executor-preflight.sh --dir $REAL_DIR)"
+fi
+
+[ -r "$AUTH_FILE" ] || die "cannot read $AUTH_FILE"
+
 # Sync + safe-attach (ADR-009): the main checkout is the executor seat.
 # Fetch, require a clean tree, then attach branch opencode/<ticket> without
 # ever moving it (-B is forbidden): on the right branch proceed; existing
@@ -391,15 +434,33 @@ if [ -n "$_dirty_tree" ]; then
 fi
 CURRENT_BRANCH="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
 START_BRANCH="$CURRENT_BRANCH"
+BRANCH_CREATED=0
+# Post-attach pre-exec failures (redaction/config die) would strand the
+# checkout on the ticket branch; the EXIT trap below restores START_BRANCH
+# (tree-clean, as post-run restore) and deletes a branch this run created.
+restore_on_preexec_fail() {
+  trap - EXIT
+  local _target="${START_BRANCH:-$BASE}"
+  if [ -z "$(dirty_lines "$REAL_DIR")" ]; then
+    git -C "$REAL_DIR" checkout --quiet "$_target" 2>/dev/null || true
+  fi
+  if [ "$BRANCH_CREATED" = "1" ]; then
+    git -C "$REAL_DIR" branch -D "$BRANCH" >/dev/null 2>&1 || true
+  fi
+}
 if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
   check_branch_base "$BRANCH"
+  trap restore_on_preexec_fail EXIT
 elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
   check_branch_base "$BRANCH"
   git -C "$REAL_DIR" checkout "$BRANCH" \
     || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+  trap restore_on_preexec_fail EXIT
 else
   git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
     || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
+  BRANCH_CREATED=1
+  trap restore_on_preexec_fail EXIT
   git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
@@ -416,45 +477,7 @@ else
   TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: commit on $BRANCH and push $BRANCH to origin; if package.json or package-lock.json differ from $BASE, run npm ci before tests; last step returns the checkout to $BASE.]"
 fi
 
-# Secret lint: pipe the brief through check-brief-secrets.sh; fail closed.
-# Blocks dispatch on hits or on checker failure; never prints secret values.
-CHECK_SECRETS="$ROOT/scripts/check-brief-secrets.sh"
-[ -x "$CHECK_SECRETS" ] || die "missing secret checker: $CHECK_SECRETS"
-if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
-  die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
-fi
-
-# Risk lint: pipe the brief through check-brief-risk.sh beside the secret
-# scan; HIGH requires --owner-confirmation (recorded in last-run only).
-# The remote path (remote-opencode-exec.sh) is intentionally NOT wired v1.
-CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
-[ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
-if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
-  die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
-fi
-RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
-RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
-RISK_LEVEL="$(printf '%s\n' "$RISK_OUT" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
-case "$_risk_rc:$RISK_LEVEL" in
-  0:LOW|0:MED) ;;
-  3:HIGH)
-    if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<evidence-text>' with owner approval evidence to confirm before dispatch"
-    fi
-    echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
-  *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
-esac
-
-# Executor host preflight (opt-in): --preflight or OPENCODE_EXEC_PREFLIGHT=1.
-# Fail-closed when enabled; default off so existing flows are unaffected.
-if [ "$PREFLIGHT" = "1" ]; then
-  PREFLIGHT_BIN="$ROOT/scripts/executor-preflight.sh"
-  [ -x "$PREFLIGHT_BIN" ] || die "missing preflight checker: $PREFLIGHT_BIN"
-  bash "$PREFLIGHT_BIN" --dir "$REAL_DIR" \
-    || die "executor preflight failed (executor-preflight.sh --dir $REAL_DIR)"
-fi
-
-[ -r "$AUTH_FILE" ] || die "cannot read $AUTH_FILE"
+# (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
 STATE="$STATE_ROOT/$TICKET"
 mkdir -p "$STATE/data/opencode" "$STATE/state" "$STATE/cache"
 ln -sfn "$AUTH_FILE" "$STATE/data/opencode/auth.json"
@@ -521,28 +544,29 @@ fi
 args+=("$TASK")
 
 cd "$REAL_DIR"
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
-# Restore the pre-dispatch branch (falling back to BASE) when the tree is
-# clean and still on the ticket branch, so read-only plan runs never strand
-# the main checkout on opencode/<ticket>.
+# Restore the pre-dispatch branch (falling back to BASE) whenever the tree
+# is clean and the checkout is not already there — even if the agent
+# switched branches cleanly — so runs never strand the main checkout.
 _restored_current="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
 _restored_dirty="$(dirty_lines "$REAL_DIR")"
-if [ "$_restored_current" = "$BRANCH" ] && [ -z "$_restored_dirty" ]; then
-  RESTORE_BRANCH="${START_BRANCH:-$BASE}"
-  case "$RESTORE_BRANCH" in
-    ""|opencode/*) RESTORE_BRANCH="$BASE" ;;
-  esac
+RESTORE_BRANCH="${START_BRANCH:-$BASE}"
+case "$RESTORE_BRANCH" in
+  ""|opencode/*) RESTORE_BRANCH="$BASE" ;;
+esac
+if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
   _restore_rc=0
   git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
   if [ "$_restore_rc" -ne 0 ]; then
-    echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on $BRANCH" >&2
+    echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
     exit 1
   fi
-elif [ "$_restored_current" = "$BRANCH" ]; then
+elif [ -n "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
   # Dirty finish (normal for build agents): restore skipped, but never
   # silent — the next dispatch would otherwise die on an unexplained
   # dirty tree / wrong branch. Executor exit code is preserved.
-  echo "opencode-exec: WARN: checkout left on $BRANCH in $REAL_DIR (uncommitted changes after run); branch restore skipped — commit, stash, or check out manually before the next dispatch" >&2
+  echo "opencode-exec: WARN: checkout left on ${_restored_current:-detached HEAD} in $REAL_DIR (uncommitted changes after run); branch restore skipped — commit, stash, or check out manually before the next dispatch" >&2
 fi
 exit "$rc"
