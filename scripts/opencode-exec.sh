@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -208,117 +210,36 @@ VARIANT="$(jq -r '.variant // empty' "$LANE_FILE")"
 
 [ -n "$VARIANT_OVERRIDE" ] && VARIANT="$VARIANT_OVERRIDE"
 
-case "$AGENT" in
-  build|plan) ;;
-  *) die "agent must be build or plan: $AGENT" ;;
-esac
-
-[ -n "$MODEL" ] || die "lane $LANE has no model"
-[[ "$MODEL" == */* ]] || die "model must be provider/model: $MODEL"
-[[ "$MODEL" != *"#"* ]] || die "model string must not contain #variant: $MODEL"
-[[ "$VARIANT" != *"#"* ]] || die "variant must not contain #: $VARIANT"
+dr_agent_ok "opencode-exec:" exec "$LANE" "$AGENT" || exit 64
+dr_model_shape_ok "opencode-exec:" exec "$LANE" "$MODEL" || exit 64
+dr_variant_hash_ok "opencode-exec:" "$VARIANT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-case "$MODEL" in
-  opencode-go/*|nvidia/*) ;;
-  opencode/deepseek-v4.1-flash-free) ;;
-  opencode/*) die "only the free Zen model is allowed: $MODEL" ;;
-  *)
-    MODEL_PROV="${MODEL%%/*}"
-    case ",$CUSTOM_PROVIDERS," in
-      *",$MODEL_PROV,"*|*",$MODEL,"*) ;;
-      *) die "unsupported model provider: $MODEL" ;;
-    esac
-    ;;
-esac
+dr_model_provider_ok "opencode-exec:" exec "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
 # Incident 2026-11-19: architect (gemini-4-argon) was used for routine build,
 # config, research, and review-fix work. Guard the RESOLVED model, not just
 # the lane: --lane architect OR any resolved model containing gemini-4-argon
 # (any lane, including planning) requires a reason.
-case "$TASK_CLASS" in
-  build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
-  *) die "--task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $TASK_CLASS" ;;
-esac
-
-# Incident 2026-11-19 review-lane misuse: build/muse reviewed instead of the
-# review lane; one PR sat unreviewed. Review is a separate lane/agent, never a
-# builder doing review work. Enforce both directions; reject 64.
+# Task-class/lane pairing + flagship guard come from dispatch-rules.sh.
+# Incident 2026-11-19: review stays a separate lane/agent, and architect
+# (gemini-4-argon) is guarded on the RESOLVED model, not just the lane.
+# Call order preserves this wrapper's historical check sequence (incl. the
+# exec-only Scope: and TSV-safety checks interleaved here).
+dr_task_class_ok "opencode-exec:" "$TASK_CLASS" || exit 64
+dr_review_lane_ok "opencode-exec:" exec "$LANE" "$TASK_CLASS" || exit 64
 case "$LANE" in
   review|review-*)
-    [ "$TASK_CLASS" = "review" ] || die "refusing review lane without --task-class review (lane=$LANE task_class=$TASK_CLASS): review runs need --task-class review"
     # Scoped review (AGENTS.md review protocol): the frozen mandate Scope: line
     # anchors the review; the anchored grep kills empty and mid-sentence passes.
     printf '%s\n' "$TASK" | grep -qE '^Scope: [^[:space:]]+ [^[:space:]]+' \
       || die "refusing review lane without a Scope: line (want an anchored 'Scope: <service> <file>' line carrying the frozen mandate scope)" ;;
 esac
-if [ "$TASK_CLASS" = "review" ]; then
-  case "$LANE" in
-    review|review-*) ;;
-    *) die "refusing --task-class review on non-review lane (lane=$LANE): use --lane review (or review-fallback) with --task-class review" ;;
-  esac
-fi
-
-# Designer and tester lanes are exclusive both directions: designer runs
-# carry --task-class design, tester runs carry --task-class test, and no
-# other lane may claim those classes.
-case "$LANE" in
-  designer|designer-*)
-    [ "$TASK_CLASS" = "design" ] || die "refusing designer lane without --task-class design (lane=$LANE task_class=$TASK_CLASS)" ;;
-  tester|tester-*)
-    [ "$TASK_CLASS" = "test" ] || die "refusing tester lane without --task-class test (lane=$LANE task_class=$TASK_CLASS)" ;;
-esac
-if [ "$TASK_CLASS" = "design" ]; then
-  case "$LANE" in
-    designer|designer-*) ;;
-    *) die "refusing --task-class design on non-designer lane (lane=$LANE): use --lane designer with --task-class design" ;;
-  esac
-fi
-if [ "$TASK_CLASS" = "test" ]; then
-  case "$LANE" in
-    tester|tester-*) ;;
-    *) die "refusing --task-class test on non-tester lane (lane=$LANE): use --lane tester with --task-class test" ;;
-  esac
-fi
-
-REASON_TRIMMED="${ARCHITECT_REASON//[[:space:]]/}"
-if [[ "$ARCHITECT_REASON" == *[[:cntrl:]]* ]]; then
-  die "refusing flagship reason with control characters or newline"
-fi
-
-# TSV safety: LANE/MODEL/VARIANT must not contain whitespace or control
-# characters; a tab would shift columns in dispatch-log.tsv.
-for _f in "lane:$LANE" "model:$MODEL" "variant:$VARIANT"; do
-  _v="${_f#*:}"
-  if [[ "$_v" == *[[:cntrl:]]* ]] || [[ "$_v" == *[[:space:]]* ]]; then
-    die "refusing ${_f%%:*} with whitespace or control characters"
-  fi
-done
-
-IS_FLAGSHIP=0
-MODEL_LOWER="$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')"
-case "$MODEL_LOWER" in
-  *gemini-4-argon*) IS_FLAGSHIP=1 ;;
-esac
-NEEDS_REASON=0
-case "$LANE" in
-  architect|architect-*) NEEDS_REASON=1 ;;
-esac
-if [ "$IS_FLAGSHIP" = "1" ]; then
-  NEEDS_REASON=1
-fi
-
-if [ "$NEEDS_REASON" = "1" ]; then
-  case "$TASK_CLASS" in
-    architecture|planning|unknown) ;;
-    *) die "--task-class must be architecture|planning|unknown for flagship/architect dispatch (got: $TASK_CLASS)" ;;
-  esac
-fi
-
-if [ "$NEEDS_REASON" = "1" ] && [ -z "$REASON_TRIMMED" ]; then
-  die "refusing flagship dispatch without --architect-reason/--flagship-reason: name the build blocker build cannot solve (use --lane build first)"
-fi
-if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
-  die "refusing --architect-reason/--flagship-reason on non-flagship run (lane=$LANE model=$MODEL): reason only for architect lane or gemini-4-argon model"
-fi
+dr_review_class_ok "opencode-exec:" "$LANE" "$TASK_CLASS" || exit 64
+dr_designer_tester_ok "opencode-exec:" "$LANE" "$TASK_CLASS" || exit 64
+dr_reason_cntrl_ok "opencode-exec:" "$ARCHITECT_REASON" || exit 64
+dr_tsv_safe_ok "opencode-exec:" "$LANE" "$MODEL" "$VARIANT" || exit 64
+NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
+dr_flagship_class_ok "opencode-exec:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
+dr_reason_presence_ok "opencode-exec:" exec "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
 # Shared dirty-lines helper (Must-fix 1): at the platform root, live
 # orchestrator state (ATTENTION.md, RISK-LOG.md) never blocks a dispatch

@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# dispatch-rules.sh - shared dispatch validations for dispatch-guard.sh,
+# opencode-exec.sh and remote-opencode-exec.sh. Sourced only: function
+# definitions, no exec side effects. Each check prints "<prefix> <msg>" to
+# stderr and returns 64 on refusal; the caller decides how to exit (guard
+# fail() and exec die() exit 64, remote exits/returns 64 inline). Callers
+# invoke the checks in their historical order, so multi-failure precedence
+# is unchanged.
+#
+# Intentional differences (copies had diverged; each caller keeps its own):
+#   caller  difference                                                        why
+#   guard   no variant '#' check, no TSV whitespace check on lane/model/     guard never used variant; its
+#           variant                                                           PASS line carries no TSV row
+#   exec    variant '#' check + lane/model/variant TSV whitespace/cntrl      exec writes the TSV log/last-run,
+#           check (dr_variant_hash_ok/dr_tsv_safe_ok, exec-only)              so columns must be tab-safe
+#   exec    review-lane refusal message carries ": review runs need          scoped-review protocol owned by
+#           --task-class review" suffix; Scope: check stays in exec         exec (interleaved, see caller)
+#   remote  model messages use "(got '<m>')" form; missing-reason message    remote diagnostics quote the raw
+#           lacks "(use --lane build first)"; extraneous-reason message     --model flag; remote checks reason
+#           lacks the "reason only for ..." suffix                         presence BEFORE task-class checks
+#   guard/  agent check position differs: guard after model shape, exec      historical order preserved by the
+#   exec    before it (dr_agent_ok is a separate call in each caller)        call sites, not unified here
+#   remote  no review/designer/tester pairing (lane allowlist stays in       remote forbids those lanes outright
+#           remote-opencode-exec.sh); no agent check here                    (lane file read happens later)
+
+# dr_model_shape_ok <prefix> <guard|exec|remote> <lane> <model>
+dr_model_shape_ok() {
+  local _p="$1" _style="$2" _lane="$3" _m="$4"
+  if [ -z "$_m" ]; then
+    case "$_style" in
+      remote) echo "$_p --model needs providerID/id (got '$_m')" >&2 ;;
+      *) echo "$_p lane $_lane has no model" >&2 ;;
+    esac
+    return 64
+  fi
+  case "$_m" in
+    */*) ;;
+    *)
+      case "$_style" in
+        remote) echo "$_p --model needs providerID/id (got '$_m')" >&2 ;;
+        guard) echo "$_p lane model must be provider/model: $_m" >&2 ;;
+        *) echo "$_p model must be provider/model: $_m" >&2 ;;
+      esac
+      return 64 ;;
+  esac
+  case "$_m" in
+    *'#'*)
+      case "$_style" in
+        remote) echo "$_p model must not contain #variant (got '$_m')" >&2 ;;
+        guard) echo "$_p lane model must not contain #variant: $_m" >&2 ;;
+        *) echo "$_p model string must not contain #variant: $_m" >&2 ;;
+      esac
+      return 64 ;;
+  esac
+  return 0
+}
+
+# dr_model_provider_ok <prefix> <guard|exec|remote> <model> <custom-providers-csv>
+dr_model_provider_ok() {
+  local _p="$1" _style="$2" _m="$3" _custom="$4" _prov
+  case "$_m" in
+    opencode-go/*|nvidia/*) return 0 ;;
+    opencode/deepseek-v4.1-flash-free) return 0 ;;
+    opencode/*)
+      case "$_style" in
+        remote) echo "$_p only the free Zen model is allowed (got '$_m')" >&2 ;;
+        *) echo "$_p only the free Zen model is allowed: $_m" >&2 ;;
+      esac
+      return 64 ;;
+    *)
+      _prov="${_m%%/*}"
+      case ",$_custom," in
+        *",${_prov},"*|*",${_m},"*) return 0 ;;
+      esac
+      case "$_style" in
+        remote) echo "$_p unsupported model provider (got '$_m')" >&2 ;;
+        *) echo "$_p unsupported model provider: $_m" >&2 ;;
+      esac
+      return 64 ;;
+  esac
+}
+
+# dr_agent_ok <prefix> <guard|exec> <lane> <agent>
+dr_agent_ok() {
+  case "$4" in
+    build|plan) return 0 ;;
+  esac
+  case "$2" in
+    guard) echo "$1 lane $3 has bad agent: $4" >&2 ;;
+    *) echo "$1 agent must be build or plan: $4" >&2 ;;
+  esac
+  return 64
+}
+
+# dr_variant_hash_ok <prefix> <variant> (exec only; guard/remote never checked)
+dr_variant_hash_ok() {
+  case "$2" in
+    *'#'*) echo "$1 variant must not contain #: $2" >&2; return 64 ;;
+  esac
+  return 0
+}
+
+# dr_tsv_safe_ok <prefix> <lane> <model> <variant> (exec only)
+dr_tsv_safe_ok() {
+  local _p="$1" _name _v
+  for _name in lane model variant; do
+    case "$_name" in
+      lane) _v="$2" ;;
+      model) _v="$3" ;;
+      *) _v="$4" ;;
+    esac
+    if [[ "$_v" == *[[:cntrl:]]* ]] || [[ "$_v" == *[[:space:]]* ]]; then
+      echo "$_p refusing $_name with whitespace or control characters" >&2
+      return 64
+    fi
+  done
+  return 0
+}
+
+# dr_task_class_ok <prefix> <task-class>
+dr_task_class_ok() {
+  case "$2" in
+    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) return 0 ;;
+    *) echo "$1 --task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $2" >&2; return 64 ;;
+  esac
+}
+
+# dr_review_lane_ok <prefix> <guard|exec> <lane> <task-class>
+dr_review_lane_ok() {
+  case "$3" in
+    review|review-*)
+      [ "$4" = "review" ] && return 0
+      case "$2" in
+        exec) echo "$1 refusing review lane without --task-class review (lane=$3 task_class=$4): review runs need --task-class review" >&2 ;;
+        *) echo "$1 refusing review lane without --task-class review (lane=$3 task_class=$4)" >&2 ;;
+      esac
+      return 64 ;;
+  esac
+  return 0
+}
+
+# dr_review_class_ok <prefix> <lane> <task-class>
+dr_review_class_ok() {
+  [ "$3" = "review" ] || return 0
+  case "$2" in
+    review|review-*) return 0 ;;
+    *) echo "$1 refusing --task-class review on non-review lane (lane=$2): use --lane review (or review-fallback) with --task-class review" >&2; return 64 ;;
+  esac
+}
+
+# dr_designer_tester_ok <prefix> <lane> <task-class>
+dr_designer_tester_ok() {
+  local _p="$1" _lane="$2" _tc="$3"
+  case "$_lane" in
+    designer|designer-*)
+      [ "$_tc" = "design" ] || { echo "$_p refusing designer lane without --task-class design (lane=$_lane task_class=$_tc)" >&2; return 64; } ;;
+    tester|tester-*)
+      [ "$_tc" = "test" ] || { echo "$_p refusing tester lane without --task-class test (lane=$_lane task_class=$_tc)" >&2; return 64; } ;;
+  esac
+  case "$_tc" in
+    design)
+      case "$_lane" in
+        designer|designer-*) ;;
+        *) echo "$_p refusing --task-class design on non-designer lane (lane=$_lane): use --lane designer with --task-class design" >&2; return 64 ;;
+      esac ;;
+    test)
+      case "$_lane" in
+        tester|tester-*) ;;
+        *) echo "$_p refusing --task-class test on non-tester lane (lane=$_lane): use --lane tester with --task-class test" >&2; return 64 ;;
+      esac ;;
+  esac
+  return 0
+}
+
+# dr_reason_cntrl_ok <prefix> <architect-reason>
+dr_reason_cntrl_ok() {
+  if [[ "$2" == *[[:cntrl:]]* ]]; then
+    echo "$1 refusing flagship reason with control characters or newline" >&2
+    return 64
+  fi
+  return 0
+}
+
+# dr_needs_reason <lane> <model>: prints 1 when architect lane or the
+# resolved model contains gemini-4-argon (case-insensitive), else 0.
+dr_needs_reason() {
+  local _lower
+  _lower="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  case "$_lower" in
+    *gemini-4-argon*) printf '1\n'; return 0 ;;
+  esac
+  case "$1" in
+    architect|architect-*) printf '1\n' ;;
+    *) printf '0\n' ;;
+  esac
+  return 0
+}
+
+# dr_flagship_class_ok <prefix> <needs-reason-1|0> <task-class>
+dr_flagship_class_ok() {
+  [ "$2" = "1" ] || return 0
+  case "$3" in
+    architecture|planning|unknown) return 0 ;;
+    *) echo "$1 --task-class must be architecture|planning|unknown for flagship/architect dispatch (got: $3)" >&2; return 64 ;;
+  esac
+}
+
+# dr_reason_presence_ok <prefix> <guard|exec|remote> <needs> <reason> <lane> <model>
+dr_reason_presence_ok() {
+  local _p="$1" _style="$2" _needs="$3" _reason="$4" _lane="$5" _m="$6"
+  local _trimmed="${_reason//[[:space:]]/}"
+  if [ "$_needs" = "1" ] && [ -z "$_trimmed" ]; then
+    case "$_style" in
+      remote) echo "$_p refusing flagship/architect dispatch without --architect-reason/--flagship-reason: name the build blocker" >&2 ;;
+      *) echo "$_p refusing flagship dispatch without --architect-reason/--flagship-reason: name the build blocker build cannot solve (use --lane build first)" >&2 ;;
+    esac
+    return 64
+  fi
+  if [ "$_needs" = "0" ] && [ -n "$_trimmed" ]; then
+    case "$_style" in
+      remote) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m)" >&2 ;;
+      *) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m): reason only for architect lane or gemini-4-argon model" >&2 ;;
+    esac
+    return 64
+  fi
+  return 0
+}

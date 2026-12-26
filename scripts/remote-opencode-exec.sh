@@ -50,6 +50,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
 RUNNER_USER="opencode"
@@ -473,29 +475,14 @@ resolve_variant() {
   printf '%s' "$v"
 }
 
-# Model allowlist mirrors opencode-exec.sh. Exits 64 on violation.
+# Model allowlist mirrors opencode-exec.sh via dispatch-rules.sh (remote
+# message style). Returns 64 on violation.
 check_model_allowed() {
   local m="$1"
-  case "$m" in
-    */*) ;;
-    *) echo "remote-opencode-exec: --model needs providerID/id (got '$m')" >&2; return 64 ;;
-  esac
-  case "$m" in
-    *\#*) echo "remote-opencode-exec: model must not contain #variant (got '$m')" >&2; return 64 ;;
-  esac
-  case "$m" in
-    opencode-go/*|nvidia/*) return 0 ;;
-    opencode/deepseek-v4.1-flash-free) return 0 ;;
-    opencode/*) echo "remote-opencode-exec: only the free Zen model is allowed (got '$m')" >&2; return 64 ;;
-    *)
-      local custom_providers prov
-      custom_providers="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-      prov="${m%%/*}"
-      case ",${custom_providers}," in
-        *",${prov},"*|*",${m},"*) return 0 ;;
-      esac
-      echo "remote-opencode-exec: unsupported model provider (got '$m')" >&2; return 64 ;;
-  esac
+  local custom_providers
+  custom_providers="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
+  dr_model_shape_ok "remote-opencode-exec:" remote "" "$m" || return 64
+  dr_model_provider_ok "remote-opencode-exec:" remote "$m" "$custom_providers" || return 64
 }
 
 # Lane file helpers (run derives agent + default variant from the lane file).
@@ -1152,27 +1139,11 @@ cmd_run() {
   esac
   [ -n "$prompt" ] || die "run needs a prompt (--prompt <text> or -- <text>)" 64
   [ -n "$model" ] || { echo "remote-opencode-exec: run needs --model providerID/id (or OPENCODE_RUNNER_MODEL)" >&2; exit 64; }
-  case "$model" in
-    */*) ;;
-    *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
-  esac
+  # check_model_allowed covers the providerID/id shape check (dispatch-rules.sh).
   check_model_allowed "$model" || exit 64
-  REASON_TRIMMED="${architect_reason//[[:space:]]/}"
-  if [[ "$architect_reason" == *[[:cntrl:]]* ]]; then
-    echo "remote-opencode-exec: refusing flagship reason with control characters or newline" >&2; exit 64
-  fi
-  IS_FLAGSHIP=0
-  MODEL_LOWER="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
-  case "$MODEL_LOWER" in *gemini-4-argon*) IS_FLAGSHIP=1 ;; esac
-  NEEDS_REASON=0
-  case "$lane" in architect|architect-*) NEEDS_REASON=1 ;; esac
-  [ "$IS_FLAGSHIP" = "1" ] && NEEDS_REASON=1
-  if [ "$NEEDS_REASON" = "1" ] && [ -z "$REASON_TRIMMED" ]; then
-    echo "remote-opencode-exec: refusing flagship/architect dispatch without --architect-reason/--flagship-reason: name the build blocker" >&2; exit 64
-  fi
-  if [ "$NEEDS_REASON" = "0" ] && [ -n "$REASON_TRIMMED" ]; then
-    echo "remote-opencode-exec: refusing --architect-reason/--flagship-reason on non-flagship run (lane=$lane model=$model)" >&2; exit 64
-  fi
+  dr_reason_cntrl_ok "remote-opencode-exec:" "$architect_reason" || exit 64
+  NEEDS_REASON="$(dr_needs_reason "$lane" "$model")"
+  dr_reason_presence_ok "remote-opencode-exec:" remote "$NEEDS_REASON" "$architect_reason" "$lane" "$model" || exit 64
   # Task class (parity with local opencode-exec.sh/dispatch-guard.sh): threaded
   # into the prompt header and every dispatch-log row; defaults preserve the
   # historical rows (build, architecture for architect lanes).
@@ -1182,16 +1153,8 @@ cmd_run() {
       *) task_class="build" ;;
     esac
   fi
-  case "$task_class" in
-    build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown) ;;
-    *) echo "remote-opencode-exec: --task-class must be one of build|fix|config|vendor|docs|ci|test|research|review|platform|architecture|planning|design|unknown: $task_class" >&2; exit 64 ;;
-  esac
-  if [ "$NEEDS_REASON" = "1" ]; then
-    case "$task_class" in
-      architecture|planning|unknown) ;;
-      *) echo "remote-opencode-exec: --task-class must be architecture|planning|unknown for flagship/architect dispatch (got: $task_class)" >&2; exit 64 ;;
-    esac
-  fi
+  dr_task_class_ok "remote-opencode-exec:" "$task_class" || exit 64
+  dr_flagship_class_ok "remote-opencode-exec:" "$NEEDS_REASON" "$task_class" || exit 64
   # Dispatch-log reason for this run: the architect reason when present (the
   # audit evidence audit-lane-dispatch.sh checks), else the status string.
   remote_run_reason() { # <status-or-empty>

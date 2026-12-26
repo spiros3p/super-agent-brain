@@ -26,6 +26,7 @@ suites=(
   scripts/autoclose-info-tickets.test.sh
   scripts/test-pr-provenance.sh
   scripts/ticket-lib.test.sh
+  scripts/tickets-remind.test.sh
   scripts/tests/test-opencode-exec-lock.sh
   scripts/tests/test-orchestrator-guard.sh
   scripts/audit-lane-dispatch.test.sh

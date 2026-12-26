@@ -15,6 +15,7 @@
 | `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket at a time with a 500MB free-memory floor |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
+| `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller intentional differences documented in the lib header) |
 | `queue-supervisor.sh` | Sole atomic sidecar writer for a spawned executor: writes supervisor/executor pid+starttime, installs TERM/INT group-kill trap, records `done,0` / `failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-preflight.sh` | Remote-first health probe with local fallback preflight |
@@ -36,6 +37,7 @@
 | `gh-agent.sh` | Run `gh` as the dedicated agent machine identity from `~/.config/<workspace-slug>/gh-agent.env` |
 | `ticket.sh` / `ticket.py` | Create, send, reply, close, and list tickets in `TICKETS.json` |
 | `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder for open tickets and mark 72h tickets `stale` |
+| `tickets-remind.test.sh` | Offline tests for `tickets_remind.py` (unsent→open, idempotent 24h reminder, 72h stale, answered/closed untouched; stubbed send) |
 | `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges via `pr-merge.sh`; patch-only proven from the PR diff, dep files only) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
@@ -74,6 +76,7 @@ bash scripts/role-scope.test.sh
 bash scripts/check-adr-refs.test.sh
 bash scripts/test-pr-provenance.sh
 bash scripts/ticket-lib.test.sh
+bash scripts/tickets-remind.test.sh
 bash scripts/tests/test-opencode-exec-lock.sh
 bash scripts/tests/test-orchestrator-guard.sh
 bash scripts/audit-lane-dispatch.test.sh
