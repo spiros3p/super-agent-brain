@@ -38,6 +38,7 @@
 | `auto-merge-deps.sh` | Gate and auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default, `--apply` merges via `pr-merge.sh`; patch-only proven from the PR diff, dep files only) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older than 72h (dry-run default, `--apply` closes) |
 | `digest.sh` | Run daily/weekly read-only digest in a `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
+| `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context to stdout (passthrough ≤ budget, else head/tail elision or `--summary` content, plus `raw:`/`digest:` pointer footer); unwired helper, exit 2 on usage/io error |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commits+pushes `opencode/<ticket>` and opens the dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
 | `run-tests.sh` | Run the full offline deterministic suite (zero API keys/network); wired into CI `.github/workflows/offline-suite.yml` on PRs and pushes to `main`/`dev` |

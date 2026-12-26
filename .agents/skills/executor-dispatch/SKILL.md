@@ -86,6 +86,8 @@ description: >
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,
      "stop at reviewable result".
+   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/<ticket>/context.md` for the next dispatch to read.
+   - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local path; remote-first preflight failed)** as a DSH background job:
     first `scripts/executor-mode.sh ensure-local` (stops `opencode-web` via
     `sudo -n supervisorctl stop opencode-web` if running; never starts it;
