@@ -174,6 +174,18 @@ else
   echo "skip: proc-stat-comm-spaces (no python3)"
 fi
 
+# 27. stale-sweep of a done,0 sidecar BLOCKS (post-run critics not run):
+# row blocked, reason written, brief/args kept, sidecar gone.
+expect_pass "enqueue-sweepdone" enqueue --repo svc-a --ticket sweepdone-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "swept done"
+expect_pass "start-sweepdone" start --repo svc-a --ticket sweepdone-1 --pid 999997
+printf '999997\t1\tsweepjob\tdone,0\n' >"$TMP/state/queue/svc-a__sweepdone-1.running"
+expect_pass "sweep-done0-blocks" stale-sweep
+grep -qP "^svc-a\tsweepdone-1\t.*\tblocked\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: sweepdone-1 not blocked"; cat "$TMP/state/repo-queue.tsv"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/state/queue/svc-a__sweepdone-1.blocked" 2>/dev/null || { echo "NOT OK: sweepdone-1 block reason wrong ([$(cat "$TMP/state/queue/svc-a__sweepdone-1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__sweepdone-1.brief" ] && [ -f "$TMP/state/queue/svc-a__sweepdone-1.args" ] || { echo "NOT OK: sweepdone-1 payloads must survive sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__sweepdone-1.running" ] || { echo "NOT OK: sweepdone-1 sidecar must be gone"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: sweep-done0-block-outcome"; PASS=$((PASS+1))
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

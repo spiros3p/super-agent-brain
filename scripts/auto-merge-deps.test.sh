@@ -13,7 +13,7 @@ trap cleanup EXIT INT TERM
 
 # Dispatch log admits every opencode/<short> branch except the no-ticket one.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
-for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments bump-foo-1.2.4 dep-revf1; do
+for t in dep-a dep-minor dep-major dep-red dep-norev dep-big dep-never dep-noci dep-multi dep-schema dep-destr dep-mass dep-prodwm dep-revint dep-scope dep-payments bump-foo-1.2.4 dep-revf1 dep-clean101 dep-post dep-rename; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tbuild\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
   printf '1763630001\t2026-11-20T00:00:01Z\treview\tplan\topencode-go/glm-5.3-flash\thigh\t%s\treview\t-\n' "$t" >>"$TMP/dispatch-log.tsv"
 done
@@ -48,7 +48,10 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
   {"number": 117},
   {"number": 118},
   {"number": 119},
-  {"number": 120}
+  {"number": 120},
+  {"number": 121},
+  {"number": 122},
+  {"number": 123}
 ]
 JSON
   exit 0
@@ -60,8 +63,13 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "diff" ]; then
     102) new="1.3.0" ;;
     103) new="2.0.0" ;;
   esac
+  case "$num" in
+    121) printf -- '--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-    "foo": "1.0.0",\n+    "foo": "1.0.1",\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,2 +1,2 @@\n-      "version": "1.0.0",\n-      "integrity": "sha512-AAAold==+"\n+      "version": "1.0.1",\n+      "integrity": "sha512-BBBnew==+"\n'; exit 0 ;;
+    123) printf -- '--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-    "foo": "1.0.0",\n+    "bar": "1.0.1",\n'; exit 0 ;;
+  esac
   printf -- "--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1,2 +1,2 @@\n-      \"version\": \"%s\",\n+      \"version\": \"%s\",\n" "$old" "$new"
   if [ "$num" = "118" ]; then printf -- "+ note: upstream payments wording\n"; fi
+  if [ "$num" = "122" ]; then printf -- '+    "postinstall": "evil-script --run",\n'; fi
   exit 0
 fi
 if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
@@ -97,6 +105,9 @@ if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
     118) branch="opencode/dep-payments"; oid="e118e118e118e118e118e118e118e118e118e118" ;;
     119) branch="opencode/bump-foo-1.2.4"; oid="f119f119f119f119f119f119f119f119f119f119" ;;
     120) branch="opencode/dep-revf1"; oid="a120a120a120a120a120a120a120a120a120a120" ;;
+    121) branch="opencode/dep-clean101"; title="chore(deps): bump foo from 1.0.0 to 1.0.1"; body="$title"; oid="b121b121b121b121b121b121b121b121b121b121" ;;
+    122) branch="opencode/dep-post"; oid="c122c122c122c122c122c122c122c122c122c122" ;;
+    123) branch="opencode/dep-rename"; oid="d123d123d123d123d123d123d123d123d123d123" ;;
     *) echo "stub: unknown PR $num" >&2; exit 1 ;;
   esac
   python3 - "$num" "$title" "$body" "$branch" "$oid" "$add" "$dele" "$rev" "$checks" "$files" <<'PY'
@@ -177,6 +188,9 @@ check_contains "dry-ready-101" "$TMP/dry.txt" "READY #101"
 check_contains "dry-ready-110-multiline" "$TMP/dry.txt" "READY #110"
 check_contains "dry-ready-119-dotted" "$TMP/dry.txt" "READY #119"
 check_contains "dry-ready-120-revf" "$TMP/dry.txt" "READY #120"
+check_contains "dry-ready-121-clean101" "$TMP/dry.txt" "READY #121"
+check_contains "dry-refuse-122-postinstall" "$TMP/dry.txt" "SKIP #122 not-a-patch-bump"
+check_contains "dry-refuse-123-rename" "$TMP/dry.txt" "SKIP #123 not-a-patch-bump"
 check_contains "dry-would-merge" "$TMP/dry.txt" "WOULD-MERGE"
 check_contains "dry-refuse-minor" "$TMP/dry.txt" "SKIP #102 refusing-minor-bump"
 check_contains "dry-refuse-major" "$TMP/dry.txt" "SKIP #103 refusing-major-bump"
@@ -212,16 +226,20 @@ check_contains "apply-merged-101" "$TMP/apply.txt" "MERGED #101"
 check_contains "apply-merged-110" "$TMP/apply.txt" "MERGED #110"
 check_contains "apply-merged-119-dotted" "$TMP/apply.txt" "MERGED #119"
 check_contains "apply-merged-120-revf" "$TMP/apply.txt" "MERGED #120"
+check_contains "apply-merged-121-clean101" "$TMP/apply.txt" "MERGED #121"
+check_contains "apply-still-skips-122-postinstall" "$TMP/apply.txt" "SKIP #122 not-a-patch-bump"
+check_contains "apply-still-skips-123-rename" "$TMP/apply.txt" "SKIP #123 not-a-patch-bump"
 check_contains "apply-still-skips-minor" "$TMP/apply.txt" "SKIP #102 refusing-minor-bump"
 check_contains "apply-still-skips-noci" "$TMP/apply.txt" "SKIP #109 missing-ci"
 if grep -qF "acme/app 101 --expect-head a101a101a101a101a101a101a101a101a101a101" "$TMP/merged.txt" \
   && grep -qF "acme/app 110 --expect-head d110d110d110d110d110d110d110d110d110d110" "$TMP/merged.txt" \
   && grep -qF "acme/app 119 --expect-head f119f119f119f119f119f119f119f119f119f119" "$TMP/merged.txt" \
   && grep -qF "acme/app 120 --expect-head a120a120a120a120a120a120a120a120a120a120" "$TMP/merged.txt" \
-  && [ "$(wc -l <"$TMP/merged.txt")" = "4" ]; then
-  echo "ok: merges routed through pr-merge.sh stub (101+110+119+120)"; PASS=$((PASS+1))
+  && grep -qF "acme/app 121 --expect-head b121b121b121b121b121b121b121b121b121b121" "$TMP/merged.txt" \
+  && [ "$(wc -l <"$TMP/merged.txt")" = "5" ]; then
+  echo "ok: merges routed through pr-merge.sh stub (101+110+119+120+121)"; PASS=$((PASS+1))
 else
-  echo "NOT OK: merged.txt should hold acme/app 101+110+119+120, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: merged.txt should hold acme/app 101+110+119+120+121, got:"; cat "$TMP/merged.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
 # 3. empty PR list exits 0 with a clear line.

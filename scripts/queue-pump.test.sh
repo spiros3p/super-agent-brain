@@ -266,13 +266,20 @@ bash "$Q" stale-sweep >/dev/null 2>&1
   || { echo "NOT OK: pid-reuse row not requeued (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 9. pump finished-but-killed-before-finish: done,0 marker makes the sweep
-# finish the row instead of re-running successful work.
+# BLOCK the row (post-run critics never ran; never finish swept work): reason
+# recorded, brief/args kept, sidecar gone.
 bash "$Q" enqueue --repo svc-a --ticket fin1 --lane build --task-class build --dir "$TMP/svc-a" --brief "finish sweep" >/dev/null
 bash "$Q" start --repo svc-a --ticket fin1 --pid 999998 >/dev/null
 printf '999998\t1\tqueue-pump-dead-2\tdone,0\n' >"$TMP/state/queue/svc-a__fin1.running"
 bash "$Q" stale-sweep >/dev/null 2>&1
-[ "$(row_status svc-a fin1)" = "done" ] \
-  || { echo "NOT OK: fin1 not finished by sweep (got [$(row_status svc-a fin1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a fin1)" = "blocked" ] \
+  || { echo "NOT OK: fin1 not blocked by sweep (got [$(row_status svc-a fin1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/state/queue/svc-a__fin1.blocked" 2>/dev/null \
+  || { echo "NOT OK: fin1 block reason wrong ([$(cat "$TMP/state/queue/svc-a__fin1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__fin1.brief" ] && [ -f "$TMP/state/queue/svc-a__fin1.args" ] \
+  || { echo "NOT OK: fin1 payloads must survive sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__fin1.running" ] \
+  || { echo "NOT OK: fin1 sidecar must be gone after sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 9b. done,0 sweep must clear the ticket's REAL job-ledger row (pins the
 # 4-field sidecar parse: a 3-var read put "<job_id>\tdone,0" in cj and the
@@ -282,7 +289,10 @@ bash "$Q" start --repo svc-a --ticket fin2 --pid 999996 >/dev/null
 bash "$TMP/scripts/orchestrator-jobs.sh" record --job-id realjob1 --ticket fin2 --lane build --pid "$$" >/dev/null
 printf '999996\t1\trealjob1\tdone,0\n' >"$TMP/state/queue/svc-a__fin2.running"
 bash "$Q" stale-sweep >/dev/null 2>&1
-[ "$(row_status svc-a fin2)" = "done" ] || { echo "NOT OK: fin2 not finished by sweep (got [$(row_status svc-a fin2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a fin2)" = "blocked" ] || { echo "NOT OK: fin2 not blocked by sweep (got [$(row_status svc-a fin2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/state/queue/svc-a__fin2.blocked" 2>/dev/null || { echo "NOT OK: fin2 block reason wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__fin2.brief" ] && [ -f "$TMP/state/queue/svc-a__fin2.args" ] || { echo "NOT OK: fin2 payloads must survive sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__fin2.running" ] || { echo "NOT OK: fin2 sidecar must be gone after sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 jobs_now="$(bash "$TMP/scripts/orchestrator-jobs.sh" list 2>/dev/null)"
 case "$jobs_now" in
   *realjob1*) echo "NOT OK: realjob1 row survived done,0 sweep clear"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
@@ -330,7 +340,8 @@ expect_pass "pump-blank-args" bash "$PUMP" --root "$TMP" --max 1
 [ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite malformed args"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 12. pump death while the executor runs to success: the supervisor records
-# done,0 itself, stale-sweep finishes the row, work never re-runs (audit3 #2).
+# done,0 itself, stale-sweep BLOCKS the row (critics not run), work never
+# re-runs (audit3 #2).
 bash "$Q" enqueue --repo svc-a --ticket pd2 --lane build --task-class build --dir "$TMP/svc-a" --brief "pump death success" >/dev/null
 PUMP_EXEC_SLEEP=2 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>&1 &
 pump_pid=$!
@@ -345,12 +356,14 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 bash "$Q" stale-sweep >/dev/null 2>&1
-[ "$(row_status svc-a pd2)" = "done" ] || { echo "NOT OK: pd2 should be done via supervisor marker (got [$(row_status svc-a pd2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a pd2)" = "blocked" ] || { echo "NOT OK: pd2 should be blocked via supervisor marker (got [$(row_status svc-a pd2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/state/queue/svc-a__pd2.blocked" 2>/dev/null || { echo "NOT OK: pd2 block reason wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__pd2.brief" ] && [ -f "$TMP/state/queue/svc-a__pd2.args" ] || { echo "NOT OK: pd2 payloads must survive sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 runs_pd2="$(grep -c -- '--ticket pd2' "$PUMP_EXEC_LOG" || true)"
 [ "$runs_pd2" = "1" ] || { echo "NOT OK: pd2 executor ran $runs_pd2 times (want 1)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -f "$pidfile2" ] || { echo "NOT OK: pd2 sidecar left behind"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 case "$(row_status svc-a pd2)" in
-  done) if [ "$runs_pd2" = "1" ]; then echo "ok: pump-death-success-finishes-once"; PASS=$((PASS+1)); fi ;;
+  blocked) if [ "$runs_pd2" = "1" ]; then echo "ok: pump-death-success-blocks-once"; PASS=$((PASS+1)); fi ;;
 esac
 
 # 12b. Post-run critics (IDEA-042): editing lanes only. Empty patch and
@@ -388,6 +401,32 @@ expect_pass "pump-critic-plan-skips" bash "$PUMP" --root "$TMP" --max 1
 unset PUMP_STUB_MODE
 [ "$(row_status svc-a c-plan)" = "done" ] || { echo "NOT OK: c-plan (review noop) should finish, critics skipped (got [$(row_status svc-a c-plan)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__c-plan.blocked" ] || { echo "NOT OK: c-plan blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 12e. Tip-moved critic: a reused opencode/<ticket> branch pre-seeded with an
+# old commit must NOT pass a no-op run on whole-history evidence; a stub run
+# making a NEW commit on that branch finishes.
+_old_base=""
+for _b in dev main master; do
+  if git -C "$TMP/svc-a" rev-parse --verify --quiet "refs/heads/$_b" >/dev/null 2>&1; then _old_base="$_b"; break; fi
+done
+[ -n "$_old_base" ] || { echo "NOT OK: no base branch to pre-seed c-old"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+git -C "$TMP/svc-a" checkout -q "$_old_base" 2>/dev/null || true
+git -C "$TMP/svc-a" branch -D opencode/c-old >/dev/null 2>&1 || true
+git -C "$TMP/svc-a" checkout -qb opencode/c-old
+printf 'old seeded work\n' >>"$TMP/svc-a/file.txt"
+git -C "$TMP/svc-a" add -A
+git -C "$TMP/svc-a" commit -qm "old seeded commit"
+git -C "$TMP/svc-a" checkout -q "$_old_base"
+bash "$Q" enqueue --repo svc-a --ticket c-old --lane build --task-class build --dir "$TMP/svc-a" --brief "reused branch noop" >/dev/null
+export PUMP_STUB_MODE=noop
+expect_pass "pump-critic-old-branch-noop" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_MODE
+[ "$(row_status svc-a c-old)" = "blocked" ] || { echo "NOT OK: c-old noop on reused branch should block (got [$(row_status svc-a c-old)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic empty patch for c-old (no new commits)" "$TMP/state/queue/svc-a__c-old.blocked" 2>/dev/null || { echo "NOT OK: c-old block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-old.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-old.running" ] || { echo "NOT OK: c-old sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" unblock --repo svc-a --ticket c-old >/dev/null
+expect_pass "pump-critic-old-branch-commit" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c-old)" = "done" ] || { echo "NOT OK: c-old new commit on reused branch should finish (got [$(row_status svc-a c-old)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 12c. Stuck-loop detection (IDEA-043): pre-seeded dispatch-log with >=3
 # same ticket+lane rows in the last 20 blocks the ticket, exec never runs.
