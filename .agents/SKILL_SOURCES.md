@@ -49,6 +49,6 @@ Matching is model-side v1: no runtime matcher/loader; the model applies this tab
 | project-lifecycle | task | Website fork work: stage gates, fork init, design/build/test roles |
 | project-skill-picker | task | Picking skills for a new project from the home lite index |
 | qa-only | keyword | "qa report only", "test but do not fix" |
-| task-intake | always | Any intake trigger arrives: human request, enabled check, CI event, in-flight follow-up |
+| task-intake | task | Any intake trigger arrives: human request, enabled check, CI event, in-flight follow-up |
 | webapp-testing | task | Adding or running Playwright e2e coverage for site forks (journeys, forms, language switching, SEO) |
 | workspace-setup | keyword | "set up workspace", "run setup", "initialize workspace", `/workspace-setup` |
