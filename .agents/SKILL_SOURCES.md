@@ -27,3 +27,28 @@ Single home for scope/enablement state.
 - `child`: each child repo owns its service-specific skills.
 - `user`: home index `~/.agents/SKILL_DIRECTORY.md` (see `.agents/skills/project-skill-picker/SKILL.md`, `.agents/skills/project-agent-skills-onboard/SKILL.md`).
 - Default: enabled in its scope. Opt-outs only via `disabled:` list here; empty today, none disabled.
+
+## Trigger registry
+
+Matching is model-side v1: no runtime matcher/loader; the model applies this table against each skill's frontmatter description.
+
+| Skill | Trigger | Signal |
+|---|---|---|
+| caveman | keyword | `/caveman`, "caveman mode", "be brief", "less tokens"; stays on until "stop caveman" or "normal mode" |
+| check-catalog-review | task | Human asks which checks to enable, disable, or change; monthly review; check-evidence trend |
+| continuous-improvement | task | End of a work session, weekly, or on demand |
+| executor-dispatch | task | Accepted brief ready for work: enqueue, brief, launch executor |
+| frontend-design | task | Building new UI or reshaping existing UI; visual design and typography choices |
+| grill-me | keyword | Explicit `/grill-me` only (`disable-model-invocation: true`); sharpen a plan or design |
+| grilling | keyword | Any "grill" trigger phrase; user wants their thinking stress-tested |
+| i18n-localization | task | Adding UI text, adding or shipping a language, reviewing translation files |
+| ideas-intake | task, path | Files dropped or edited in `IDEAS/raw/`; index or refresh IDEAS; ask what to work on next |
+| ponytail | task, keyword | Any coding task; "ponytail", "be lazy", "simplest solution", "yagni", over-engineering or bloat complaints |
+| ponytail-review | keyword | "review this", "code review", "review the last commit", "review my PR", "is this over-engineered", `/ponytail-review` |
+| project-agent-skills-onboard | task | Materialize chosen skills into a target project (pairs with project-skill-picker) |
+| project-lifecycle | task | Website fork work: stage gates, fork init, design/build/test roles |
+| project-skill-picker | task | Picking skills for a new project from the home lite index |
+| qa-only | keyword | "qa report only", "test but do not fix" |
+| task-intake | task | Any intake trigger arrives: human request, enabled check, CI event, in-flight follow-up |
+| webapp-testing | task | Adding or running Playwright e2e coverage for site forks (journeys, forms, language switching, SEO) |
+| workspace-setup | keyword | "set up workspace", "run setup", "initialize workspace", `/workspace-setup` |
