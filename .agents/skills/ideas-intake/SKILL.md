@@ -63,14 +63,19 @@ indexed date. mtime is useless here — git checkouts reset it.
    several raw files = one row, all sources cited. Conflicting sources
    = one row, conflict + recommendation in Notes. Overlapping but
    distinct deliverables stay separate rows.
-6. **Reconcile**: preserve existing IDs, statuses, and done-evidence;
-   refresh wording/source refs; add new rows with fresh IDs; drop a row
+6. **Reconcile**: preserve existing IDs and statuses; delete rows
+   verified implemented (Statuses rule); refresh wording/source refs;
+   add new rows with fresh IDs; assign Effort/Win + refresh Start-next
+   line on every rewrite; drop a row
    only on explicit retraction/supersession in the raw text (mark
    `dropped`, note replacement ID). File deleted → remove its Files
    row; tasks sourced only there → `dropped` ("source removed"; owner
-   confirmation if ambiguous). Never silently erase rows.
+   confirmation if ambiguous). Never silently erase rows (exception:
+   verified-implemented deletions per Statuses rule, named in the
+   one-line report).
 7. **Write INDEX.md only.** Escape `|` inside table cells.
-8. Report one line: files read/changed, rows added/changed/dropped.
+8. Report one line: files read/changed, rows added/changed/dropped,
+   implemented rows deleted (IDs named).
 
 ### Types
 
@@ -89,21 +94,28 @@ deliverables.
 
 ### Statuses
 
-`open` · `parked` · `in-progress` · `done` · `dropped`. No `suggested`
-state — suggestions are query output, not stored state.
+`open` · `parked` · `in-progress` · `dropped`. No `done` state and no
+`suggested` state — suggestions are query output, not stored state,
+and implemented work leaves INDEX (below).
 
 - Extractor sets `open` (or `parked` when the raw explicitly defers).
 - `in-progress` when admitted/dispatched, branch/PR open, or merged to
   dev but not yet live.
-- `done` only with evidence: verified live (URL/date), owner decision
-  recorded for decide-items, or explicit owner confirmation. Record
-  `done YYYY-MM-DD: <evidence>` in Notes. Merged ≠ done.
+- Proof of done (required before deletion): verified live (URL/date),
+  owner decision recorded for decide-items, or explicit owner
+  confirmation. Merged ≠ done. On proof, delete the row (next bullets);
+  evidence lives in git/PR history, not INDEX.
 - `dropped` on owner drop or explicit raw retraction/supersession.
   Agents mark dropped only from explicit source evidence; otherwise
   flag for the owner.
 - The index-maintaining agent flips statuses; executors never edit
-  INDEX as a side effect. Keep done/dropped rows — re-indexing must
-  not resurrect them.
+  INDEX as a side effect. Keep `dropped` rows — re-indexing must not
+  resurrect them.
+- **Implemented items never enter INDEX** (owner rule, 2026-12-26):
+  verify implementation status against the repo before extracting any
+  row; a row proven `done` with evidence is **deleted** on refresh
+  (git history is the done record; deleted IDs never reused). INDEX
+  lists only not-yet-implemented work.
 
 ## Workflow: suggest next steps
 
@@ -136,17 +148,23 @@ Output format, one line per suggestion:
 
 <one-paragraph header: purpose + mechanics pointer>
 
+Start next (small effort, medium/big win): <up to 5 `IDEA-xxx` picks, best leverage first>
+
 ## Files
 | File | SHA-256 | Indexed | Summary |
 |---|---|---|---|
 | `IDEAS/raw/<name>.md` | `<12-hex>` | `YYYY-MM-DD` | One-sentence whole-file gist |
 
 ## Tasks
-| ID | Type | Task | Status | Source(s) | Next action | Notes |
-|---|---|---|---|---|---|---|
-| `IDEA-001` | epic\|task\|ticket | Imperative one-line deliverable | open\|parked\|in-progress\|done\|dropped | `raw/<file> §<heading>` | Concrete next step | Caveats, options, dependencies, done evidence |
+| ID | Type | Task | Status | Effort | Win | Source(s) | Next action | Notes |
+|---|---|---|---|---|---|---|---|---|
+| `IDEA-001` | epic\|task\|ticket | Imperative one-line deliverable | open\|parked\|in-progress\|dropped | S\|M\|L | S\|M\|L | `raw/<file> §<heading>` | Concrete next step | Caveats, options, dependencies |
 ```
 
 Field rules: `ID` stable, never reused. `Summary` refreshed whenever
 the hash changes. `Source(s)` cite file + section heading, multiple
 sources `;`-separated. `Next action` concrete enough to pick up cold.
+`Effort`: S/M/L implementation cost. `Win`: S/M/L payoff if landed.
+Judge both from raw scope + repo state; be consistent across rows.
+`Start next` header line (always present): up to 5 rows with S effort
+and M/L win, best leverage first; refresh it on every INDEX rewrite.
