@@ -37,6 +37,8 @@ suites=(
   scripts/stuck-detect.test.sh
   scripts/condense-context.test.sh
   scripts/init.test.sh
+  scripts/doctor.test.sh
+  scripts/check-brain-version.test.sh
 )
 
 failed=()
