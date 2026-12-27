@@ -6,6 +6,7 @@ One home for review policy. Reviewer procedure/output format: `.agents/skills/po
 
 - Reviewer: external `review` lane, then `review-fallback` chain. Never `build`, never `architect`.
 - Reviewer model family must differ from builder model family. Rationale: `DECISIONS/ADR-005-reviewer-diversity.md` (locked).
+- Outcome-bound merge: `scripts/pr-merge.sh` requires a green `statusCheckRollup` (SKIPPED counts green) and an `ok` row in `<state>/review-outcomes.tsv` bound to ticket + PR head SHA, written by `scripts/opencode-exec.sh` after a successful review-lane run; the stamped reviewer model is that row's model. Legacy reviews without an outcome row refuse.
 - Every open PR enters `review` before new `build` work in repo.
 - Review lane ALWAYS uses the ponytail-review skill (`.agents/skills/ponytail-review/SKILL.md` §4) as its review procedure; every review-lane dispatch brief loads it and follows its §4 output contract.
 

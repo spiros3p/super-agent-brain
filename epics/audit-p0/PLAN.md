@@ -1,10 +1,11 @@
 # Epic: AGPL + commercial license, then GLM audit P0
 
-Status: complete pending owner merge + tag (L1, L2, M1a, M1b, M1c, MV merged;
-VERSION 0.2.0 + CHANGELOG promoted; epic→main PR open for owner).
+Status: complete pending owner merge + tag (phase 1 via PR #61 v0.2.0; glm5.4
+extension G1-G7 landed; VERSION 0.3.0 + CHANGELOG promoted; final whole-epic
+ponytail-review round before handoff).
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
-Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 at epic end).
+Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 shipped phase 1; v0.3.0 at extension end).
 
 ## Goal
 
@@ -93,3 +94,31 @@ same session whole epic. Builder = Muse via build lane.
   carries no pricing/terms (owner-deferred); v0.1.0 artifacts untouched.
 - Pre-existing dirty INDEX stash (`pre-epic dirty INDEX revert`) stays
   stashed until owner directs restore/drop.
+
+## Extension: glm5.4 audit P0 trust core (2026-12-27)
+
+Source: `IDEAS/raw/2026-12-27-glm5.4-super-agent-brain_audit_agent_brief.md`
+§4.1 (8 items; closes C1/C2/C3 + E1–E4 + S1/S3/S6/S7/S8 + PF2 + M2). Indexed as
+IDEA-054…061. Order follows the brief (1+6 one PR; 2 largest; 3+8 cheap
+silent-failure stops pulled early). Concerns route to the Qwen session
+per owner rule, not to the owner.
+
+| # | Step | Size | INDEX |
+|---|---|---|---|
+| G1 | P0-1+P0-6: outcome-bound merge gate (green CI roll-up + reviewed head, review-row outcome ok bound to head SHA, pr-merge/auto-merger share one lib + one GitHub call) + single model-family taxonomy lib (footer stamped from ledger row's executed model) | L | 054, 059 |
+| G2 | P0-3: fail-closed git checks (all gates) + dirty finish stashed/ledgered/ticketed, repo left dispatchable | S/M | 056 |
+| G3 | P0-8: https required for non-loopback runner URLs (explicit opt-in env only) | S | 061 |
+| G4 | P0-5: token-scope check in doctor + pre-dispatch; GitHub ruleset bootstrap (init offers) | M | 058 |
+| G5 | P0-7: owner-confirmation verified via comment/issue reference (free-text refused); risk scan wired into remote path | M | 060 |
+| G6 | P0-4: remote session interrupt on timeout/abort; machine-readable final line (prose reply = recorded error, transcript saved) | M | 057 |
+| G7 | P0-2: scripted stage/commit/push in wrapper (model never asked to commit); gitleaks scan of range before push, planted-key fixture blocks | L | 055 |
+| F2 | Final: VERSION 0.2.0→0.3.0, CHANGELOG `[Unreleased]`→`[0.3.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
+
+Acceptance per brief §4.1 verbatim (each step's PR proves its acceptance
+test: red-CI/outcome-less review refused; planted key blocks push; non-repo
+dir refused by all three gates + dirty run leaves repo dispatchable;
+timed-out fixture receives interrupt + prose-as-error; doctor fails
+admin/org-scoped token; fallback reviewer certified vs executed model +
+deleting the duplicated family functions keeps tests green;
+free-text confirmation refused + remote HIGH classified; non-loopback
+http refused without opt-in).

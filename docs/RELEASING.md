@@ -22,6 +22,6 @@ Any failure blocks release. No rc tags.
 
 1. Promote the existing `## [Unreleased]` heading itself in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` as the top heading (top heading then equals `VERSION`); set `VERSION` to `X.Y.Z` if it differs. A fresh `[Unreleased]` section is created only AFTER release, for next-cycle work.
 2. Run gate above — all green.
-3. Owner merges epic PR (`epic/productize` for epic work, else `main`).
+3. Owner merges epic PR (`epic/<epic-name>` for epic work, else `main`).
 4. Owner creates annotated tag `vX.Y.Z` + GitHub Release from the promoted changelog section.
 5. Fork template pin: forks stamp template commit SHA at init per `DECISIONS/ADR-011-website-roles-and-lifecycle.md` §Fork repo model — brain releases do not bump fork pins.

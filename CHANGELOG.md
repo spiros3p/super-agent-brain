@@ -4,9 +4,31 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
-## [0.2.0] - 2026-12-27
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- Fail-closed git-status gates (guard, executor, pump critic) and dirty-finish handling: named stash, `dirty-finishes.tsv` ledger, ACTION ticket — repo stays dispatchable (G2, glm5.4 P0-3).
+- HTTPS required for non-loopback remote-runner URLs; explicit `OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1` opt-in warns loudly (G3, P0-8).
+- Token-scope verdicts: `scripts/token-scope-check.sh` snapshot, `doctor.sh --network` scope check (offline WARN-skip), dispatch-guard fresh-FAIL refusal with pump parking, `sabo init` owner-run ruleset offer (G4, P0-5).
+- Verified owner-confirmation: HIGH-risk dispatch requires a resolvable GitHub comment/issue reference (free text refused); risk scan wired into every remote prompt path (G5, P0-7).
+- Remote session interrupt on timeout/abort with state verification, hard session-age cap, and strict `SABO_RESULT` final-line protocol (prose-only replies are hard errors with transcript saved) (G6, P0-4).
+- Scripted stage/scan/commit/push in both wrappers (`scripts/scripted-commit.sh`): credential scan (staged diff + gitleaks range when present) blocks pushes; models never commit (G7, P0-2).
 
 ### Changed
+
+- Merge gate (audit-p0 G1, P0-1 + P0-6): `scripts/pr-merge.sh` now requires a green CI `statusCheckRollup` and an `ok` review-outcome row bound to ticket + head SHA (`review-outcomes.tsv`, appended by `scripts/opencode-exec.sh` after a successful review-lane run); the stamped reviewer model comes from that row, and a disagreeing `--reviewer-model` refuses. One `dr_model_family` taxonomy in `scripts/dispatch-rules.sh` (sourced by `pr-merge.sh` + `check-pr-provenance.sh`); shared `scripts/pr-gate.sh` detail-fetch/rollup/outcome library also used by `auto-merge-deps.sh`.
+
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- Quota ladder (M1a–c): atomic quota snapshot writer (`scripts/quota-meter.sh`), dispatch-guard enforcement (80% demote / 95% nvidia-only / stale fail-closed for flagship lanes), queue pump parks quota-refused tickets instead of blocking the queue.
+- Clean-room rewrite of the `ideas-intake` skill for AGPL (L2): behaviour preserved from spec/evals, no upstream text carried over.
+
+### Changed
+
+- MV verification round: `executor-mode.sh stop-local` now refuse-stops on unknown state instead of assuming stopped (M4), plus ripgrep-failure sweep verification (M2: remaining `rg` sites fail closed).
 
 - Light SABO rebrand: product short name SABO (Super Agent Brain Orchestrating Platform) in `README.md` header (title, social banner `ASSETS/sabo-social-image-preview-banner.jpeg`, release/license badges) and front-door docs; copyright holder is now SABO Contributors (`LICENSE`). Repository slug, CLI (`scripts/sabo`), workspace slug, and URLs/paths unchanged.
 - License MITNC-1.0 → AGPL-3.0-only (dual: commercial license by separate agreement, `COMMERCIAL.md`; decision `DECISIONS/ADR-014-license-agpl-commercial.md`). v0.1.0 remains under MITNC-1.0.

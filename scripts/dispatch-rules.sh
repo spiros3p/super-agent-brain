@@ -206,6 +206,35 @@ dr_flagship_class_ok() {
   esac
 }
 
+# dr_model_family <model>: THE single model-family taxonomy (audit-p0 G1
+# fix): keyword table first (moved here from check-model-routing.sh family()),
+# prefix fallback for unmapped models = the former dr_model_family prefix
+# rule (first dash-token of the id after the last '/', lowercased).
+# Keyword match is a substring match on the whole lowercased model string,
+# in check-model-routing.sh's historical order. Examples: claude* ->
+# anthropic, gemini* -> google, kimi* -> moonshot, step-5* -> stepfun.
+# Sourced by pr-merge.sh, check-pr-provenance.sh and check-model-routing.sh;
+# no other family function may exist in scripts/*.sh.
+dr_model_family() {
+  local _m="${1:-}" _lower _id
+  _lower="$(printf '%s' "$_m" | tr 'A-Z' 'a-z')"
+  case "$_lower" in
+    *muse*) printf '%s' muse; return 0 ;;
+    *gemini*) printf '%s' google; return 0 ;;
+    *claude*) printf '%s' anthropic; return 0 ;;
+    *step-5*) printf '%s' stepfun; return 0 ;;
+    *minimax*) printf '%s' minimax; return 0 ;;
+    *deepseek*) printf '%s' deepseek; return 0 ;;
+    *glm*) printf '%s' glm; return 0 ;;
+    *kimi*) printf '%s' moonshot; return 0 ;;
+  esac
+  _id="${_lower##*/}"
+  case "$_id" in
+    *"-"*) printf '%s' "${_id%%-*}" ;;
+    *) printf '%s' "$_id" ;;
+  esac
+}
+
 # dr_reason_presence_ok <prefix> <guard|exec|remote> <needs> <reason> <lane> <model>
 dr_reason_presence_ok() {
   local _p="$1" _style="$2" _needs="$3" _reason="$4" _lane="$5" _m="$6"

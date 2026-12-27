@@ -19,6 +19,7 @@ reset() {
   cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
   cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
+  cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
   rm -f "$TMP/scripts/workspace.conf"
 }
 reset

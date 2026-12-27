@@ -36,12 +36,19 @@ description: >
 2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health`
    twice (2 attempts x 5s). If it passes, dispatch remote
    (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> --
-   "<brief>"`; exact lane-file `.model`, never invent, never `--agent`); no
-   global cap remotely. Lanes, push/PR + SHA verify, `--no-push`, never
+   "<brief>"`; exact lane-file `.model`, never invent, never `--agent`).
+   Remote sessions have a hard session-age cap
+   (`OPENCODE_RUNNER_MAX_SESSION_SEC`, default 3600; effective deadline
+   `min(WAIT_TIMEOUT, cap)`), interrupted on timeout/abort. Lanes, push/PR + SHA verify, `--no-push`, never
    merges/pushes audits: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) +
    `ROUTING.md` §Lane resolution. Every remote run carries mandatory main-dir
-   prep (fetch, clean check, safe-attach; BLOCKED on dirty | wrong-branch |
-   branch-has-commits). Reviews stay local. Fall back local only on
+   prep (fetch, clean check, safe-attach; refusal is the strict final
+   line `SABO_RESULT status=blocked reason=<token>` — reasons include
+   `dirty`, `wrong-branch`, `branch-has-commits`, `no-base`, `wrong-base`;
+   prose-only replies are hard errors). HIGH-risk briefs require a verified
+   `--owner-confirmation` GitHub reference (comment/issue URL or
+   `<owner>/<repo>#<n>`; free text refused, executors verify existence).
+   Reviews stay local. Fall back local only on
    unreachable/auth failure; never both priority for one ticket. Guard first:
    `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model
    <lane-file-.model>`. Local cap (step 3) still holds; local executor
@@ -85,7 +92,7 @@ description: >
      rules that apply, related ADRs.
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,
-     "stop at reviewable result".
+     leave changes uncommitted (wrapper stages/scans/commits/pushes post-session; model never commits/pushes/tags).
    - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/<ticket>/context.md` for the next dispatch to read.
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local path; remote-first preflight failed)** as a DSH background job:
@@ -136,8 +143,10 @@ description: >
 
 Release prep (CHANGELOG.md, package.json/package-lock.json version bump,
 docs/RELEASE_RUNBOOK.md content) is task work. Always dispatch `build` with
-`--task-class config`, even when commit/tag/push is authorized. Orchestrator
-only gates/proposes/approves/dispatches/verifies/transports.
+`--task-class config`, even when transport is authorized. Orchestrator
+only gates/proposes/approves/dispatches/verifies/transports: the executor
+leaves changes UNCOMMITTED; the wrapper stages/scans/commits/pushes
+post-session; the executor never tags.
 
 Brief:
 
@@ -151,13 +160,15 @@ package-lock.json to <version without v>, update docs/RELEASE_RUNBOOK.md.
 Touch only CHANGELOG.md, package.json, package-lock.json,
 docs/RELEASE_RUNBOOK.md.
 Transport split: owner authorization covers transport, never content. Executor
-commits on branch opencode/<short> only; never tags, never pushes.
-Orchestrator transports (merge/tag/push) after approval and guard pass.
+leaves changes UNCOMMITTED on branch opencode/<short> (never stage/commit/push;
+never tag): the wrapper stages/scans/commits/pushes post-session.
+Orchestrator merges/transports the release (merge/tag/push) after approval
+and guard pass.
 Acceptance: <platform-root>/scripts/release-guard.sh <version> <short> passes
 from the repo toplevel; git diff --check clean; package.json and
 package-lock.json root version == <version without v>; CHANGELOG.md has a ##
 heading for <version without v>.
-Stop at reviewable result on the branch. No tag/push; orchestrator transports.
+Leave changes uncommitted for the wrapper to stage/scan/commit/push post-session. Never tag; orchestrator merges/transports the release after approval.
 Review: PR enters the review lane (review, --task-class review) before any new
 build work; findings go back to build as fix work.
 ```

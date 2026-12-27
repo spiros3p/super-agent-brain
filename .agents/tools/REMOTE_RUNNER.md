@@ -1,6 +1,8 @@
 # Remote opencode runner
 
 Runner at `http://127.0.0.1:4096` (override with `OPENCODE_RUNNER_URL`).
+Non-loopback runner URLs must use `https` (loopback `127.0.0.1`/`localhost`/`[::1]` may use `http`; `0.0.0.0` counts as non-loopback); malformed URLs and non-http(s) schemes are refused before any session/API call.
+Trusted non-loopback `http` opt-in: `OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1` (exact `1`; script prints a WARN naming the URL — credentials may be exposed in cleartext).
 Auth: Basic `opencode` + password from `OPENCODE_RUNNER_PASSWORD` or
 `~/.config/<workspace-slug>/opencode-runner.env` (0600). Never print the password.
 Password travels only in a curl stdin config (`curl -K -`); never in argv, so
@@ -24,7 +26,10 @@ flag wins; no lane-file default). `OPENCODE_RUNNER_VARIANT` sets the default var
 flag wins, then lane file `.variant`; empty omitted). Model is required for
 both fetch and run (lane file supplies agent/variant only, never model); missing model exits 64. `OPENCODE_RUNNER_WAIT_TIMEOUT`
 (default 600) is the single deadline for fast-path wait POST plus fallback
-poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
+poll. `OPENCODE_RUNNER_MAX_SESSION_SEC` (default 3600) is a hard max
+session age: the effective deadline is `min(WAIT_TIMEOUT, MAX_SESSION_SEC)`
+even when the caller timeout is larger (invalid/non-positive cap falls
+back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
 `OPENCODE_RUNNER_LOCK_DIR` (default `$TMPDIR` or `/tmp`) holds per-repo
 `flock -n` locks. `OPENCODE_EXEC_STATE` (default
 `<platform-root>/.opencode-exec`) holds dispatch log + last-run files.
@@ -46,28 +51,44 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   with the `build` agent (shell allowed) to fetch and safe-attach
   `opencode/<ticket>`. `--ticket` is required: every run first fetches the repo, then runs
   a mandatory main-dir prep session at the clone dir (fetch origin, clean
-  check, safe-attach to `opencode/<ticket>` from [ref or BASE derived from origin/HEAD]; returns to BASE before attaching when the tree is clean, so a stale ticket branch cannot wedge the next run; BLOCKED
+  check, safe-attach to `opencode/<ticket>` from [ref or BASE derived from origin/HEAD]; returns to BASE before attaching when the tree is clean, so a stale ticket branch cannot wedge the next run; blocked marker
   on dirty | wrong-branch (BASE checkout fails) | branch-has-commits), then sessions in the main
   checkout, sets model+variant, sets the lane agent, prompts the lane-header
-  task, waits, prints the final assistant message + session diff. Holds the
+  task, waits, prints the final assistant message + session diff. The run
+  diff is best-effort-with-warning: a `fetch_diff` failure prints a loud
+  `WARN: diff unavailable` naming session + dir on stderr and the run
+  continues — except `--no-push` runs, where the diff is the deliverable
+  and a diff failure exits nonzero. (Contrast `review-handoff` below,
+  which is fail-closed on diff failure.) Holds the
   per-repo lock. Logs one TSV line plus last-run. The build task session
   leaves changes uncommitted; then `build`/`build-fallback` runs a second
-  commit+push session in the same clone (agent `build`): stage all, commit
-  `"<lane>(<ticket>): <summary>"`, push `git push origin opencode/<ticket>`
-  (never `HEAD`). The push prompt
+  finish session in the same clone (agent `build`) whose prompt NEVER asks
+  the model to stage/commit/push: leave changes uncommitted, end with the
+  done marker (sha optional, ignored if present). The finish prompt
   refuses a wrong branch (not `opencode/<ticket>`, or `dev`/`main`/`production`)
-  and empty changes (replies `no changes`, skipped cleanly). The wrapper
-  verifies the push reply carries `opencode/<ticket>` plus the new SHA;
-  otherwise it prints `BLOCKED push` and exits nonzero. After a verified push
+  and empty changes (marker `status=blocked reason=no-changes`, skipped cleanly). On a done
+  marker the wrapper enforces marker branch == `opencode/<ticket>`, takes
+  status/branch only from the strict marker final line, then runs the
+  scripted-commit helper itself in the local clone
+  (`OPENCODE_REMOTE_LOCAL_CLONE_DIR`, default the clone dir path when the
+  runner shares this filesystem): stage, credential-scan, commit
+  `"<lane>(<ticket>): sabo dispatch"`, push (never force). Helper outcomes:
+  `0` pushed sha verified == remote ref; `10` no-changes; `21`
+  credential-blocked (nonzero, loud, finish reply preserved);
+  `22` wrong-branch blocked; `23` push-failed error naming the local sha.
+  A model-claimed marker sha is IGNORED (stale sha never trusted).
+  Otherwise it prints `BLOCKED push`/`ERROR` and exits nonzero. After a verified push
   the local wrapper calls `scripts/pr-create.sh --repo <repo> --base dev
   --head opencode/<ticket>` (never `production`; never merge; never tag) with
   the `## Agents & models` footer; an existing PR for the head is reused and
   its URL reported. Stdout and the dispatch log carry the branch SHA + PR URL.
   Audits/architect never push (read-only `plan` agent). `--no-push` suppresses
-  push+PR for any lane (diagnostic runs). Remote build output still uses the branch/PR
+  finish+push+PR for any lane (diagnostic runs). Remote build output still uses the branch/PR
   handoff (remote never merges).
 - `review-handoff`: prints final assistant text + raw diff for a session id,
   then local `git apply` + local review commands. Never applies or merges.
+  Fail-closed on diff failure (nonzero, no local-apply hints) — unlike the
+  `run` diff above, which is best-effort-with-warning except for `--no-push`.
 - Merge path: `scripts/pr-merge.sh <owner/repo> <pr>` (stamps Reviewer from
   `opencode/models/review.json`, refuses `production` base and any base outside
   `PR_MERGE_ALLOWED_BASES` (default `dev`), never tags).
@@ -86,7 +107,8 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   `POST /api/session/{id}/agent` `{agent:"build"|"plan"}` (agent from lane
   file; fetch uses `build`), then `POST /api/session/{id}/prompt`
   `{text}` (flat, no wrapper) where text is the lane header (lane, agent,
-  model, variant, ticket, task-class plus build-may-edit/commit or
+  model, variant, ticket, task-class plus build-may-edit (never
+  stage/commit/push yourself; wrapper scripted-pushes post-session) or
   plan-readonly rules) plus the task. Audits/architect run sessions are
   forced to `plan` even when the lane file declares `build`; fetch and
   main-dir prep sessions always use `build` (shell allowed).
@@ -98,6 +120,13 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   assistant reply (finish stop/completed or status completed with non-empty
   text; finish tool-calls and streaming partials ignored); on single-deadline
   timeout die with the session id. Never loops forever. Shared by fetch and run via `wait_session`.
+  The deadline is capped by `OPENCODE_RUNNER_MAX_SESSION_SEC` (default
+  3600). On timeout or pending-permission abort, `wait_session` calls
+  `POST /api/session/{id}/interrupt` (`api_interrupt_session`, same Basic
+  auth via curl `-K -` stdin), then verifies with `GET /api/session/{id}`:
+  a failed interrupt call or a still-running session is loud on stderr
+  (`interrupt sent but session still running`), and the return stays the
+  original nonzero timeout/abort code — never converted to success.
 - Model required for both fetch and run (no lane-file default; lane file
   supplies agent/variant only): `--model providerID/id` (or
   `OPENCODE_RUNNER_MODEL`; flag wins). Missing model exits 64. After each
@@ -123,6 +152,27 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   .../permission/{id}/reply` `{decision:once|always|reject}`, `POST
   .../form/{id}/reply` `{answer:{...}}`,
   `DELETE .../form/{id}?message=...`.
+- Scripted commit (`scripts/scripted-commit.sh`, sourced by both wrappers):
+  `scripted_commit_push <dir> <expected-branch> <ticket> <message>` stages
+  (`git add -A`), then runs BOTH credential scans. (1) Staged pre-commit
+  scan, BEFORE commit — scanner 1 sibling `check-brief-secrets.sh` fed the
+  staged diff on stdin, scanner 2 `gitleaks` ONLY if on PATH
+  (version-defensive: `detect --source <staged-diff>` with
+  `--no-git`/`--redact` only when the installed version's help advertises
+  them; absent gitleaks logged + skipped). (2) Post-commit range scan,
+  before push (`gitleaks` only, if on PATH): `gitleaks git
+  --log-opts=<base>..HEAD` (version-defensive `--redact`, or `detect
+  --no-git` on the range diff when `git --log-opts` is not advertised),
+  where `<base>` resolves in order: recorded
+  `branch.<expected-branch>.opencodeBase` (to its remote ref/sha) →
+  `@{upstream}` → `origin/<expected-branch>` → `origin/HEAD` default base
+  (`symbolic-ref refs/remotes/origin/HEAD`) → git empty tree (last resort
+  only). Then it pushes `origin <branch>` (never force). Codes: `0` pushed
+  (sha only on stdout), `10` no-changes, `21` credential-blocked — two
+  shapes: staged-block (no commit created, tree left dirty unstaged) and
+  range-block (local commit kept unpushed, tree clean) — `22` wrong-branch,
+  `23` push-failed (local commit kept, sha printed), `24` other.
+  Scanner(s)/range ran are logged to stderr.
 - `GET /api/session/{id}/message?order=desc&limit=10` (newest first; the
   first assistant message wins)
 - `GET /api/vcs/diff?location[directory]=<dir>&mode=working` (directory
@@ -141,6 +191,47 @@ poll. `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
   `risk` column) plus per-ticket `last-run.txt` with the session id.
 
 Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
+
+## Machine final line, interrupt, max age (audit-p0 G6; sha optional G7)
+
+- Gated sessions (fetch, main-dir prep, finish) carry a wrapper-appended
+  instruction: the reply's last non-empty line (trailing blank/CR-only
+  lines ignored) must be exactly one of
+  `SABO_RESULT status=done branch=<branch> [sha=<40hex>]` or
+  `SABO_RESULT status=blocked reason=<single-token-no-spaces>` (exact key
+  order, single spaces, nothing after the final line). The sha field is
+  OPTIONAL (present only in 40hex shape when given) and is IGNORED at the
+  finish/push site — the wrapper verifies the scripted pushed sha against
+  the remote ref itself, never a model-claimed sha. `parse_final_result`
+  accepts only that last non-empty line; a marker on any earlier line
+  (prose after it, or inside a fenced block) does not match. Malformed
+  markers (short sha, extra tokens, wrong order) do not match. Status comes only from
+  the marker — prose mentioning blocked elsewhere is ignored; the old
+  substring classification is gone. No marker is a hard error:
+  `require_final_result` saves the full reply to
+  `<state>/<ticket-or-session>-transcript.txt`, names the path on stderr
+  with `no machine final line`, and the exit stays nonzero.
+- Post-hoc verification: prep still verifies the reported main
+  checkout path (from the reply body) and marker branch; finish verifies
+  marker branch == `opencode/<ticket>`, then the scripted push runs and
+  its pushed sha (helper stdout) must == remote
+  ref before opening/reusing the dev PR. No-changes is encoded as
+  `status=blocked reason=no-changes` (finish marker) or helper exit `10`.
+  The old `classify_push_reply` model-commit semantics are removed: status
+  comes from the marker parse, push outcome from the helper result.
+  Fetch validates the marker format
+  and still extracts the `/workspace/...` path from the body.
+- Not marker-gated (deliberate): the main build task session and
+  `review-handoff` only hand off text/diff — no downstream success
+  classification depends on them, plan lanes cannot produce a git SHA
+  (read-only, no shell), and the finish session is the delivery gate.
+- Timeout/abort interrupt: `POST /api/session/{id}/interrupt`, then
+  `GET /api/session/{id}` state verification (see wait bullet above).
+- Hard max session age: `OPENCODE_RUNNER_MAX_SESSION_SEC` (default 3600)
+  caps the effective wait deadline at `min(caller, cap)`. Concurrency:
+  the runner is still one session at a time by dispatch design (per-repo
+  `flock -n` lock, serial fetch → prep → build → push); no queue is
+  invented here — a remote concurrency cap remains a separate item.
 
 ## Offline tests
 
@@ -161,16 +252,24 @@ slash-split plus variant omit/include plus precedence plus invalid rejection
 plus required-model gates plus allowlist, agent body/POST plus lane
 derivation plus exact build/plan headers, mandatory main-dir prep (branch
 naming, ref default, fixed prompt, path + branch parse + verify, BLOCKED
-dirty/wrong-branch aborts, prep-before-build order, build-task no-commit suffix) plus push delivery (summary/title/prompt exact, build-only push, --no-push suppress, production base refused, reply classify, SHA extract, SHA+PR URL in stdout and log, head-unchanged skips PR, BLOCKED push nonzero) plus
+dirty/wrong-branch aborts, prep-before-build order, build-task no-commit suffix) plus scripted delivery (finish prompt exact + no model git add/commit/push grep proof, build-only finish, --no-push suppress, production base refused, marker parse with optional sha, SHA+PR URL in stdout and log, head-unchanged skips PR, BLOCKED push nonzero, real-helper local-clone integration: no-sha marker pushed+verified vs tip, stale marker sha ignored, planted credential blocked) plus
 per-repo slug/lock plus second-holder fail-fast, dispatch-log exact lines plus
-last-run exact content, and review-handoff final/diff/apply/review hints.
+last-run exact content, and review-handoff final/diff/apply/review hints,
+plus G6 interrupt-on-timeout/abort (stub-log POST interrupt before GET
+verify, interrupt-failure stays nonzero, still-running is loud), max-age
+cap, and SABO_RESULT final-line parsing (marker wins over prose, blocked
+marker, malformed/short-sha/extra-token/wrong-order rejected, prose-only
+transcript hard error at fetch/push sites).
 Tests force `OPENCODE_RUNNER_ENV=/nonexistent`
 and unset the password so they can never hit the real runner.
 
 ## Dispatch rule
 
 Remote runner is priority for task work when `health` passes (2 attempts x
-5s). Remote build sessions have no global cap; remote runs build/build-fallback plus the read-only audits/architect lanes (plan agent). Local
+5s). Remote build sessions are capped by the hard max session age
+(`OPENCODE_RUNNER_MAX_SESSION_SEC`, default 3600) and interrupted on
+timeout/abort; the runner stays one session at a time by dispatch design
+(per-repo lock, serial flow — no queue). Remote runs build/build-fallback plus the read-only audits/architect lanes (plan agent). Local
 opencode stays max 1 globally, max 1 per repo. Fallback to local only on
 unreachable/auth failure. Never run both as priority for one ticket. Local
 path: `scripts/executor-mode.sh ensure-local`, then local opencode CLI

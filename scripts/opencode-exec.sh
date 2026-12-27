@@ -13,6 +13,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/conf-lib.sh"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
+# shellcheck source=owner-confirm.sh
+. "$SCRIPT_DIR/owner-confirm.sh"
+# shellcheck source=scripted-commit.sh
+. "$SCRIPT_DIR/scripted-commit.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -51,9 +55,13 @@ options:
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
                            review|platform|architecture|planning|design|unknown
                            (default: unknown); recorded in last-run and log
-  --owner-confirmation <text> owner evidence text authorizing a HIGH-risk
-                          brief (scripts/check-brief-risk.sh); required when
-                          the brief classifies HIGH, recorded in last-run only
+  --owner-confirmation <reference> verified GitHub reference authorizing a
+                          HIGH-risk brief (scripts/check-brief-risk.sh):
+                          https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>
+                          (or .../pull/<n>#...) or <owner>/<repo>#<n>; verified
+                          via scripts/owner-confirm.sh against the --dir repo,
+                          free text refused; required when the brief
+                          classifies HIGH, recorded in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
   --preflight             also run scripts/executor-preflight.sh --dir <main-dir>
                           before dispatch (opt-in; same as
@@ -246,11 +254,17 @@ dr_reason_presence_ok "opencode-exec:" exec "$NEEDS_REASON" "$ARCHITECT_REASON" 
 # and never blocks the post-run branch restore; child repo checks stay
 # strict. Both the pre-dispatch gate and the post-run restore check use
 # this helper so a dirty ATTENTION.md at the platform root still restores
-# the branch after a run.
+# the branch after a run. Fail closed (E1): on git status failure this
+# returns nonzero with empty output; callers propagate it distinctly
+# (pre-exec gate refuses; restore paths treat the tree as dirty/unknown).
+# The ATTENTION/RISK-LOG exemption applies only to successful output.
 dirty_lines() {
   local _d="${1:-$REAL_DIR}"
-  local _out
-  _out="$(git -C "$_d" status --porcelain 2>/dev/null || true)"
+  local _out _rc=0
+  _out="$(git -C "$_d" status --porcelain 2>/dev/null)" || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    return "$_rc"
+  fi
   if [ "$_d" = "$(cd "$ROOT" && pwd -P)" ]; then
     _out="$(printf '%s\n' "$_out" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
   fi
@@ -269,12 +283,45 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
 fi
 
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
-# scan; HIGH requires --owner-confirmation (recorded in last-run only).
-# The remote path (remote-opencode-exec.sh) is intentionally NOT wired v1.
+# scan; HIGH requires a verified --owner-confirmation GitHub reference
+# (recorded in last-run only). The remote path (remote-opencode-exec.sh)
+# runs the same classification beside its secret scan (audit-p0 G5).
 CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
 [ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
 if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
   die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
+fi
+# Owner/repo from the dispatch dir origin URL (https or ssh form; a
+# local-path remote contributes its owner/repo tail). Empty when
+# underivable.
+dispatch_repo_of() { # <dir>
+  local _r=""
+  _r="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+  _r="${_r%.git}"
+  _r="${_r%/}"
+  case "$_r" in
+    *://*) _r="${_r#*://*/}" ;;
+    *@*:*) _r="${_r#*:}" ;;
+  esac
+  case "$_r" in
+    */*) ;;
+    *) printf ''; return 0 ;;
+  esac
+  case "$_r" in
+    /*) _r="$(printf '%s' "$_r" | awk -F/ '{print $(NF-1)"/"$NF}')" ;;
+  esac
+  if [[ "$_r" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    printf '%s' "$_r"
+  fi
+}
+# Verify-always: a supplied --owner-confirmation (any risk level) must be
+# a verified GitHub reference for the dispatch-dir repo before launch;
+# free text and unverifiable references die 64 here.
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_repo="$(dispatch_repo_of "$REAL_DIR")"
+  [ -n "$_confirm_repo" ] || die "cannot determine repo for verification in $REAL_DIR (git remote get-url origin); refusing --owner-confirmation unverified for ticket $TICKET"
+  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_repo" \
+    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $_confirm_repo)"
 fi
 RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
 RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
@@ -283,7 +330,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<evidence-text>' with owner approval evidence to confirm before dispatch"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' with a verified GitHub reference before dispatch (free text refused)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
@@ -348,8 +395,11 @@ check_branch_base() {
 }
 # Dirty-tree gate: at the platform root, live orchestrator state
 # (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
-# checks stay strict.
-_dirty_tree="$(dirty_lines "$REAL_DIR")"
+# checks stay strict. A failed git status (E1) refuses fail-closed.
+_dirty_rc=0
+_dirty_tree="$(dirty_lines "$REAL_DIR")" || _dirty_rc=$?
+[ "$_dirty_rc" -eq 0 ] \
+  || die "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
 if [ -n "$_dirty_tree" ]; then
   die "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
 fi
@@ -361,8 +411,11 @@ BRANCH_CREATED=0
 # (tree-clean, as post-run restore) and deletes a branch this run created.
 restore_on_preexec_fail() {
   trap - EXIT
-  local _target="${START_BRANCH:-$BASE}"
-  if [ -z "$(dirty_lines "$REAL_DIR")" ]; then
+  local _target="${START_BRANCH:-$BASE}" _dl_rc=0 _dl_out=""
+  # E1: a failed git status is dirty/unknown here too: never check out
+  # over a tree whose state could not be read.
+  _dl_out="$(dirty_lines "$REAL_DIR")" || _dl_rc=$?
+  if [ "$_dl_rc" -eq 0 ] && [ -z "$_dl_out" ]; then
     git -C "$REAL_DIR" checkout --quiet "$_target" 2>/dev/null || true
   fi
   if [ "$BRANCH_CREATED" = "1" ]; then
@@ -386,16 +439,17 @@ else
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
 
-# Brief backstop: the wrapper already synced, so restate the mandate plus
-# return-to-base as the last step, so the main dir rests on the default
-# branch afterwards. The footer is agent-aware: build executors commit;
-# read-only plan agents must not touch the tree.
+# Brief backstop: the wrapper already synced. The footer is agent-aware:
+# build executors leave changes UNCOMMITTED (the wrapper stages/scans/
+# commits/pushes post-session via scripted-commit.sh, audit-p0 G7);
+# read-only plan agents must not touch the tree. The wrapper restores
+# the base branch afterwards in both cases.
 if [ "$AGENT" = "plan" ]; then
   TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
 elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: commit on $BRANCH and push $BRANCH to origin; if package.json or package-lock.json differ from $BASE, run npm ci before tests; last step returns the checkout to $BASE; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
+  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
 else
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: commit on $BRANCH and push $BRANCH to origin; if package.json or package-lock.json differ from $BASE, run npm ci before tests; last step returns the checkout to $BASE.]"
+  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
@@ -468,26 +522,221 @@ cd "$REAL_DIR"
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
+# Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6): after a successful
+# (exit 0) review-lane run (lane review|review-fallback, agent plan), append
+# one ok row to <state>/review-outcomes.tsv binding ticket + executed model
+# to the dispatch-dir HEAD at completion (captured BEFORE branch restore,
+# which would move HEAD). Nonzero runs write nothing; build/other lanes
+# write nothing. Append failure only warns on stderr: the review already
+# happened, so it must never fail the dispatch itself or mask rc.
+if [ "$rc" -eq 0 ] && [ "$AGENT" = "plan" ]; then
+  case "$LANE" in
+    review|review-fallback)
+      _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+      _outcome_file="$STATE_ROOT/review-outcomes.tsv"
+      if [ -n "$_outcome_sha" ]; then
+        if [ ! -f "$_outcome_file" ]; then
+          printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
+            || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
+        fi
+        if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "ok" "$MODEL" "$LANE" \
+            >>"$_outcome_file" 2>/dev/null; then
+          echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
+        fi
+      else
+        echo "opencode-exec: WARN: could not resolve HEAD in $REAL_DIR; review outcome for ticket $TICKET not recorded" >&2
+      fi
+      ;;
+  esac
+fi
+# Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
+# with exec rc==0 leave changes uncommitted; the wrapper now stages,
+# credential-scans, commits with the deterministic template, and pushes
+# via scripted-commit.sh. Outcomes: 0/10 proceed to the restore flow
+# below; 21 credential-blocked skips the stash (credential material must
+# not enter stash history silently: ledger row BLOCKED-CREDENTIAL, tree
+# left dirty unstaged on the ticket branch, wrapper exit 1 when rc==0);
+# 22 wrong-branch / 23 push-failed / other fall through to the existing
+# dirty-finish handling for leftovers (23: tree is clean post-commit so
+# restore proceeds). Wrapper exit mapping (should-fix 3): when exec rc==0
+# the wrapper exits with the helper code for 22/23/24 (21 keeps its
+# existing exit-1 semantics; a nonzero exec rc always wins). A 21 from
+# the helper's post-commit gitleaks range scan needs no unstage step
+# (already committed): it takes the same no-stash credential-blocked
+# handling (BLOCKED-CREDENTIAL ledger row when the tree is dirty), the
+# local commit stays unpushed on the ticket branch, and the wrapper
+# exits 1. Plan lanes never call the helper. The exempt-aware
+# dirty_lines gate keeps platform-root ATTENTION/RISK-LOG-only dirt out
+# of the helper (the helper itself re-applies the same exemption at the
+# platform root before staging).
+_credential_blocked=0
+_scripted_exit=0
+if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
+  _pre_rc=0
+  _pre_dirty="$(dirty_lines "$REAL_DIR")" || _pre_rc=$?
+  if [ "$_pre_rc" -eq 0 ] && [ -n "$_pre_dirty" ]; then
+    _sc_err=""
+    _sc_out=""
+    _sc_rc=0
+    _sc_err="$(mktemp 2>/dev/null || true)"
+    if [ -n "$_sc_err" ]; then
+      _sc_out="$(scripted_commit_push "$REAL_DIR" "$BRANCH" "$TICKET" "$(scripted_commit_message_of "$LANE" "$TICKET")" 2>"$_sc_err")" || _sc_rc=$?
+      cat "$_sc_err" >&2 2>/dev/null || true
+      rm -f "$_sc_err"
+    else
+      scripted_commit_push "$REAL_DIR" "$BRANCH" "$TICKET" "$(scripted_commit_message_of "$LANE" "$TICKET")" >/dev/null || _sc_rc=$?
+    fi
+    case "$_sc_rc" in
+      0)
+        echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET" >&2 ;;
+      10) ;;
+      21)
+        _credential_blocked=1
+        _scripted_exit=1
+        echo "opencode-exec: FAIL: credential scan blocked scripted commit for ticket $TICKET on $BRANCH; staged-scan block leaves tree dirty unstaged, range-scan block leaves its local commit unpushed (no stash either way); wrapper exit 1 (exec rc 0)" >&2 ;;
+      22)
+        _scripted_exit=22
+        echo "opencode-exec: FAIL: scripted commit wrong-branch (exit 22) for ticket $TICKET; falling through to dirty-finish handling for leftovers; wrapper exit 22 (exec rc 0)" >&2 ;;
+      23)
+        _scripted_exit=23
+        echo "opencode-exec: FAIL: scripted push failed (exit 23) for ticket $TICKET; local commit ${_sc_out:-unknown} on $BRANCH exists, tree clean post-commit, restore proceeds; wrapper exit 23 (exec rc 0)" >&2 ;;
+      24)
+        _scripted_exit=24
+        echo "opencode-exec: FAIL: scripted commit failed (exit 24) for ticket $TICKET; falling through to dirty-finish handling for leftovers; wrapper exit 24 (exec rc 0)" >&2 ;;
+      *)
+        echo "opencode-exec: WARN: scripted commit failed (exit $_sc_rc) for ticket $TICKET; falling through to dirty-finish handling for leftovers" >&2 ;;
+    esac
+  fi
+fi
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.
 _restored_current="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
-_restored_dirty="$(dirty_lines "$REAL_DIR")"
+_dirty_status_rc=0
+_restored_dirty="$(dirty_lines "$REAL_DIR")" || _dirty_status_rc=$?
 RESTORE_BRANCH="${START_BRANCH:-$BASE}"
 case "$RESTORE_BRANCH" in
   ""|opencode/*) RESTORE_BRANCH="$BASE" ;;
 esac
+# E1: a failed post-run git status is dirty/unknown, never clean.
+if [ "$_dirty_status_rc" -ne 0 ]; then
+  echo "opencode-exec: WARN: git status failed (exit $_dirty_status_rc) in $REAL_DIR after run; treating tree as dirty/unknown" >&2
+  _restored_dirty="git-status-failed"
+fi
+# E4 dirty finish: stash the leftovers under the ticket ID, ledger the
+# strand, and file an ACTION ticket, so a half-finished run never blocks
+# the repo silently until a human notices a warning. Executor exit code
+# is preserved exactly in every branch below (ledger/ticket/stash
+# failures warn only). The platform-root ATTENTION/RISK-LOG exemption
+# already ran inside dirty_lines, so exempt-only dirt never stashes.
+dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
+  local _f="$STATE_ROOT/tickets/$TICKET-dirty-finish.md"
+  mkdir -p "$STATE_ROOT/tickets" || return 1
+  {
+    printf '# ACTION dirty-finish ticket=%s\n\n' "$TICKET"
+    printf 'Kind: ACTION\nTicket: %s\nDir: %s\nBranch: %s\nRestore branch: %s\nStash: %s\n\n' \
+      "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$RESTORE_BRANCH" "$1"
+    printf '%s\n\n%s\n' "$2" "$3"
+  } >"$_f"
+}
+dirty_finish_ticket() { # <stash_ref>
+  local _ref="$1" _bin="${OPENCODE_EXEC_TICKET_BIN:-$ROOT/scripts/ticket.sh}"
+  local _tok _summary _action _t_rc=0 _t_out=""
+  _tok="$(printf '%s' "${REPO_LOG:-platform}" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_')"
+  [ -n "$_tok" ] || _tok="platform"
+  _summary="dirty-finish ticket=$TICKET stash=$_ref"
+  if [ "$_ref" = "BLOCKED-CREDENTIAL" ]; then
+    # Credential-blocked (G7): name blocked file PATHS only, never values.
+    _blocked_paths="$(printf '%s\n' "${_restored_dirty:-}" | sed 's/^...//' | paste -sd' ' - 2>/dev/null || true)"
+    _action="Credential scan blocked the scripted commit for ticket $TICKET in $REAL_DIR; no commit, no stash (credential material must not enter stash history). Blocked file paths: ${_blocked_paths:-unknown}. Tree left dirty unstaged on branch ${_restored_current:--}. Inspect those files, remove the credential material yourself, then rerun or commit manually; restore branch $RESTORE_BRANCH only once the tree is clean."
+  elif [ "$_ref" = "FAILED" ]; then
+    _action="Dirty finish for ticket $TICKET in $REAL_DIR; stash FAILED. Inspect manually (git -C $REAL_DIR status), commit or stash the changes, then restore branch $RESTORE_BRANCH."
+  else
+    _action="Dirty finish for ticket $TICKET in $REAL_DIR stashed as $_ref. Restore with: git -C $REAL_DIR stash apply $_ref; inspect, commit or drop, then restore branch $RESTORE_BRANCH."
+  fi
+  if [ -x "$_bin" ]; then
+    _t_out="$(bash "$_bin" new --category ACTION --repo "$_tok" --branch "${_restored_current:--}" --summary "$_summary" --action "$_action" 2>&1)" || _t_rc=$?
+    if [ "$_t_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: dirty-finish ACTION ticket creation failed (exit $_t_rc) for ticket $TICKET: $_t_out; executor exit preserved" >&2
+      dirty_finish_ticket_file "$_ref" "$_summary" "$_action" \
+        || echo "opencode-exec: WARN: dirty-finish ticket file fallback also failed for ticket $TICKET; executor exit preserved" >&2
+    fi
+  else
+    dirty_finish_ticket_file "$_ref" "$_summary" "$_action" \
+      || echo "opencode-exec: WARN: dirty-finish ticket file failed for ticket $TICKET; executor exit preserved" >&2
+  fi
+}
+if [ -n "$_restored_dirty" ]; then
+  _df_ts="$(date +%s)"
+  _df_iso="$(date -u -d "@$_df_ts" +%FT%TZ 2>/dev/null || date -u +%FT%TZ)"
+  if [ "$_dirty_status_rc" -eq 0 ]; then
+    _df_files="$(printf '%s\n' "$_restored_dirty" | grep -c . || true)"
+  else
+    _df_files=-1
+  fi
+  _stash_rc=0
+  # Platform root (same condition as dirty_lines exemption): exempt
+  # ATTENTION.md/RISK-LOG.md stay in the tree untouched, never swept
+  # into the dirty-finish stash; all other dirt (tracked + untracked)
+  # is stashed as before. Non-root behavior unchanged.
+  if [ "$_credential_blocked" = "1" ]; then
+    # G7 credential-blocked: do NOT stash. Sentinel rc keeps the tree
+    # dirty below (no branch restore), ledger ref is BLOCKED-CREDENTIAL.
+    _stash_rc=21
+    _stash_ref="BLOCKED-CREDENTIAL"
+  elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
+  else
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" >/dev/null 2>&1 || _stash_rc=$?
+  fi
+  if [ "$_credential_blocked" = "1" ]; then
+    :
+  elif [ "$_stash_rc" -eq 0 ]; then
+    _stash_ref="$(git -C "$REAL_DIR" rev-parse 'stash@{0}' 2>/dev/null || true)"
+    [ -n "$_stash_ref" ] || _stash_ref="unknown"
+  else
+    _stash_ref="FAILED"
+  fi
+  _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
+  if [ ! -f "$_df_ledger" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc\n' >"$_df_ledger" 2>/dev/null \
+      || echo "opencode-exec: WARN: could not create dirty-finish ledger $_df_ledger for ticket $TICKET; executor exit preserved" >&2
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc" \
+      >>"$_df_ledger" 2>/dev/null; then
+    echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
+  fi
+  dirty_finish_ticket "$_stash_ref"
+  if [ "$_credential_blocked" = "1" ]; then
+    echo "opencode-exec: FAIL: credential-blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=BLOCKED-CREDENTIAL); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove credential material from the blocked files, then commit manually and restore $RESTORE_BRANCH" >&2
+  elif [ "$_stash_rc" -eq 0 ]; then
+    echo "opencode-exec: WARN: dirty finish for ticket $TICKET in $REAL_DIR stashed as $_stash_ref; restoring branch $RESTORE_BRANCH" >&2
+    _restored_dirty=""
+  else
+    echo "opencode-exec: WARN: checkout left on ${_restored_current:-detached HEAD} in $REAL_DIR (uncommitted changes after run); dirty-finish stash failed — commit, stash, or check out manually before the next dispatch" >&2
+  fi
+fi
 if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
   _restore_rc=0
   git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
   if [ "$_restore_rc" -ne 0 ]; then
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
+    # Preserve a nonzero executor rc (restore failure must not mask it);
+    # rc==0 still surfaces the restore failure, or the G7 scripted
+    # outcome (22/23/24 via _scripted_exit; credential-blocked never
+    # reaches restore because the tree stays dirty).
+    if [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
+    if [ "$_scripted_exit" -ne 0 ]; then
+      exit "$_scripted_exit"
+    fi
     exit 1
   fi
-elif [ -n "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
-  # Dirty finish (normal for build agents): restore skipped, but never
-  # silent — the next dispatch would otherwise die on an unexplained
-  # dirty tree / wrong branch. Executor exit code is preserved.
-  echo "opencode-exec: WARN: checkout left on ${_restored_current:-detached HEAD} in $REAL_DIR (uncommitted changes after run); branch restore skipped — commit, stash, or check out manually before the next dispatch" >&2
+fi
+if [ "$rc" -eq 0 ] && [ "$_scripted_exit" -ne 0 ]; then
+  exit "$_scripted_exit"
 fi
 exit "$rc"

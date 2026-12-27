@@ -233,6 +233,133 @@ has "network-rc-fail" "$TMP/out" "network-preflight"
 has "network-rc-detail" "$TMP/out" "executor-preflight.sh failed (exit 9)"
 lacks "network-no-network-claim" "$TMP/out" "executor-preflight.sh --network"
 
+# 17. Token-scope (G4): offline default adds WARN skipped line, exit 0.
+FIX="$TMP/fix-token-offline"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+eq "token-offline-exit" "$rc" "0"
+has "token-offline-warn" "$TMP/out" "token-scope"
+has "token-offline-skipped" "$TMP/out" "skipped (offline); run doctor.sh --network"
+
+# 18. Token-scope (G4): --network with stubbed writer FAIL -> doctor FAIL exit 1.
+FIX="$TMP/fix-token-fail"; make_fixture "$FIX" match
+cat >"$TMP/writer-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+snap=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --snapshot) snap="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+{
+  printf '# token-scope\t1\n'
+  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
+  printf '1234567890\tFAIL\tclassic\tadmin:org\n'
+} >"$snap"
+echo "token-scope: FAIL kind=classic bad_scopes=admin:org"
+exit 1
+EOF
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-fail.sh" \
+  OPENCODE_EXEC_STATE="$FIX/state" "$REAL_BASH" "$DOCTOR" --network \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "token-network-fail-exit" "$rc" "1"
+has "token-network-fail-check" "$TMP/out" "token-scope"
+has "token-network-fail-detail" "$TMP/out" "admin:org"
+
+# 19. Token-scope (G4): writer transport exit 4 -> doctor WARN, exit 0.
+FIX="$TMP/fix-token-transport"; make_fixture "$FIX" match
+printf '#!/usr/bin/env bash\necho "token-scope-check: no agent token configured" >&2\nexit 4\n' \
+  >"$TMP/writer-none.sh"
+chmod +x "$TMP/writer-none.sh"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-none.sh" \
+  OPENCODE_EXEC_STATE="$FIX/state" "$REAL_BASH" "$DOCTOR" --network \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "token-network-transport-exit" "$rc" "0"
+has "token-network-transport-warn" "$TMP/out" "token-scope check unavailable"
+if grep -qE '^FAIL[[:space:]]+token-scope' "$TMP/out"; then
+  bad "token-network-transport-not-fail"
+else
+  ok "token-network-transport-not-fail"
+fi
+
+# 19b. Token-scope (G4 residual): TOKEN_SCOPE_SNAPSHOT_FILE override is
+# honoured by doctor identically to dispatch-guard (custom path written +
+# read back; default state path untouched).
+FIX="$TMP/fix-token-override"; make_fixture "$FIX" match
+CUSTOM_SNAP="$TMP/custom-scope.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-fail.sh" \
+  TOKEN_SCOPE_SNAPSHOT_FILE="$CUSTOM_SNAP" OPENCODE_EXEC_STATE="$FIX/state" \
+  "$REAL_BASH" "$DOCTOR" --network >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "token-override-exit" "$rc" "1"
+if [ -f "$CUSTOM_SNAP" ]; then ok "token-override-written"; else bad "token-override-written (missing $CUSTOM_SNAP)"; fi
+if [ ! -e "$FIX/state/token-scope.tsv" ]; then ok "token-override-default-untouched"; else bad "token-override-default-untouched ($FIX/state/token-scope.tsv exists)"; fi
+has "token-override-detail" "$TMP/out" "admin:org"
+
+# 20. Runner URL scheme (F6): unset OPENCODE_RUNNER_URL = no check/noise.
+FIX="$TMP/fix-runner-unset"; make_fixture "$FIX" match
+rc=0
+env -u OPENCODE_RUNNER_URL PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-unset-exit" "$rc" "0"
+lacks "runner-unset-no-check" "$TMP/out" "runner-url-scheme"
+
+# 21. Loopback http -> PASS line.
+FIX="$TMP/fix-runner-loopback"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://127.0.0.1:4096" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-loopback-exit" "$rc" "0"
+has "runner-loopback-pass" "$TMP/out" "runner-url-scheme"
+if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-loopback-status-pass"; else bad "runner-loopback-status-pass"; fi
+
+# 22. Non-loopback http without opt-in -> WARN naming the opt-in var.
+FIX="$TMP/fix-runner-http"; make_fixture "$FIX" match
+rc=0
+env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
+  OPENCODE_RUNNER_URL="http://runner.example:4096" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-http-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-http-warn"; else bad "runner-http-warn"; fi
+has "runner-http-names-optin" "$TMP/out" "OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1"
+
+# 23. Non-loopback https -> PASS.
+FIX="$TMP/fix-runner-https"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="https://runner.example:4096" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-https-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-https-pass"; else bad "runner-https-pass"; fi
+
+# 24. Non-loopback http with OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 -> PASS.
+FIX="$TMP/fix-runner-optin"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://runner.example:4096" \
+  OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-optin-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-optin-pass"; else bad "runner-optin-pass"; fi
+
+# 25. Malformed URL -> WARN malformed.
+FIX="$TMP/fix-runner-malformed"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="runner.example:4096" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-malformed-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-malformed-warn"; else bad "runner-malformed-warn"; fi
+has "runner-malformed-detail" "$TMP/out" "malformed OPENCODE_RUNNER_URL"
+
+# 26. 0.0.0.0 is non-loopback (aligned with remote gate) -> WARN on http.
+FIX="$TMP/fix-runner-zero"; make_fixture "$FIX" match
+rc=0
+env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
+  OPENCODE_RUNNER_URL="http://0.0.0.0:4096" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "runner-zero-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-zero-warn"; else bad "runner-zero-warn"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

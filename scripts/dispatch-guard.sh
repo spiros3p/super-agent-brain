@@ -7,7 +7,7 @@
 #   dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>
 #     [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>]
 #     [--architect-reason <text> | --flagship-reason <text>] [--batch]
-#     [--agent <a>] [--owner-confirmation <text>]
+#     [--agent <a>] [--owner-confirmation <reference>]
 # Rules enforced (see ROUTING.md lane resolution):
 #   * lane file must exist in <root>/opencode/models/<lane>.json
 #   * model/agent are lane-derived: --agent always rejected; --model rejected
@@ -51,8 +51,8 @@ PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
 
 usage() {
   cat <<EOF >&2
-usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <text>]
-  --owner-confirmation <text> passthrough evidence for a HIGH-risk brief (scripts/check-brief-risk.sh); non-empty if present; opencode-exec.sh enforces, this guard does not
+usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <reference>]
+  --owner-confirmation <reference> verified GitHub reference for a HIGH-risk brief (scripts/check-brief-risk.sh): https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#...) or <owner>/<repo>#<n>; this guard checks the shape offline only (no network call, existence unverified), the executors verify it exists
   --preflight runs scripts/executor-preflight.sh --dir <main-dir> (local only, opt-in; same as OPENCODE_EXEC_PREFLIGHT=1)
   --allow-large-diff permits a ticket branch that differs from refs/remotes/origin/<base> by more than the sanity threshold (3000 changed lines, counting only the branch's own changes against the merge base; not a wrong-base guard - the recorded-base check catches a wrong base)
 EOF
@@ -83,10 +83,17 @@ done
 
 [ -n "$LANE" ] || fail "--lane is required"
 [ -n "$TICKET" ] || fail "--ticket is required"
-# --owner-confirmation passthrough only: non-empty if present; the HIGH-risk
-# brief gate itself is enforced by opencode-exec.sh, never here.
-if [ "$OWNER_CONFIRMATION_SET" = "1" ] && [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-  fail "--owner-confirmation needs a non-empty value"
+# --owner-confirmation shape check only (offline, no network call here):
+# a supplied value must match one verified-reference format; existence is
+# verified by the executors (scripts/owner-confirm.sh), never here. The
+# HIGH-risk brief gate itself is enforced by the executors, never here.
+if [ "$OWNER_CONFIRMATION_SET" = "1" ]; then
+  if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
+    fail "--owner-confirmation needs a non-empty value"
+  fi
+  if ! [[ "$OWNER_CONFIRMATION" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*)$ ]]; then
+    fail "--owner-confirmation must be a verified GitHub reference: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#issuecomment-<id>) or <owner>/<repo>#<n>; free text refused (got: $OWNER_CONFIRMATION)"
+  fi
 fi
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
@@ -169,8 +176,13 @@ else
     || fail "not a git checkout: $REAL_DIR"
   # Dirty-tree gate: at the platform root, live orchestrator state
   # (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
-  # checks stay strict.
-  _dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null || true)"
+  # checks stay strict. Fail closed (E1): a failed git status is never
+  # treated as a clean tree; the exemption applies only to successful
+  # porcelain output.
+  _dirty_rc=0
+  _dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)" || _dirty_rc=$?
+  [ "$_dirty_rc" -eq 0 ] \
+    || fail "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
   if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
     _dirty_tree="$(printf '%s\n' "$_dirty_tree" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
   fi
@@ -346,6 +358,51 @@ elif [ "$_quota_max" -ge "$QUOTA_WARN_PCT" ]; then
     fail "quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% on flagship lane (ticket=$TICKET lane=$LANE model=$MODEL): demote to $_quota_fb (nvidia) or queue"
   fi
   echo "dispatch-guard: WARN: quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+fi
+
+# Token-scope snapshot enforcement (audit-p0 G4, IDEA-058): read-only parse
+# of the cached verdict snapshot only — this guard never calls the network
+# or the scope-writer script. Fresh FAIL hard-fails every lane; stale,
+# missing, malformed or WARN verdicts warn only and every lane passes.
+# No switch-log write for token-scope refusals. Pairing (G4, extends M1c):
+# fresh-FAIL refusals exit 64 via fail() with a line starting
+# 'dispatch-guard: FAIL: token-scope ' — queue-pump.sh parks tickets whose
+# guard re-run emits that line; keep the prefix stable.
+TOKEN_SCOPE_MAX_AGE_SEC="${TOKEN_SCOPE_MAX_AGE_SEC:-86400}"
+case "$TOKEN_SCOPE_MAX_AGE_SEC" in ''|*[!0-9]*) TOKEN_SCOPE_MAX_AGE_SEC=86400 ;; esac
+TOKEN_SCOPE_PATH="${TOKEN_SCOPE_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/token-scope.tsv}"
+_token_ts=""
+_token_verdict=""
+_token_kind=""
+_token_bad=""
+if [ -r "$TOKEN_SCOPE_PATH" ]; then
+  _token_parsed="$(awk -F'\t' '
+    /^#/ { next }
+    $1 == "ts_epoch" { next }
+    NF >= 4 && $1 ~ /^[0-9]+$/ && ($2 == "PASS" || $2 == "WARN" || $2 == "FAIL") {
+      printf "%s %s %s %s\n", $1, $2, $3, $4; exit
+    }
+  ' "$TOKEN_SCOPE_PATH" 2>/dev/null || true)"
+  { read -r _token_ts _token_verdict _token_kind _token_bad <<<"$_token_parsed" || true; }
+fi
+_token_fresh=0
+if [ -n "$_token_ts" ]; then
+  case "$_token_ts" in
+    *[!0-9]*|'') ;;
+    *)
+      _token_age=$(( $(date +%s) - _token_ts ))
+      if [ "$_token_age" -le "$TOKEN_SCOPE_MAX_AGE_SEC" ]; then
+        _token_fresh=1
+      fi
+      ;;
+  esac
+fi
+if [ "$_token_fresh" = "0" ]; then
+  echo "dispatch-guard: WARN: token-scope snapshot stale/missing/malformed; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+elif [ "$_token_verdict" = "FAIL" ]; then
+  fail "token-scope verdict=FAIL kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)"
+elif [ "$_token_verdict" = "WARN" ]; then
+  echo "dispatch-guard: WARN: token-scope verdict=WARN kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
 fi
 
 if [ "$REMOTE" = "1" ]; then

@@ -25,6 +25,8 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 . "$ROOT/brain-builder-scope.sh"
 # shellcheck disable=SC1091
 . "$ROOT/role-scope.sh"
+# shellcheck disable=SC1091
+. "$ROOT/dispatch-rules.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 
@@ -224,15 +226,6 @@ reviewer_ok() { # <reviewer value>: present and not "none yet"
   [ -n "$lowered" ] && case "$lowered" in *"none yet"*) return 1 ;; *) return 0 ;; esac
 }
 
-model_family() { # <model>: mirror of pr-merge.sh model_family (family-prefix rule)
-  m="${1##*/}"
-  m="$(printf '%s' "$m" | tr 'A-Z' 'a-z')"
-  case "$m" in
-    *"-"*) printf '%s' "${m%%-*}" ;;
-    *) printf '%s' "$m" ;;
-  esac
-}
-
 log_has_review_row() { # <log> <ticket>: true when a review|review-fallback row exists
   [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
   awk -F'\t' -v t="$2" '
@@ -329,8 +322,8 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
     printf "VIOLATION %s#%s reviewer-none: '%s'\n" "$repo" "$pr" "$REVIEWER"
     BAD=1
   else
-    _bf="$(model_family "${BUILDER##* / }")"
-    _rf="$(model_family "${REVIEWER##* / }")"
+    _bf="$(dr_model_family "${BUILDER##* / }")"
+    _rf="$(dr_model_family "${REVIEWER##* / }")"
     if [ -n "$_bf" ] && [ "$_bf" = "$_rf" ]; then
       printf "VIOLATION %s#%s reviewer-same-family: reviewer family '%s' equals builder family '%s'\n" "$repo" "$pr" "$_rf" "$_bf"
       BAD=1
