@@ -133,9 +133,12 @@ sweep_session_transcripts() {
   [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
   local _state="${STATE:-$STATE_ROOT/$TICKET}"
   [ -d "$_state" ] || return 0
-  local _f _tmp _rc
+  local _f _tmp _rc _destdir
   while IFS= read -r -d '' _f; do
-    _tmp="$(mktemp 2>/dev/null || true)"
+    # Same-dir temp: mv onto $_f is then a same-filesystem atomic rename,
+    # never a cross-device copy+unlink that truncates $_f if interrupted.
+    _destdir="$(dirname "$_f")"
+    _tmp="$(mktemp "$_destdir/.redact.XXXXXX" 2>/dev/null || true)"
     if [ -z "$_tmp" ]; then
       echo "opencode-exec: WARN: transcript redaction sweep: cannot create temp file for $_f; dispatch outcome unchanged" >&2
       continue

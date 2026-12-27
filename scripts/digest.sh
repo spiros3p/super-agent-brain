@@ -150,7 +150,8 @@ TMP="$(mktemp)"
 ERR="$(mktemp)"
 TEXT_TMP="$(mktemp)"
 OUT_TMP=""
-cleanup_digest_tmp() { rm -f "$TMP" "$ERR" "$TEXT_TMP" ${OUT_TMP:+"$OUT_TMP"}; }
+RAW_TMP=""
+cleanup_digest_tmp() { rm -f "$TMP" "$ERR" "$TEXT_TMP" ${OUT_TMP:+"$OUT_TMP"} ${RAW_TMP:+"$RAW_TMP"}; }
 trap cleanup_digest_tmp EXIT
 
 run_dsh() {
@@ -227,15 +228,20 @@ if [[ "$FINAL_REASON" != "completed" || ! -s "$TEXT_TMP" ]]; then
   # only on success; prior RAW untouched) and exits nonzero loud — the
   # cp-fallback unredacted copy is removed.
   if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
-    _raw_tmp="$(mktemp)"
+    # Same-dir temp in $OUT_DIR (tracked by cleanup_digest_tmp): the mv
+    # below is a same-filesystem atomic rename, never a cross-device
+    # copy+unlink that truncates a prior RAW if interrupted.
+    RAW_TMP="$(mktemp "$OUT_DIR/.digest-raw.XXXXXX")"
     _raw_rc=0
-    "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TMP" >"$_raw_tmp" || _raw_rc=$?
-    if [ "$_raw_rc" -ne 0 ] || { [ -s "$TMP" ] && [ ! -s "$_raw_tmp" ]; }; then
+    "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TMP" >"$RAW_TMP" || _raw_rc=$?
+    if [ "$_raw_rc" -ne 0 ] || { [ -s "$TMP" ] && [ ! -s "$RAW_TMP" ]; }; then
       echo "digest: FAIL: secret redaction failed for raw copy (helper exit $_raw_rc); refusing to write raw copy unredacted" >&2
-      rm -f "$_raw_tmp"
+      rm -f "$RAW_TMP"
+      RAW_TMP=""
       exit 1
     fi
-    mv "$_raw_tmp" "$RAW"
+    mv "$RAW_TMP" "$RAW"
+    RAW_TMP=""
   else
     cp "$TMP" "$RAW"
   fi

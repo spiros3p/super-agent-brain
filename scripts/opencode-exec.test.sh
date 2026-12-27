@@ -1068,19 +1068,30 @@ git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
 # (t) A1 session storage: ticket state dir is 0700 after dispatch (incl.
 # data/) and the post-run sweep redacts a planted registered secret in
 # text transcripts/logs in place; sqlite .db files are excluded.
+# Fixtures also cover: nested .md/.jsonl files (redacted in place), a
+# symlink inside the ticket dir pointing OUTSIDE it (not followed: the
+# outside target stays untouched), and a pre-existing 0755 ticket dir
+# (chmodded 0700 at dispatch).
 cat >"$TMP/stub-sweep-ok.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'transcript sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/transcript.txt"
 printf 'log sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/run.log"
 printf 'db sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/session.db"
+mkdir -p "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep"
+printf 'note sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep/note.md"
+printf 'event sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/events.jsonl"
+ln -sfn "${SWEEP_OUTSIDE:?}" "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/link.md"
 exit 0
 EOF
 chmod +x "$TMP/stub-sweep-ok.sh"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
 printf '%s\n' 'sweep-secret-9999' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-sweep-ok >/dev/null 2>&1
+mkdir -p "$TMP/state/t-sweep-ok"
+chmod 755 "$TMP/state/t-sweep-ok"
+printf 'outside sweep-secret-9999 end\n' >"$TMP/outside-target.md"
 sweep_ok_rc=0
-OPENCODE_BIN="$TMP/stub-sweep-ok.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+SWEEP_OUTSIDE="$TMP/outside-target.md" OPENCODE_BIN="$TMP/stub-sweep-ok.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane plan --ticket t-sweep-ok --dir "$SVC" --task-class planning -- "sweep ok check" >/dev/null 2>"$TMP/sweep-ok.err" || sweep_ok_rc=$?
 if [ "$sweep_ok_rc" -eq 0 ]; then echo "ok: sweep-ok (exit 0)"; PASS=$((PASS+1)); else echo "NOT OK: sweep-ok rc=$sweep_ok_rc stderr:"; cat "$TMP/sweep-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 _sweep_mode="$(stat -c '%a' "$TMP/state/t-sweep-ok" 2>/dev/null || true)"
@@ -1103,6 +1114,26 @@ if grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/session.db" 2>/dev/null; 
 else
   echo "NOT OK: sweep touched excluded .db file"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-md-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .md not redacted:"; cat "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-jsonl-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .jsonl not redacted:"; cat "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -L "$TMP/state/t-sweep-ok/link.md" ] \
+    && grep -qF "sweep-secret-9999" "$TMP/outside-target.md" 2>/dev/null \
+    && ! grep -qF "[REDACTED]" "$TMP/outside-target.md" 2>/dev/null; then
+  echo "ok: sweep-symlink-not-followed-outside-untouched"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep followed symlink or touched outside target:"; ls -l "$TMP/state/t-sweep-ok/link.md" 2>/dev/null || true; cat "$TMP/outside-target.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ "$_sweep_mode" = "700" ]; then echo "ok: preexisting-0755-ticket-dir-chmodded-0700"; PASS=$((PASS+1)); else echo "NOT OK: pre-existing 0755 ticket dir mode=[$_sweep_mode] after dispatch (want 700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
 

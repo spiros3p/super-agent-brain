@@ -176,17 +176,35 @@ else
   bad "redact-fail-no-new-out (rc=$rc, a daily .md file exists)"
 fi
 
-# 12. Redactor failure on the raw-copy path: NO raw copy written (the
-# cp-fallback unredacted copy is gone), exit nonzero loud.
-rm -f "$raw_file"
+# 12. Redactor failure on the raw-copy path ONLY (audit-p0 A1 review):
+# count-based awk shim — secret-registry scans secrets.tsv exactly once
+# per redact call, so call 1 (final text) succeeds and call 2 (raw copy)
+# fails. This reaches the raw path the test-11 shim (fails every scan)
+# never reached. Expect: exit nonzero loud for the raw copy, no new RAW
+# (prior RAW preserved byte-identical), and no OUT written (the raw
+# branch exits before OUT composition, per current semantics).
+mkdir -p "$TMP/redact-shim-count"
+rm -f "$TMP/redact-count2"
+{
+  printf '#!/bin/sh\n'
+  printf '_cfile="%s"\n' "$TMP/redact-count2"
+  printf 'case " $* " in *secrets.tsv*) _c=0; if [ -f "$_cfile" ]; then _c=$(cat "$_cfile"); fi; _c=$((_c+1)); printf "%%s" "$_c" >"$_cfile"; if [ "$_c" -ge 2 ]; then echo shim-awk-count-boom >&2; exit 1; fi;; esac\n'
+  printf 'exec "%s" "$@"\n' "$_real_awk"
+} >"$TMP/redact-shim-count/awk"
+chmod +x "$TMP/redact-shim-count/awk"
+cp "$raw_file" "$TMP/prior-raw.jsonl"
+rm -f "$STATE_DIR"/digests/*-daily.md
 export OPENCODE_EXEC_STATE="$TMP/exec-secret"
-export PATH="$TMP/redact-shim:$PATH"
+export PATH="$TMP/redact-shim-count:$PATH"
 run_digest rawsecret daily
 export PATH="$_saved_path"
 unset OPENCODE_EXEC_STATE
 if [ "$rc" -ne 0 ]; then ok "raw-redact-fail-exit-nonzero"; else bad "raw-redact-fail-exit-nonzero (rc=$rc)"; fi
-has "raw-redact-fail-loud" "$TMP/err" "secret redaction failed"
-if [ ! -e "$raw_file" ]; then ok "raw-redact-fail-no-raw-copy"; else bad "raw-redact-fail-no-raw-copy (raw exists)"; fi
+has "raw-redact-fail-loud" "$TMP/err" "secret redaction failed for raw copy"
+lacks "raw-redact-fail-not-final-text" "$TMP/err" "secret redaction failed for final text"
+eq "raw-redact-fail-reached-call-2" "$(cat "$TMP/redact-count2" 2>/dev/null || true)" "2"
+if cmp -s "$TMP/prior-raw.jsonl" "$raw_file"; then ok "raw-redact-fail-prior-raw-preserved-byte-identical"; else bad "raw-redact-fail-prior-raw-preserved-byte-identical"; fi
+if [ -z "$(ls "$STATE_DIR"/digests/*-daily.md 2>/dev/null)" ]; then ok "raw-redact-fail-no-new-out"; else bad "raw-redact-fail-no-new-out (a daily .md file exists)"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
