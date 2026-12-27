@@ -16,3 +16,4 @@
 | ADR-010 | Website product line: stack defaults, zero-cost runway, EU posture, gap register | accepted |
 | ADR-011 | Website delivery roles, scope enforcement, lifecycle, and governance | accepted |
 | ADR-012 | License: keep MITNC-1.0 for v0.1.0, revisit before public/hosted launch | accepted |
+| ADR-013 | dsh-superagent lineage: derived prototype, local brain, ports are copies | accepted |
