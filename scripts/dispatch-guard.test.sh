@@ -264,6 +264,53 @@ printf 'dirty\n' >>"$REPO/ATTENTION.md"
 expect_fail "dirty-attention-child" "dirty tree" --lane build --ticket abc-123 --task-class build --dir "$REPO"
 git -C "$REPO" checkout -q -- ATTENTION.md
 
+# 42b. E1 fail-closed git status: a shimmed `git status` exiting 128 must
+# refuse naming the git-status failure (never read as a clean tree), and a
+# registered non-checkout dir refuses before dispatch too.
+REAL_GIT="$(command -v git)"
+mkdir -p "$TMP/fakebin"
+cat >"$TMP/fakebin/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"status --porcelain"*) echo "fake-git: status broken" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin/git"
+if PATH="$TMP/fakebin:$PATH" bash "$GUARD" --lane build --ticket abc-123 --task-class build --dir "$REPO" >/dev/null 2>"$TMP/git-status-fail.err"; then
+  echo "NOT OK: git-status-failure should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "git status failed" "$TMP/git-status-fail.err" && grep -qF "refusing to treat tree as clean" "$TMP/git-status-fail.err" \
+    && ! grep -qF "dispatch-guard: PASS" "$TMP/git-status-fail.err"; then
+  echo "ok: git-status-failure-refused-named"; PASS=$((PASS+1))
+else
+  echo "NOT OK: git-status-failure wrong stderr:"; cat "$TMP/git-status-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# Non-checkout fixture: a standalone root (not itself a git repo) with a
+# registered service dir that is not a checkout. (A subdir of $TMP would
+# still resolve inside the fixture root repo, so it cannot stand in.)
+NG="$(mktemp -d /tmp/dispatch-guard-notgit.XXXXXX)"
+mkdir -p "$NG/scripts" "$NG/opencode/models" "$NG/svcx"
+cp "$TMP/opencode/models/build.json" "$NG/opencode/models/build.json"
+cp "$HERE/main-dir.sh" "$NG/scripts/main-dir.sh"
+printf 'svcx|git@example.com:org/svcx.git\n' >"$NG/scripts/workspace.conf"
+if DISPATCH_GUARD_ROOT="$NG" bash "$GUARD" --lane build --ticket abc-123 --task-class build --dir "$NG/svcx" >/dev/null 2>"$TMP/non-checkout.err"; then
+  echo "NOT OK: non-checkout dir should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "not a git checkout" "$TMP/non-checkout.err"; then
+  echo "ok: non-checkout-dir-refused"; PASS=$((PASS+1))
+else
+  echo "NOT OK: non-checkout dir wrong stderr:"; cat "$TMP/non-checkout.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$NG"
+# Exemption still applies on SUCCESSFUL status (case 40 passes above);
+# a failed status at the platform root also refuses by name.
+if PATH="$TMP/fakebin:$PATH" bash "$GUARD" --lane build --ticket abc-123 --task-class platform --dir "$TMP" >/dev/null 2>"$TMP/git-status-fail-root.err"; then
+  echo "NOT OK: platform-root git-status-failure should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "git status failed" "$TMP/git-status-fail-root.err"; then
+  echo "ok: platform-root-git-status-failure-refused"; PASS=$((PASS+1))
+else
+  echo "NOT OK: platform-root git-status-failure wrong stderr:"; cat "$TMP/git-status-fail-root.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 # 43. large-diff sanity: plain unrelated-history sanity check at the hard-coded
 # 3000-line threshold (not a wrong-base guard). Back REPO by a local bare
 # origin so refs/remotes/origin/main resolves offline. Oversized branch is

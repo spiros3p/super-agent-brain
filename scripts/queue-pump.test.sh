@@ -112,6 +112,9 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
     noop) ;;
   esac
 fi
+# Optional: signal the fake-git shim (E1 critic test) to start failing
+# `git status` from here on — i.e. only for the pump's post-run critic.
+if [ -n "${PUMP_STUB_TOUCH_FLAG:-}" ]; then : >"$PUMP_STUB_TOUCH_FLAG"; fi
 exit 0
 EOF
 # Logging jobs-ledger wrapper: record argv, delegate to the real ledger.
@@ -465,6 +468,34 @@ unset PUMP_STUB_MODE
 [ "$(row_status svc-a c-old-empty)" = "blocked" ] || { echo "NOT OK: c-old-empty empty commit on reused branch should block (got [$(row_status svc-a c-old-empty)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "pump: critic empty patch for c-old-empty (empty commit)" "$TMP/state/queue/svc-a__c-old-empty.blocked" 2>/dev/null || { echo "NOT OK: c-old-empty block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-old-empty.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -f "$TMP/state/queue/svc-a__c-old-empty.running" ] || { echo "NOT OK: c-old-empty sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 12i. E1 critic git-status-failed: a shimmed `git status` (exit 128, armed
+# by the stub executor only after its commit lands) must BLOCK with the
+# named git-status-failed reason, never finish as done/clean.
+REAL_GIT_PUMP="$(command -v git)"
+mkdir -p "$TMP/fakebin"
+cat >"$TMP/fakebin/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"status --porcelain"*)
+    if [ -n "\${FAKE_GIT_FAIL_FLAG:-}" ] && [ -f "\$FAKE_GIT_FAIL_FLAG" ]; then
+      echo "fake-git: status broken" >&2; exit 128
+    fi
+    ;;
+esac
+exec "$REAL_GIT_PUMP" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin/git"
+bash "$Q" enqueue --repo svc-a --ticket c-gitfail --lane build --task-class build --dir "$TMP/svc-a" --brief "status fails at critic" >/dev/null
+expect_pass "pump-critic-git-status-fail" env PATH="$TMP/fakebin:$PATH" \
+  FAKE_GIT_FAIL_FLAG="$TMP/fail-status.flag" PUMP_STUB_TOUCH_FLAG="$TMP/fail-status.flag" \
+  bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c-gitfail)" = "blocked" ] || { echo "NOT OK: c-gitfail should block on git-status-failed critic (got [$(row_status svc-a c-gitfail)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "pump: critic git-status-failed for c-gitfail" "$TMP/state/queue/svc-a__c-gitfail.blocked" 2>/dev/null || { echo "NOT OK: c-gitfail block reason wrong ([$(cat "$TMP/state/queue/svc-a__c-gitfail.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -f "$TMP/state/queue/svc-a__c-gitfail.running" ] || { echo "NOT OK: c-gitfail sidecar must be gone after critic fail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(row_status svc-a c-gitfail)" = "blocked" ]; then echo "ok: pump-critic-git-status-failed-blocks-not-done"; PASS=$((PASS+1)); fi
+rm -f "$TMP/fail-status.flag"
+git -C "$TMP/svc-a" checkout -q "$_old_base" 2>/dev/null || true
 
 # 12c. Stuck-loop detection (IDEA-043): pre-seeded dispatch-log with >=3
 # same ticket+lane rows in the last 20 blocks the ticket, exec never runs.

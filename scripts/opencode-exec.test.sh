@@ -80,6 +80,13 @@ cat >"$TMP/.gitignore" <<'EOF'
 .opencode-exec/
 stub.log
 auth.json
+fakebin/
+fakebin-status/
+ticket-stub.sh
+ticket-stub.log
+stub-dirty.sh
+stub-dirty7.sh
+stub-attention.sh
 origin-*.git/
 origin-*.git
 EOF
@@ -369,8 +376,16 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-restore-fail >/dev/null 2>&1 || true
 
-# (m) dirty finish: restore skipped loudly (WARN names branch + dir),
-# executor exit code preserved, checkout visibly stranded on ticket branch.
+# (m) E4 dirty finish: leftovers are stashed under a ticket-named stash,
+# ledgered (dirty-finishes.tsv), ACTION-ticketed via ticket.sh, the start
+# branch is restored, and the executor exit code is preserved exactly.
+cat >"$TMP/ticket-stub.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${TICKET_STUB_LOG:?missing TICKET_STUB_LOG}"
+exit 0
+EOF
+chmod +x "$TMP/ticket-stub.sh"
+export TICKET_STUB_LOG="$TMP/ticket-stub.log"
 cat >"$TMP/stub-dirty.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'dirty-change\n' >>file.txt
@@ -378,22 +393,130 @@ exit 0
 EOF
 chmod +x "$TMP/stub-dirty.sh"
 git -C "$SVC" checkout -q main 2>/dev/null || true
-if OPENCODE_BIN="$TMP/stub-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane plan --ticket t-dirty-warn --dir "$SVC" --task-class planning -- "dirty finish check" >/dev/null 2>"$TMP/dirty-warn.err"; then
+: >"$TICKET_STUB_LOG"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-dirty-finish --dir "$SVC" --task-class planning -- "dirty finish check" >/dev/null 2>"$TMP/dirty-finish.err"; then
   dirty_rc=0
 else
   dirty_rc=$?
 fi
-if [ "$dirty_rc" -eq 0 ] && [ "$(cur "$SVC")" = "opencode/t-dirty-warn" ] \
-    && grep -qF "WARN" "$TMP/dirty-warn.err" && grep -qF "opencode/t-dirty-warn" "$TMP/dirty-warn.err" \
-    && grep -qF "$SVC" "$TMP/dirty-warn.err" && grep -qF "uncommitted" "$TMP/dirty-warn.err"; then
-  echo "ok: dirty-finish-warns-and-strands-loudly"; PASS=$((PASS+1))
+_stash_ref_now="$(git -C "$SVC" rev-parse 'stash@{0}' 2>/dev/null || true)"
+if [ "$dirty_rc" -eq 0 ] && [ "$(cur "$SVC")" = "main" ] \
+    && grep -qF "WARN" "$TMP/dirty-finish.err" && grep -qF "stashed as $_stash_ref_now" "$TMP/dirty-finish.err" \
+    && [ -n "$_stash_ref_now" ] \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-dirty-finish"; then
+  echo "ok: dirty-finish-stashed-named-branch-restored"; PASS=$((PASS+1))
 else
-  echo "NOT OK: dirty-finish rc=$dirty_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/dirty-warn.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: dirty-finish rc=$dirty_rc branch=[$(cur "$SVC")] stash_ref=[$_stash_ref_now] stderr:"; cat "$TMP/dirty-finish.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+_hdr="$(head -n 1 "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+_row="$(awk -F'\t' -v t="t-dirty-finish" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+[ "$_hdr" = "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" ] \
+  || { echo "NOT OK: dirty-finishes header wrong [$_hdr]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: dirty-finish-ledger-header"; PASS=$((PASS+1))
+_row_ticket="$(printf '%s\n' "$_row" | awk -F'\t' '{print $3}')"
+_row_dir="$(printf '%s\n' "$_row" | awk -F'\t' '{print $4}')"
+_row_branch="$(printf '%s\n' "$_row" | awk -F'\t' '{print $5}')"
+_row_ref="$(printf '%s\n' "$_row" | awk -F'\t' '{print $6}')"
+_row_files="$(printf '%s\n' "$_row" | awk -F'\t' '{print $7}')"
+_row_rc="$(printf '%s\n' "$_row" | awk -F'\t' '{print $8}')"
+if [ "$_row_ticket" = "t-dirty-finish" ] && [ "$_row_dir" = "$SVC" ] && [ "$_row_branch" = "opencode/t-dirty-finish" ] \
+    && [ "$_row_ref" = "$_stash_ref_now" ] && [ "$_row_files" = "1" ] && [ "$_row_rc" = "0" ]; then
+  echo "ok: dirty-finish-ledger-row-fields"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty-finish ledger row wrong [$_row] want ref=$_stash_ref_now"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF -- "new --category ACTION" "$TICKET_STUB_LOG" \
+    && grep -qF "dirty-finish ticket=t-dirty-finish stash=$_stash_ref_now" "$TICKET_STUB_LOG" \
+    && grep -qF "git -C $SVC stash apply $_stash_ref_now" "$TICKET_STUB_LOG"; then
+  echo "ok: dirty-finish-action-ticket-filed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty-finish ticket stub log wrong:"; cat "$TICKET_STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-dirty-warn >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-dirty-finish >/dev/null 2>&1 || true
+
+# (m2) E4: a dirty finish after a FAILING executor preserves rc exactly
+# (stub exits 7 -> wrapper 7), still stashes/ledgers/tickets/restores.
+cat >"$TMP/stub-dirty7.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'dirty-change-7\n' >>file.txt
+exit 7
+EOF
+chmod +x "$TMP/stub-dirty7.sh"
+: >"$TICKET_STUB_LOG"
+dirty7_rc=0
+OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty7.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-dirty-rc7 --dir "$SVC" --task-class planning -- "dirty finish rc7 check" >/dev/null 2>"$TMP/dirty-rc7.err" || dirty7_rc=$?
+_row7_rc="$(awk -F'\t' -v t="t-dirty-rc7" '$3==t {print $8}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+if [ "$dirty7_rc" -eq 7 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_row7_rc" = "7" ] \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-dirty-rc7" \
+    && grep -qF "dirty-finish ticket=t-dirty-rc7" "$TICKET_STUB_LOG"; then
+  echo "ok: dirty-finish-rc7-preserved-stashed-ticketed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty7 rc=$dirty7_rc (want 7) branch=[$(cur "$SVC")] ledger_rc=[$_row7_rc] stderr:"; cat "$TMP/dirty-rc7.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-dirty-rc7 >/dev/null 2>&1 || true
+
+# (m3) E1/E4: exempt-only dirt (ATTENTION.md at the platform root) after a
+# run does NOT stash, ledger, or ticket; the branch restores as before.
+cat >"$TMP/stub-attention.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'run-attention-dirt\n' >>ATTENTION.md
+exit 0
+EOF
+chmod +x "$TMP/stub-attention.sh"
+git -C "$TMP" checkout -q main 2>/dev/null || true
+: >"$TICKET_STUB_LOG"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-attention.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket brain-exempt --dir "$TMP" --task-class planning -- "exempt dirty finish check" >/dev/null 2>"$TMP/exempt-finish.err"; then
+  exempt_rc=0
+else
+  exempt_rc=$?
+fi
+if [ "$exempt_rc" -eq 0 ] && [ "$(cur "$TMP")" = "main" ] \
+    && [ -z "$(git -C "$TMP" stash list)" ] \
+    && ! grep -qF "brain-exempt" "$TMP/state/dirty-finishes.tsv" 2>/dev/null \
+    && ! grep -qF "brain-exempt" "$TICKET_STUB_LOG"; then
+  echo "ok: exempt-only-dirty-finish-no-stash-no-ledger-no-ticket"; PASS=$((PASS+1))
+else
+  echo "NOT OK: exempt finish rc=$exempt_rc branch=[$(cur "$TMP")] stash=[$(git -C "$TMP" stash list)] stderr:"; cat "$TMP/exempt-finish.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+grep -qF "run-attention-dirt" "$TMP/ATTENTION.md" || { echo "NOT OK: exempt ATTENTION dirt was stashed away"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: exempt-dirt-left-in-place"; PASS=$((PASS+1))
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+git -C "$TMP" branch -D opencode/brain-exempt >/dev/null 2>&1 || true
+
+# (m4) E1 pre-exec gate: shimmed `git status` exiting 128 refuses (64)
+# naming the git-status failure; the executor never runs.
+mkdir -p "$TMP/fakebin-status"
+cat >"$TMP/fakebin-status/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"status --porcelain"*) echo "fake-git: status broken" >&2; exit 128 ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-status/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-status-fail >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+status_fail_rc=0
+PATH="$TMP/fakebin-status:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-status-fail --dir "$SVC" --task-class planning -- "status failure check" >/dev/null 2>"$TMP/status-fail.err" || status_fail_rc=$?
+if [ "$status_fail_rc" -eq 64 ] && grep -qF "git status failed" "$TMP/status-fail.err" \
+    && grep -qF "refusing to treat tree as clean" "$TMP/status-fail.err" \
+    && [ ! -s "$STUB_LOG" ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-status-fail" >/dev/null 2>&1; then
+  echo "ok: pre-exec-git-status-failure-refuses-64-no-exec"; PASS=$((PASS+1))
+else
+  echo "NOT OK: status-fail rc=$status_fail_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/status-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-status-fail >/dev/null 2>&1 || true
 
 # (n) brief risk gate (IDEA-044): HIGH refused (64) without
 # --owner-confirmation, accepted with it; risk lands in dispatch-log col 12

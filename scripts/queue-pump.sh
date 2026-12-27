@@ -361,8 +361,15 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   if [ "$critic_agent" != "plan" ]; then
     local critic_dir="$have_dir" critic_dirty="" critic_reason=""
     local base_ref="" base_name="" evidence="" merge_base=""
-    critic_dirty="$(git -C "$critic_dir" status --porcelain 2>/dev/null || true)"
-    if [ "$critic_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
+    # E1 fail closed: a failed git status blocks with a named
+    # git-status-failed reason (sentinel below), never reads as clean.
+    # The platform-root exemption applies only to successful output.
+    local critic_dirty_rc=0 critic_status_failed=0
+    critic_dirty="$(git -C "$critic_dir" status --porcelain 2>/dev/null)" || critic_dirty_rc=$?
+    if [ "$critic_dirty_rc" -ne 0 ]; then
+      critic_status_failed=1
+      critic_dirty="git-status-failed"
+    elif [ "$critic_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
       critic_dirty="$(printf '%s\n' "$critic_dirty" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
     fi
     # Base resolution reuses opencode-exec.sh's pattern (recorded base,
@@ -439,6 +446,11 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     if [ -z "$critic_reason" ] && [ -n "$critic_dirty" ]; then
       critic_reason="pump: critic dirty tree after run for $ticket"
     fi
+    # E1: the git-status-failed reason wins over every evidence-derived
+    # reason above; the ticket blocks, never finishes.
+    if [ "$critic_status_failed" = "1" ]; then
+      critic_reason="pump: critic git-status-failed for $ticket (git status exit $critic_dirty_rc in $critic_dir)"
+    fi
     if [ -n "$critic_reason" ]; then
       # Blocked row needs no sidecar: remove it so stale-sweep cannot read
       # done,0 as finished-success after an owner unblock. Unlike the
@@ -447,6 +459,7 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
       rm -f "$pidfile"
       bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "$critic_reason" >/dev/null
       case "$critic_reason" in
+        *"git-status-failed"*) echo "queue-pump: critic git-status-failed for $ticket; blocked, continuing" >&2 ;;
         *"empty patch"*) echo "queue-pump: critic empty patch for $ticket; blocked, continuing" >&2 ;;
         *"dirty tree after run"*) echo "queue-pump: critic dirty tree after run for $ticket; blocked, continuing" >&2 ;;
         *) echo "queue-pump: critic finished without commit evidence for $ticket; blocked, continuing" >&2 ;;
