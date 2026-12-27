@@ -9,7 +9,8 @@
 # dirt -> 10), fake gitleaks shim on PATH (staged finding blocks +
 # invocation logged; clean shim passes; git-mode range scan catches a
 # previous unpushed commit and blocks the push; detect-fallback range
-# scan blocks on range-diff content), message template.
+# scan blocks on range-diff content; recorded-base/origin-HEAD range
+# resolution excludes a historical marker on the base), message template.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -203,7 +204,14 @@ case "$*" in
     printf 'commands: detect git\ndetect --source --no-git --redact\ngit --log-opts --redact\n'; exit 0 ;;
 esac
 case "${1:-}" in
-  git) exit "${GITLEAKS_RANGE_RC:-0}" ;;
+  git)
+    if [ "${GITLEAKS_RANGE_CONTENT:-0}" = "1" ]; then
+      _range=""
+      for _a in "$@"; do case "$_a" in --log-opts=*) _range="${_a#--log-opts=}" ;; esac; done
+      if [ -n "$_range" ] && git log -p "$_range" 2>/dev/null | grep -a -q "range-marker"; then exit 1; fi
+      exit 0
+    fi
+    exit "${GITLEAKS_RANGE_RC:-0}" ;;
   detect)
     printf 'staged-content-seen\n' >>"${GITLEAKS_LOG:?}"
     if [ -n "${3:-}" ] && grep -a -q "range-marker" "${3:-/dev/null}" 2>/dev/null; then exit 1; fi
@@ -262,6 +270,71 @@ check "gitleaks-range-fallback-rc21" "$rc" "21"
 _gl_detect_count="$(grep -cF "detect --source" "$GITLEAKS_LOG" || true)"
 if [ "$_gl_detect_count" -ge 2 ]; then ok "gitleaks-range-fallback-detect-twice"; else bad "gitleaks-range-fallback-detect-twice"; fi
 if git --git-dir="$TMP/glfallback.git" rev-parse --verify --quiet refs/heads/opencode/t-glfallback >/dev/null 2>&1; then bad "gitleaks-range-fallback-nothing-pushed"; else ok "gitleaks-range-fallback-nothing-pushed"; fi
+
+# Recorded-base range: historical marker commit is ON the recorded base
+# (origin/main), so origin/main..HEAD excludes it: clean new commit
+# pushes (0) and shim argv shows the recorded-base range, not the
+# empty tree. Content-aware shim scans only the range it is given.
+: >"$GITLEAKS_LOG"
+R="$(mkrepo glbase opencode/t-glbase)"
+git -C "$R" checkout -q main
+printf 'range-marker historical\n' >"$R/prev.txt"
+git -C "$R" add prev.txt
+git -C "$R" commit -qm "historical marker"
+git -C "$R" push -q origin main
+git -C "$R" branch -f opencode/t-glbase HEAD
+git -C "$R" checkout -q opencode/t-glbase
+git -C "$R" config "branch.opencode/t-glbase.opencodeBase" main
+printf 'innocent\n' >>"$R/file.txt"
+out="$(GITLEAKS_RANGE_CONTENT=1 GITLEAKS_SHIM_RC=0 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glbase t-glbase "build(t-glbase): sabo dispatch" 2>"$TMP/glbase.err")" && rc=0 || rc=$?
+check "gitleaks-recorded-base-rc0" "$rc" "0"
+check "gitleaks-recorded-base-bare-tip" "$(git --git-dir="$TMP/glbase.git" rev-parse refs/heads/opencode/t-glbase)" "$out"
+if grep -qF "git --log-opts=origin/main..HEAD" "$GITLEAKS_LOG"; then ok "gitleaks-recorded-base-range-argv"; else bad "gitleaks-recorded-base-range-argv"; fi
+if grep -qF "git --log-opts=4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD" "$GITLEAKS_LOG"; then bad "gitleaks-recorded-base-not-empty-tree"; else ok "gitleaks-recorded-base-not-empty-tree"; fi
+
+# Same recorded base, but marker inside the range (previous unpushed
+# local commit) still blocks: 21, helper commit kept local unpushed,
+# tree clean, nothing pushed.
+: >"$GITLEAKS_LOG"
+R="$(mkrepo glbaseblock opencode/t-glbaseblock)"
+git -C "$R" checkout -q main
+printf 'range-marker historical\n' >"$R/prev.txt"
+git -C "$R" add prev.txt
+git -C "$R" commit -qm "historical marker"
+git -C "$R" push -q origin main
+git -C "$R" branch -f opencode/t-glbaseblock HEAD
+git -C "$R" checkout -q opencode/t-glbaseblock
+git -C "$R" config "branch.opencode/t-glbaseblock.opencodeBase" main
+printf 'range-marker in-range\n' >"$R/inrange.txt"
+git -C "$R" add inrange.txt
+git -C "$R" commit -qm "in-range marker"
+_prev_sha="$(git -C "$R" rev-parse HEAD)"
+printf 'innocent\n' >>"$R/file.txt"
+out="$(GITLEAKS_RANGE_CONTENT=1 GITLEAKS_SHIM_RC=0 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glbaseblock t-glbaseblock "build(t-glbaseblock): sabo dispatch" 2>"$TMP/glbaseblock.err")" && rc=0 || rc=$?
+check "gitleaks-recorded-base-inrange-rc21" "$rc" "21"
+check "gitleaks-recorded-base-inrange-stdout-empty" "$out" ""
+if grep -qF "git --log-opts=origin/main..HEAD" "$GITLEAKS_LOG"; then ok "gitleaks-recorded-base-inrange-argv"; else bad "gitleaks-recorded-base-inrange-argv"; fi
+if [ "$(git -C "$R" rev-parse HEAD)" != "$_prev_sha" ]; then ok "gitleaks-recorded-base-inrange-commit-local"; else bad "gitleaks-recorded-base-inrange-commit-local"; fi
+check "gitleaks-recorded-base-inrange-tree-clean" "$(git -C "$R" status --porcelain)" ""
+if git --git-dir="$TMP/glbaseblock.git" rev-parse --verify --quiet refs/heads/opencode/t-glbaseblock >/dev/null 2>&1; then bad "gitleaks-recorded-base-inrange-nothing-pushed"; else ok "gitleaks-recorded-base-inrange-nothing-pushed"; fi
+
+# origin/HEAD fallback (no recorded base/upstream/origin/<branch>):
+# range resolves via symbolic-ref refs/remotes/origin/HEAD, not the
+# empty tree.
+: >"$GITLEAKS_LOG"
+R="$(mkrepo glhead opencode/t-glhead)"
+git -C "$R" checkout -q main
+printf 'range-marker historical\n' >"$R/prev.txt"
+git -C "$R" add prev.txt
+git -C "$R" commit -qm "historical marker"
+git -C "$R" push -q origin main
+git -C "$R" branch -f opencode/t-glhead HEAD
+git -C "$R" checkout -q opencode/t-glhead
+git -C "$R" remote set-head origin main
+printf 'innocent\n' >>"$R/file.txt"
+out="$(GITLEAKS_RANGE_CONTENT=1 GITLEAKS_SHIM_RC=0 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glhead t-glhead "build(t-glhead): sabo dispatch" 2>"$TMP/glhead.err")" && rc=0 || rc=$?
+check "gitleaks-origin-head-rc0" "$rc" "0"
+if grep -qF "git --log-opts=refs/remotes/origin/main..HEAD" "$GITLEAKS_LOG"; then ok "gitleaks-origin-head-range-argv"; else bad "gitleaks-origin-head-range-argv"; fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

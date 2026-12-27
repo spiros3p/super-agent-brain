@@ -31,8 +31,11 @@
 #
 # Pre-push range scan (audit-p0 G7 should-fix): after committing, before
 # pushing, gitleaks (if on PATH) also scans the range <base>..HEAD, where
-# base resolves upstream-tracking-ref -> origin/<branch> -> git empty
-# tree (4b825dc...). This catches secrets in PREVIOUS unpushed local
+# base resolves in order: (1) recorded branch.<expected-branch>.opencodeBase
+# (wrappers record it at branch creation; resolved to its remote ref/sha),
+# (2) @{upstream}, (3) origin/<expected-branch>, (4) origin/HEAD default
+# base (symbolic-ref refs/remotes/origin/HEAD), (5) git empty tree
+# (4b825dc...) last resort only. This catches secrets in PREVIOUS unpushed local
 # commits (e.g. left behind by an exit-23 push failure) that the staged
 # scan of the new commit cannot see. Version-defensive: `gitleaks git
 # --log-opts=<range> [--redact]` when `gitleaks git --help` advertises
@@ -179,14 +182,27 @@ scripted_commit_push() {
   # block (fail closed): no push, commit stays local, return 21.
   gl="$(command -v gitleaks 2>/dev/null || true)"
   if [ -n "$gl" ]; then
-    local range_base="" range="" upstream_ref=""
-    upstream_ref="$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
-    if [ -n "$upstream_ref" ]; then
-      range_base="$upstream_ref"
-    elif git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" >/dev/null 2>&1; then
-      range_base="origin/$expected"
-    else
-      range_base="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    local range_base="" range="" upstream_ref="" recorded_base="" head_ref=""
+    recorded_base="$(git -C "$dir" config --get "branch.$expected.opencodeBase" 2>/dev/null || true)"
+    if [ -n "$recorded_base" ] && git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$recorded_base" >/dev/null 2>&1; then
+      range_base="origin/$recorded_base"
+    elif [ -n "$recorded_base" ] && git -C "$dir" rev-parse --verify -q "${recorded_base}^{commit}" >/dev/null 2>&1; then
+      range_base="$recorded_base"
+    fi
+    if [ -z "$range_base" ]; then
+      upstream_ref="$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+      if [ -n "$upstream_ref" ]; then
+        range_base="$upstream_ref"
+      elif git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" >/dev/null 2>&1; then
+        range_base="origin/$expected"
+      else
+        head_ref="$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
+        if [ -n "$head_ref" ] && git -C "$dir" rev-parse --verify -q "$head_ref" >/dev/null 2>&1; then
+          range_base="$head_ref"
+        else
+          range_base="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        fi
+      fi
     fi
     range="$range_base..HEAD"
     if [ -z "$(git -C "$dir" rev-list -n 1 "$range" 2>/dev/null || true)" ]; then

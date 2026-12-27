@@ -147,15 +147,25 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   `DELETE .../form/{id}?message=...`.
 - Scripted commit (`scripts/scripted-commit.sh`, sourced by both wrappers):
   `scripted_commit_push <dir> <expected-branch> <ticket> <message>` stages
-  (`git add -A`), runs the credential gate BEFORE commit — scanner 1
-  sibling `check-brief-secrets.sh` fed the staged diff on stdin, scanner 2
-  `gitleaks` ONLY if on PATH (version-defensive: `detect --source
-  <staged-diff>` with `--no-git`/`--redact` only when the installed
-  version's help advertises them; absent gitleaks logged + skipped) — then
-  commits and pushes `origin <branch>` (never force). Codes: `0` pushed
-  (sha only on stdout), `10` no-changes, `21` credential-blocked (unstaged
-  restored, no commit), `22` wrong-branch, `23` push-failed (local commit
-  kept, sha printed), `24` other. Scanner(s) ran are logged to stderr.
+  (`git add -A`), then runs BOTH credential scans. (1) Staged pre-commit
+  scan, BEFORE commit — scanner 1 sibling `check-brief-secrets.sh` fed the
+  staged diff on stdin, scanner 2 `gitleaks` ONLY if on PATH
+  (version-defensive: `detect --source <staged-diff>` with
+  `--no-git`/`--redact` only when the installed version's help advertises
+  them; absent gitleaks logged + skipped). (2) Post-commit range scan,
+  before push (`gitleaks` only, if on PATH): `gitleaks git
+  --log-opts=<base>..HEAD` (version-defensive `--redact`, or `detect
+  --no-git` on the range diff when `git --log-opts` is not advertised),
+  where `<base>` resolves in order: recorded
+  `branch.<expected-branch>.opencodeBase` (to its remote ref/sha) →
+  `@{upstream}` → `origin/<expected-branch>` → `origin/HEAD` default base
+  (`symbolic-ref refs/remotes/origin/HEAD`) → git empty tree (last resort
+  only). Then it pushes `origin <branch>` (never force). Codes: `0` pushed
+  (sha only on stdout), `10` no-changes, `21` credential-blocked — two
+  shapes: staged-block (no commit created, tree left dirty unstaged) and
+  range-block (local commit kept unpushed, tree clean) — `22` wrong-branch,
+  `23` push-failed (local commit kept, sha printed), `24` other.
+  Scanner(s)/range ran are logged to stderr.
 - `GET /api/session/{id}/message?order=desc&limit=10` (newest first; the
   first assistant message wins)
 - `GET /api/vcs/diff?location[directory]=<dir>&mode=working` (directory
