@@ -505,6 +505,25 @@ run_quota_guard "$QD/allpass/quota-snapshot.tsv" quota-allpass-below --lane buil
 q_rc "quota-allpass-below-pass" 0
 q_absent "quota-switch-absent-after-all-pass" "$QD/allpass/quota-switch.tsv"
 
+# 50. switch-log append failure (M1c ride-along): read-only snapshot dir
+# makes the quota-switch.tsv append fail; the guard still exits 64 with
+# the quota FAIL line, the WARN line lands, and no raw 'Permission denied'
+# leaks from the brace-group redirection.
+mkdir -p "$QD/switch-ro"
+mk_quota_snap "$QD/switch-ro" "$QNOW" 97
+chmod a-w "$QD/switch-ro"
+run_quota_guard "$QD/switch-ro/quota-snapshot.tsv" quota-switch-ro --lane build --ticket quota-1 --task-class build --dir "$REPO"
+chmod u+w "$QD/switch-ro"
+q_rc "quota-switch-append-fail-still-64" 64
+q_has "quota-switch-append-fail-quota-line" "dispatch-guard: FAIL: quota max=97%"
+q_has "quota-switch-append-fail-warn" "WARN: quota: cannot append switch log"
+if grep -qF "Permission denied" "$TMP/quota-switch-ro.err"; then
+  echo "NOT OK: quota-switch-append-fail leaked raw 'Permission denied':"; cat "$TMP/quota-switch-ro.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: quota-switch-append-fail-no-raw-leak"; PASS=$((PASS+1))
+fi
+q_absent "quota-switch-append-fail-no-switch-file" "$QD/switch-ro/quota-switch.tsv"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

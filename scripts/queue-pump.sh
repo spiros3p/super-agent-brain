@@ -8,6 +8,8 @@
 # orchestrator-jobs clear + queue finish + executor-mode stop-local.
 # Fail closed at every step (guard/exec failure blocks the ticket; infra
 # failure requeues and stops the pump). Post-run critics stop exit-0 runs claiming done with no landed work.
+# A guard re-run quota refusal (M1c) parks the ticket back to queued instead
+# of blocking it, and this drain skips it thereafter (see run_one).
 # The queue lock is held for mark
 # transitions only, never across exec. Pickup-only: the pump never invents
 # scope, it only runs what enqueue stored.
@@ -63,6 +65,12 @@ STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
 
+# Tickets parked by THIS pump process on a quota refusal (M1c):
+# "repo<TAB>ticket" -> 1. next_queued() excludes them so a parked row
+# (back to queued) is never re-picked in the same drain (loop safety);
+# the next pump process retries them fresh.
+declare -A QP_PARKED_SKIP=()
+
 for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
@@ -91,11 +99,21 @@ mem_ok() {
 }
 
 # Next queued ticket in drain order (reviews first, oldest first), skipping
-# repos that already have a running row. Prints "<repo>\t<ticket>" or empty.
+# repos that already have a running row and tickets this process parked on
+# a quota refusal (QP_PARKED_SKIP, M1c loop safety). Prints "<repo>\t<ticket>" or empty.
 next_queued() {
-  bash "$QUEUE_BIN" list 2>/dev/null | tail -n +2 | awk -F'\t' '
+  local skip="" _k
+  if [ "${#QP_PARKED_SKIP[@]}" -gt 0 ]; then
+    for _k in "${!QP_PARKED_SKIP[@]}"; do skip+="${_k}"$'\n'; done
+  fi
+  bash "$QUEUE_BIN" list 2>/dev/null | tail -n +2 | awk -F'\t' -v skip="$skip" '
+    BEGIN { nskip = split(skip, sk, "\n"); for (i = 1; i <= nskip; i++) if (sk[i] != "") parked[sk[i]] = 1 }
     $5 == "running" { busy[$1] = 1 }
-    $5 == "queued" && !($1 in seen) { order[++n] = $1 "\t" $2; seen[$1] = 1 }
+    $5 == "queued" {
+      key = $1 "\t" $2
+      if (key in parked) next
+      if (!($1 in seen)) { order[++n] = key; seen[$1] = 1 }
+    }
     END { for (i = 1; i <= n; i++) { split(order[i], p, "\t"); if (!(p[1] in busy)) { print order[i]; exit 0 } } }
   '
 }
@@ -144,6 +162,10 @@ exec_pidfile() { # <repo> <ticket> -> sidecar path
   printf '%s' "$STATE/queue/$(queue_slug "$1")__$2.running"
 }
 
+parked_file() { # <repo> <ticket> -> parked-reason path (repo-queue.sh park)
+  printf '%s' "$STATE/queue/$(queue_slug "$1")__$2.parked"
+}
+
 write_sidecar_marker() { # <pidfile> <pid> <start> <job> <marker>: atomic (tmp+mv)
   local tmp="$1.tmp.$$"
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >"$tmp" && mv "$tmp" "$1"
@@ -181,10 +203,34 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   fi
 
   # Guard re-run with the recorded args. Dirty tree or policy drift blocks.
-  if ! bash "$GUARD_BIN" "${ARGS[@]}"; then
+  # Pairing (M1c): dispatch-guard.sh quota refusals exit 64 with a FAIL line
+  # starting 'dispatch-guard: FAIL: quota ' (stale snapshot, warn-flagship
+  # and crit demote hints — all M1b fail() calls). Only that token together
+  # with exit 64 parks; every other guard failure keeps the block path below.
+  local guard_err_file guard_rc=0 guard_quota_line=""
+  guard_err_file="$(mktemp "${TMPDIR:-/tmp}/queue-pump-guard.XXXXXX")"
+  bash "$GUARD_BIN" "${ARGS[@]}" 2>"$guard_err_file" || guard_rc=$?
+  if [ -s "$guard_err_file" ]; then cat "$guard_err_file" >&2; fi
+  if [ "$guard_rc" -ne 0 ]; then
+    guard_quota_line="$(grep -E '^dispatch-guard: FAIL: quota ' "$guard_err_file" | head -n 1 || true)"
+  fi
+  rm -f "$guard_err_file"
+  if [ "$guard_rc" -ne 0 ]; then
+    if [ "$guard_rc" -eq 64 ] && [ -n "$guard_quota_line" ]; then
+      if bash "$QUEUE_BIN" park --repo "$repo" --ticket "$ticket" --reason "$guard_quota_line" >/dev/null; then
+        QP_PARKED_SKIP["$repo"$'\t'"$ticket"]=1
+        echo "queue-pump: parked $ticket (quota): $guard_quota_line; continuing" >&2
+        return 2
+      fi
+      echo "queue-pump: WARN park failed for $ticket (quota refusal): $guard_quota_line; blocking" >&2
+    fi
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: dispatch-guard re-run failed" >/dev/null
     return 2
   fi
+
+  # Guard passed: clear any park marker from an earlier quota refusal
+  # before dispatch proceeds (the ticket is being retried for real now).
+  rm -f "$(parked_file "$repo" "$ticket")"
 
   # Stuck-loop detection over dispatch evidence: a ticket+lane pair
   # repeated in the recent window blocks instead of re-dispatching.

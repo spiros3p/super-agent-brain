@@ -214,6 +214,44 @@ expect_pass "enqueue-after-done-bc" enqueue --repo svc-a --ticket bc-1 --lane bu
 [ ! -e "$TMP/state/queue/svc-a__bc-1.blocked" ] || { echo "NOT OK: stale .blocked survived enqueue replacing done"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: blocked-cleanup"; PASS=$((PASS+1))
 
+# 30. park (M1c): queued|running -> queued with .parked reason+ts, no
+# .blocked, .running dropped; invalid states exit 64. finish/block and
+# enqueue-replacing-done also clear .parked (implicit unpark).
+expect_pass "enqueue-park" enqueue --repo svc-a --ticket park-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "park me"
+expect_pass "park-queued" park --repo svc-a --ticket park-1 --reason "dispatch-guard: FAIL: quota max=97% >= crit 95%"
+grep -qP "^svc-a\tpark-1\t.*\tqueued\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: park-1 not queued after park from queued"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__park-1.parked" ] || { echo "NOT OK: park-1 .parked missing after park from queued"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "quota max=97%" "$TMP/state/queue/svc-a__park-1.parked" 2>/dev/null || { echo "NOT OK: park-1 .parked reason wrong ([$(cat "$TMP/state/queue/svc-a__park-1.parked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qE "^ts_epoch=[0-9]+$" "$TMP/state/queue/svc-a__park-1.parked" 2>/dev/null || { echo "NOT OK: park-1 .parked missing ts_epoch line"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qE "^ts_iso=[0-9]{4}-[0-9]{2}-[0-9]{2}T" "$TMP/state/queue/svc-a__park-1.parked" 2>/dev/null || { echo "NOT OK: park-1 .parked missing ts_iso line"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__park-1.blocked" ] || { echo "NOT OK: park-1 wrote .blocked"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ ! -f "$TMP/state/queue/svc-a__park-1.brief" ] || [ ! -f "$TMP/state/queue/svc-a__park-1.args" ]; then echo "NOT OK: park-1 payloads must survive park"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+expect_pass "start-park1" start --repo svc-a --ticket park-1 --pid "$$"
+printf '999\t1\tparkjob\n' >"$TMP/state/queue/svc-a__park-1.running"
+expect_pass "park-running" park --repo svc-a --ticket park-1 --reason "quota snapshot stale/missing"
+grep -qP "^svc-a\tpark-1\t.*\tqueued\t" "$TMP/state/repo-queue.tsv" || { echo "NOT OK: park-1 not queued after park from running"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "quota snapshot stale/missing" "$TMP/state/queue/svc-a__park-1.parked" 2>/dev/null || { echo "NOT OK: park-1 .parked not refreshed on re-park"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__park-1.running" ] || { echo "NOT OK: park-1 .running survived park"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__park-1.blocked" ] || { echo "NOT OK: park-1 wrote .blocked on park from running"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: park-from-queued-and-running"; PASS=$((PASS+1))
+# invalid states: blocked, done, missing all refuse (exit 64 via fail).
+expect_pass "block-park1" block --repo svc-a --ticket park-1 --reason "needs owner"
+[ ! -e "$TMP/state/queue/svc-a__park-1.parked" ] || { echo "NOT OK: .parked survived block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_fail "park-blocked-refused" "cannot park" park --repo svc-a --ticket park-1 --reason "quota again"
+expect_fail "park-missing-refused" "cannot park" park --repo svc-a --ticket park-ghost --reason "quota again"
+expect_pass "finish-park1-blocked" finish --repo svc-a --ticket park-1
+expect_fail "park-done-refused" "cannot park" park --repo svc-a --ticket park-1 --reason "quota again"
+# finish + enqueue-replace clear a stale .parked (implicit unpark).
+expect_pass "enqueue-park2" enqueue --repo svc-a --ticket park-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "park finish"
+expect_pass "park-park2" park --repo svc-a --ticket park-2 --reason "quota max=97%"
+expect_pass "start-park2" start --repo svc-a --ticket park-2 --pid "$$"
+expect_pass "finish-park2" finish --repo svc-a --ticket park-2
+[ ! -e "$TMP/state/queue/svc-a__park-2.parked" ] || { echo "NOT OK: .parked survived finish"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+printf 'stale park reason\n' >"$TMP/state/queue/svc-a__park-2.parked"
+expect_pass "enqueue-after-done-park2" enqueue --repo svc-a --ticket park-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "redo park"
+[ ! -e "$TMP/state/queue/svc-a__park-2.parked" ] || { echo "NOT OK: stale .parked survived enqueue replacing done"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: parked-cleanup"; PASS=$((PASS+1))
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -11,7 +11,10 @@
 #   repo_slug replaces every "/" with "__" so two repos sharing a ticket
 #   name never overwrite each other (e.g. web-app/mobile ticket t1 ->
 #   web-app__mobile__t1.brief). Blocked reasons live at
-#   queue/<repo_slug>__<ticket>.blocked.
+#   queue/<repo_slug>__<ticket>.blocked. Parked reasons (quota refusals,
+#   M1c) live at queue/<repo_slug>__<ticket>.parked; a parked row is queued
+#   again with brief/args kept and no .blocked file, so a later pump drain
+#   retries it without a manual unblock.
 # Reviews get priority: `list` prints review task-class rows first, then
 # oldest-first; queue-pump.sh drains in that order.
 # Usage:
@@ -21,6 +24,7 @@
 #   repo-queue.sh start --repo <r> --ticket <t> --pid <pid>
 #   repo-queue.sh finish --repo <r> --ticket <t>
 #   repo-queue.sh block --repo <r> --ticket <t> [--reason <text>]
+#   repo-queue.sh park --repo <r> --ticket <t> [--reason <text>]
 #   repo-queue.sh requeue --repo <r> --ticket <t>
 #   repo-queue.sh unblock --repo <r> --ticket <t>
 #   repo-queue.sh stale-sweep
@@ -51,6 +55,7 @@ usage: $(basename "$0") enqueue --repo <r> --ticket <t> --lane <l> --task-class 
        $(basename "$0") start --repo <r> --ticket <t> --pid <pid>
        $(basename "$0") finish --repo <r> --ticket <t>
        $(basename "$0") block --repo <r> --ticket <t> [--reason <text>]
+       $(basename "$0") park --repo <r> --ticket <t> [--reason <text>]
        $(basename "$0") requeue --repo <r> --ticket <t>
        $(basename "$0") unblock --repo <r> --ticket <t>
        $(basename "$0") stale-sweep
@@ -94,6 +99,10 @@ queue_prefix() { # <repo> <ticket> -> <qdir>/<slug>__<ticket>
 
 remove_blocked_file() { # <repo> <ticket>
   rm -f "$(queue_prefix "$1" "$2").blocked"
+}
+
+remove_parked_file() { # <repo> <ticket>
+  rm -f "$(queue_prefix "$1" "$2").parked"
 }
 
 # Row helpers run with the lock held. TSV has no header in data ops.
@@ -165,7 +174,7 @@ cmd_enqueue() {
   st="$(row_status "$repo" "$ticket")"
   case "$st" in
     queued|running|blocked) fail "ticket $ticket already $st for repo $repo (finish, block, or requeue first)" ;;
-    done) delete_row "$repo" "$ticket"; remove_blocked_file "$repo" "$ticket" ;; # re-enqueue replaces finished history
+    done) delete_row "$repo" "$ticket"; remove_blocked_file "$repo" "$ticket"; remove_parked_file "$repo" "$ticket" ;; # re-enqueue replaces finished history
     "") ;;
     *) fail "internal: bad status [$st]" ;;
   esac
@@ -240,6 +249,7 @@ cmd_finish() {
   rewrite_status "$repo" "$ticket" "done" "-"
   rm -f "$(queue_prefix "$repo" "$ticket").brief" "$(queue_prefix "$repo" "$ticket").args"
   remove_blocked_file "$repo" "$ticket"
+  remove_parked_file "$repo" "$ticket"
   echo "repo-queue: finished repo=$repo ticket=$ticket"
 }
 
@@ -266,8 +276,49 @@ cmd_block() {
     *) fail "cannot block ticket $ticket for repo $repo (status: ${st:-missing}; need queued|running)" ;;
   esac
   rewrite_status "$repo" "$ticket" "blocked" "-"
+  remove_parked_file "$repo" "$ticket"
   [ -z "$reason" ] || printf '%s\n' "$reason" >"$(queue_prefix "$repo" "$ticket").blocked"
   echo "repo-queue: blocked repo=$repo ticket=$ticket${reason:+ reason=$reason}"
+}
+
+cmd_park() {
+  local repo="" ticket="" reason=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
+      --ticket) ticket="${2:?--ticket needs a value}"; shift 2 ;;
+      --reason) reason="${2:?--reason needs a value}"; shift 2 ;;
+      -h|--help) usage; exit 64 ;;
+      -*) fail "unknown flag $1" ;;
+      *) fail "unexpected arg $1" ;;
+    esac
+  done
+  [ -n "$repo" ] || fail "--repo is required"
+  [ -n "$ticket" ] || fail "--ticket is required"
+  case "$reason" in *$'\t'*|*$'\n'*) fail "--reason must not contain tabs or newlines" ;; esac
+  ensure_state
+  local st
+  st="$(row_status "$repo" "$ticket")"
+  case "$st" in
+    queued|running) ;;
+    *) fail "cannot park ticket $ticket for repo $repo (status: ${st:-missing}; need queued|running)" ;;
+  esac
+  # Pairing (M1c): queue-pump.sh parks only on a dispatch-guard quota
+  # refusal (exit 64, FAIL line starting 'dispatch-guard: FAIL: quota ' in
+  # dispatch-guard.sh). park itself never writes .blocked: the row goes
+  # back to queued with brief/args kept, the .running sidecar is dropped,
+  # and the reason + timestamps land in the .parked file for the next drain.
+  rewrite_status "$repo" "$ticket" "queued" "-"
+  rm -f "$(queue_prefix "$repo" "$ticket").running"
+  local now iso
+  now="$(date +%s)"
+  iso="$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  {
+    [ -z "$reason" ] || printf '%s\n' "$reason"
+    printf 'ts_epoch=%s\n' "$now"
+    printf 'ts_iso=%s\n' "$iso"
+  } >"$(queue_prefix "$repo" "$ticket").parked"
+  echo "repo-queue: parked repo=$repo ticket=$ticket${reason:+ reason=$reason}"
 }
 
 cmd_requeue() {
@@ -475,6 +526,7 @@ case "$CMD" in
   start) cmd_start "$@" ;;
   finish) cmd_finish "$@" ;;
   block) cmd_block "$@" ;;
+  park) cmd_park "$@" ;;
   requeue) cmd_requeue "$@" ;;
   unblock) cmd_unblock "$@" ;;
   stale-sweep) cmd_stale_sweep "$@" ;;

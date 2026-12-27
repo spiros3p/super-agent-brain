@@ -26,8 +26,6 @@ Start next (small effort, medium/big win): `IDEA-056` fail-closed git checks, `I
 
 | ID | Type | Task | Status | Effort | Win | Source(s) | Next action | Notes |
 |---|---|---|---|---|---|---|---|---|
-| `IDEA-001` | epic | Wire quota ladder into dispatch path (M1 + §7.1) | open | L | L | `raw/2026-12-22-glm53flash-super-agent-brain_audit.md §M1, §6.1, §7.1` | Remaining child IDEA-004 (pump park); M1a snapshot writer + M1b guard enforcement landed on epic/audit-p0 | Snapshot design settled in audit round: cached snapshot, stale-fail-closed flagship, warn cheap lanes, quota-switch.tsv evidence |
-| `IDEA-004` | ticket | Park (not block) queued tickets on quota-flip guard re-runs in `queue-pump.sh` | open | S | M | `raw/2026-12-22-glm53flash-super-agent-brain_audit.md §7.1` | Child of IDEA-001; requeue/park instead of `blocked` | Guard re-run during drain must not strand work on a quota flip |
 | `IDEA-006` | task | Extract routing-lib (lane allowlist + provider case); conf-lib already landed | open | M | M | `raw/2026-12-22-glm53flash-super-agent-brain_audit.md §6.2` | Extract lane/task-class/provider allowlists per `queue-lib.sh` precedent | conf part done 2026-12-24: `IDEA-024` |
 | `IDEA-007` | ticket | Add state-dir self-audit check U14 (orphan locks, stale queue rows, unknown dispatch lanes) | open | S | M | `raw/2026-12-22-glm53flash-super-agent-brain_audit.md §6.2` | Zero-token weekly awk check in CHECKS.md | State dir is load-bearing governance evidence |
 | `IDEA-008` | ticket | Add queue depth + oldest-ticket age facts to digest | open | S | M | `raw/2026-12-22-glm53flash-super-agent-brain_audit.md §6.2` | Append per-repo depth/age lines in `digest.sh` prompt facts | Zero-token; surfaces starvation before surprise |

@@ -13,8 +13,8 @@
 | `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
 | `main-dir.sh` | Validate dispatch path registered service main checkout (`scripts/workspace.conf`) or workspace root (`platform`) |
-| `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews first) |
-| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor |
+| `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews first; `park` verb + `.parked` marker) |
+| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor (quota-refusal park-not-block) |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
 | `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |

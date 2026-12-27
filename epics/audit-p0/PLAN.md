@@ -48,7 +48,7 @@ Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 at epic end).
 | M1b | Guard enforcement: dispatch-guard reads snapshot — ≥80% (exit2): refuse non-cheap lanes w/ fallback demotion hint; ≥95%: nvidia-only or queue; stale snapshot: fail-closed flagship, warn cheap; append `quota-switch.tsv` on refusal only; dispatch-guard.test cases | M | 003 | M1a |
 | M1c | Pump park-not-block: queue-pump guard re-run quota refusal → park ticket (stays drainable later, clear park reason/marker) instead of `blocked`; queue-pump.test case | S/M | 004 | M1b |
 | MV | M2–M5 verification batch: sweep remaining rg sites for fail-open (M2); confirm M3 curl `-K -` stdin key (already landed — evidence note), M5 pr-notify via gh-agent (already landed — evidence note); M4 in `executor-mode.sh` (`svc_state` absent→`unknown` already landed; remaining gap: `web_stop_if_running` must REFUSE to act when pre-state is `unknown` instead of attempting `sudo supervisorctl stop`; add `executor-mode.test.sh`); fix what's open + tests | S/M | 006-adjacent | — |
-| F | Final: VERSION 0.1.0→0.2.0, CHANGELOG `[Unreleased]`→`[0.2.0]` promote, INDEX: close IDEA-001 epic (002/003/004 gone with steps), epic→main PR (owner merges + tags) | S | 001 | all |
+| F | Final: VERSION 0.1.0→0.2.0, CHANGELOG `[Unreleased]`→`[0.2.0]` promote, epic→main PR (owner merges + tags) | S | — | all |
 
 Already-fixed majors (verify in MV, do not re-implement): M2 rg
 fail-closed in check-model-routing (audit F14), doctor binary presence;
