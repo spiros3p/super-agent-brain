@@ -1,7 +1,7 @@
 # Epic: AGPL + commercial license, then GLM audit P0
 
-Status: synthesized (owner directive 2026-12-27 + Qwen license consultation);
-reviewer alignment check pending, then L1.
+Status: complete pending owner merge + tag (L1, L2, M1a, M1b, M1c, MV merged;
+VERSION 0.2.0 + CHANGELOG promoted; epic→main PR open for owner).
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
 Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 at epic end).
