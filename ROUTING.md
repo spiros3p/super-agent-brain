@@ -52,6 +52,19 @@ Definition: every routing-table lane resolves to the dsh orchestrator model `ope
 | Review | `opencode-go/deepseek-v4.1-flash` |
 | SEO / business | `opencode-go/deepseek-v4.1-flash` |
 
+Per-slug verification (distinct slugs in routing table above, Default + Fallback 1). Status: `verified` = minimal-profile slug, probe-covered (S4); `unverified` = non-minimal richer slug, opt-in — no probe/checker evidence yet, treat as starting point until probed. Exactly one row per distinct slug; `scripts/check-model-routing.sh` enforces coverage + status values.
+
+| Model slug | Status |
+|---|---|
+| `opencode-go/deepseek-v4.1-flash` | verified |
+| `opencode-go/glm-5.3-flash` | unverified |
+| `opencode-go/kimi-k3.2-flash` | unverified |
+| `opencode-go/muse-ember-1.1` | unverified |
+| `nvidia/minimaxai/minimax-m3.1-flash` | unverified |
+| `nvidia/moonshotai/kimi-k3.1-pro` | unverified |
+| `nvidia/stepfun-ai/step-5-preview` | unverified |
+| `nvidia/z-ai/glm-5.3-flash` | unverified |
+
 ## Lane resolution
 
 Task-class decides lane; lane file decides agent and model. Pass `--task-class` on every dispatch (code defaults `unknown`; not enforced without it):

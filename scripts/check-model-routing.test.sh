@@ -205,6 +205,14 @@ expect_fail "profile-row-wrong-model" "verified-minimal profile: Build: Minimal 
 sed -i '/^| Build | `opencode-go\/deepseek-v4.1-flash` |$/d' "$TMP/ROUTING.md"
 expect_fail "profile-row-missing-lane" "verified-minimal profile: missing lane row: Build"
 
+# 12b. per-slug verification row missing a distinct routing-table slug.
+sed -i '/^| `opencode-go\/muse-ember-1.1` |/d' "$TMP/ROUTING.md"
+expect_fail "profile-verification-missing-slug" "profile-verification: missing slug row: opencode-go/muse-ember-1.1"
+
+# 12c. per-slug verification row with bogus status.
+sed -i 's#^| `opencode-go/deepseek-v4.1-flash` | verified |#| `opencode-go/deepseek-v4.1-flash` | bogus |#' "$TMP/ROUTING.md"
+expect_fail "profile-verification-bogus-status" "profile-verification: opencode-go/deepseek-v4.1-flash: status must be verified|unverified (got bogus)"
+
 # 13. ALLOW_NETWORK unset passes on fixtures (offline default unchanged).
 probe_rc=0
 probe_out="$(env -u ALLOW_NETWORK bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || probe_rc=$?
