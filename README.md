@@ -1,5 +1,7 @@
 # Super Agent Workspace
 
+[![Offline suite](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml/badge.svg)](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml)
+
 Project-agnostic, plug-and-play **multi-repository platform orchestrator workspace**. Run one coordinating agent ("the orchestrator") across all platform repos — frontend, backend, mobile, CMS, workers, infrastructure — backed by persistent markdown knowledge base ("the brain"), swappable harnesses/models, deterministic shell/Python guardrails, bundled skills.
 
 ---
