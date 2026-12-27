@@ -267,6 +267,9 @@ fi
 # crit: only nvidia/* lanes pass. Fresh + warn..crit-1: flagship fails,
 # standard warns. Stale/missing/malformed: flagship fails closed, standard
 # warns. Refusals append one row to quota-switch.tsv beside the snapshot.
+# Pairing (M1c): quota refusals below exit 64 via fail() with a line
+# starting 'dispatch-guard: FAIL: quota ' — queue-pump.sh parks (not
+# blocks) tickets whose guard re-run emits that line; keep the prefix stable.
 QUOTA_WARN_PCT="${QUOTA_WARN:-80}"
 QUOTA_CRIT_PCT="${QUOTA_CRIT:-95}"
 QUOTA_MAX_AGE_SEC="${QUOTA_SNAPSHOT_MAX_AGE_SEC:-3600}"
@@ -282,12 +285,15 @@ quota_switch_log() {
   _iso="$(date -u -d "@$_now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
   local _hdr=0
   [ -f "$QUOTA_SWITCH_PATH" ] || _hdr=1
-  if ! {
+  # Append via || (not if ! { ...; }): a brace-group redirection failure
+  # bypasses the if-branch and leaks a raw 'Permission denied', while the
+  # || arm always lands the WARN line. stderr is silenced BEFORE the >>
+  # redirection (left-to-right), so the redirection error cannot leak.
+  # The caller's fail() exit 64 follows either way.
+  {
     if [ "$_hdr" = "1" ]; then printf 'ts_epoch\tts_iso\tticket\tlane\tmodel\tmax_percent\treason\n'; fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_now" "$_iso" "$TICKET" "$LANE" "$MODEL" "$_max" "$_reason"
-  } >>"$QUOTA_SWITCH_PATH" 2>/dev/null; then
-    echo "dispatch-guard: WARN: quota: cannot append switch log: $QUOTA_SWITCH_PATH" >&2
-  fi
+  } 2>/dev/null >>"$QUOTA_SWITCH_PATH" || echo "dispatch-guard: WARN: quota: cannot append switch log: $QUOTA_SWITCH_PATH" >&2
 }
 
 _quota_stale=1
