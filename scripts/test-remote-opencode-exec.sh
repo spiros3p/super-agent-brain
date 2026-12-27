@@ -1854,14 +1854,6 @@ check "prep-rerun-keeps-protections" "$_dirty+$_wrongbase" "yes+yes"
 # same stub harness paths as the happy fixtures: nonzero exit, stderr naming
 # the failure class + session id, dispatch log never claiming success (reason
 # timeout/blocked, no last-run file), and no success artifacts on stdout.
-# KNOWN FAIL-OPEN (probed 2026-12-27, reported as finding; wrapper change out
-# of scope for S10): an EMPTY/whitespace permission or form body passes the
-# jq -e '.data | type == "array"' gate in check_blocked_requests (jq exits 0
-# on empty input), so poll can succeed on a complete reply while the perm/
-# form state is unknown. Empty-body coverage below uses the session/message
-# surfaces, which do fail closed. Turn this note into assertions when the
-# gate is hardened (e.g. require non-empty input before the jq -e check).
-
 # Direct extractors: hostile session/message bodies yield no id / no text.
 check "hostile-session-truncated-no-id" \
   "$(session_id_of <"$FIX/hostile-truncated-session.json")" \
@@ -1968,6 +1960,65 @@ set +e
 ); code=$?
 set -e
 check "hostile-poll-aborts-truncated-permission" "$code" "2"
+
+# Permission/form gate: empty/whitespace bodies fail closed (jq -e exits 0
+# on empty input, so the gate rejects empty bodies before the jq check).
+for combo in permission-empty permission-whitespace form-empty form-whitespace; do
+  set +e
+  out="$(
+    api_get() {
+      case "$1" in
+        */permission)
+          case "$combo" in
+            permission-*) cat "$FIX/hostile-$combo.json" ;;
+            *) cat "$FIX/permission-empty.json" ;;
+          esac ;;
+        */form)
+          case "$combo" in
+            form-*) cat "$FIX/hostile-$combo.json" ;;
+            *) cat "$FIX/form-empty.json" ;;
+          esac ;;
+      esac
+    }
+    check_blocked_requests "sess-hostile-$combo" 2>&1
+  )"; code=$?
+  set -e
+  check "hostile-$combo-nonzero" "$code" "1"
+  case "$combo" in
+    permission-*) kind=permission ;;
+    *) kind=form ;;
+  esac
+  case "$out" in
+    *"sess-hostile-$combo"*"$kind check failed (empty response)"*) check "hostile-$combo-msg" "yes" "yes" ;;
+    *) check "hostile-$combo-msg" "$out" "*sess-hostile-$combo*$kind check failed (empty response)*" ;;
+  esac
+done
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/hostile-permission-empty.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      *) cat "$FIX/v2-assistant-complete.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-hostile-pollempty" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-poll-aborts-empty-permission" "$code" "2"
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-empty.json" ;;
+      */form) cat "$FIX/hostile-form-whitespace.json" ;;
+      *) cat "$FIX/v2-assistant-complete.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-hostile-pollwsform" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-poll-aborts-whitespace-form" "$code" "2"
 
 # Fetch surface end-to-end (real do_fetch_repo + log_dispatch): hostile
 # session-create and hostile message bodies exit nonzero, log reason

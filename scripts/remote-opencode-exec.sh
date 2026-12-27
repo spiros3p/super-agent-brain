@@ -709,6 +709,14 @@ check_blocked_requests() {
     echo "remote-opencode-exec: session $sid form check failed (endpoint error)" >&2
     return 1
   fi
+  if [ -z "$(printf '%s' "$perm_raw" | tr -d '[:space:]')" ]; then
+    echo "remote-opencode-exec: session $sid permission check failed (empty response)" >&2
+    return 1
+  fi
+  if [ -z "$(printf '%s' "$form_raw" | tr -d '[:space:]')" ]; then
+    echo "remote-opencode-exec: session $sid form check failed (empty response)" >&2
+    return 1
+  fi
   if ! printf '%s' "$perm_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
     echo "remote-opencode-exec: session $sid permission check failed (invalid response)" >&2
     return 1
