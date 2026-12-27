@@ -11,14 +11,15 @@ epic→main PR for owner review + merge. Agent never merges epic→main, never t
    closes as decided-keep on that step's INDEX refresh.
 2. **Version source**: plain `VERSION` file + brain-native check. No
    `package.json` introduced.
-3. **Scope**: P0 steps + S9/S10 in; Python parity (IDEA-015), commands
+3. **Scope**: S1–S11 in; Python parity (IDEA-015), commands
    layer (IDEA-031), `decide` skill (IDEA-030) deferred post-v0.1.0.
 4. **CLI name**: `sabo` (Super Agent Brain Orchestrating) — wrapper
    `sabo init|doctor|demo|version|help`. Not `super-agent`.
 5. **Demo**: offline deterministic fixture default (zero keys/network,
    <60s); live-harness mode documented opt-in only, never in CI.
 6. **Pricing/publication**: no pricing this epic, no publication of this
-   work yet. S11 (PRODUCT/PACKAGING pricing docs) deferred entirely;
+   work yet. S12 (packaging/pricing docs) deferred entirely; zero-pricing
+   `docs/PRODUCT.md` rides S9;
    no pricing numbers in public docs. Revisit only on owner say-so.
 7. **Tag authority**: owner merges epic→main and creates annotated
    `v0.1.0` tag + GitHub Release. Agents never tag, never push main.
@@ -39,7 +40,7 @@ epic→main PR for owner review + merge. Agent never merges epic→main, never t
    in target, `.bak` backup before overwrite, idempotent, `--dry-run`
    prints plan only. No prompts non-interactive.
 6. **Positioning doc**: public `docs/PRODUCT.md` (ICP/non-goals/
-   differentiation, zero pricing) rides S8. Pricing docs stay deferred.
+   differentiation, zero pricing) rides S9. Pricing docs stay deferred.
 7. **Pricing**: none this epic (owner: stick to no pricing).
 
 ## Goal
@@ -62,7 +63,7 @@ CI. No pricing this epic (owner decision 6); hosted tiers are out of scope.
   README CI badge.
 - `./scripts/sabo doctor` exits 0 on clean fixture, nonzero with named
   missing binary/config; human table + `--json`; harness version pins
-  checked; no network by default.
+  checked; no network by default. `./scripts/sabo version` prints `0.1.0`.
 - `./scripts/sabo init --non-interactive` on clean temp workspace: detects
   fixture repos, writes only `workspace.conf` + `.gitignore` entries,
   `.bak` backup before overwrite, zero prompts, idempotent; `--dry-run`
@@ -134,7 +135,7 @@ feature→epic only). Final epic→main PR: owner reviews and merges.
 
 ## Risks
 
-- Schedule: scope frozen (S0–S11 + F); risk is duration, not creep — step PRs stay small, demo (S6) is the only L.
+- Schedule: scope frozen (S0–S11 + F); risk is duration, not creep — step PRs stay small, demo (S6) is the only M/L.
 - License decided (keep MITNC-1.0, ADR-012 in S1); pricing deferred (decision 6) — neither blocks S1+.
 - Demo must not look fake: real guard scripts execute against fixtures; label offline fixture honestly.
 - `init` writes must be idempotent/dry-run-safe (temp-fixture tests, no clobber).
