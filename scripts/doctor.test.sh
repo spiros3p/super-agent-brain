@@ -56,7 +56,7 @@ EOF
       opencode) printf '#!/usr/bin/env bash\necho "opencode 4.5.6"\n' >"$dir/opencode" ;;
       jq) printf '#!/usr/bin/env bash\necho "jq-1.7.1"\n' >"$dir/jq" ;;
       rg) printf '#!/usr/bin/env bash\necho "ripgrep 14.0.0"\n' >"$dir/rg" ;;
-      shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck 0.9.0"\n' >"$dir/shellcheck" ;;
+      shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
       python3) printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3" ;;
       gh) printf '#!/usr/bin/env bash\necho "gh version 2.0.0"\n' >"$dir/gh" ;;
     esac
@@ -109,10 +109,11 @@ FIX="$TMP/fix-match"; make_fixture "$FIX" match
 run_doctor "$BIN_OK" "$FIX"
 eq "clean-exit" "$rc" "0"
 has "clean-pin-dsh-pass" "$TMP/out" "harness-pin-dsh"
-grep -qF "PASS" "$TMP/out" && ok "clean-has-pass" || bad "clean-has-pass"
+if grep -qF "PASS" "$TMP/out"; then ok "clean-has-pass"; else bad "clean-has-pass"; fi
 has "clean-routing-delegated" "$TMP/out" "run scripts/check-model-routing.sh"
 has "clean-binary-dsh" "$TMP/out" "binary-dsh"
 has "clean-binary-dsh-version" "$TMP/out" "dsh 1.2.3"
+has "clean-binary-shellcheck-version" "$TMP/out" "ShellCheck version: 0.9.0"
 lacks "clean-no-fail" "$TMP/out" "FAIL"
 
 # 2. Pin mismatch: exit 1, FAIL naming pin.
@@ -211,6 +212,26 @@ rm -f "$FIX/opencode/models/build.json"
 run_doctor "$BIN_OK" "$FIX"
 eq "nolanes-exit" "$rc" "1"
 has "nolanes-fail" "$TMP/out" "opencode-models"
+
+# 15. Pin set but binary missing (dsh omitted): harness-pin FAILs naming pin.
+BIN_NODSH="$TMP/bin-nodsh"; make_bin "$BIN_NODSH" dsh
+FIX="$TMP/fix-pin-missing"; make_fixture "$FIX" match
+run_doctor "$BIN_NODSH" "$FIX"
+eq "pin-missing-exit" "$rc" "1"
+has "pin-missing-check" "$TMP/out" "harness-pin-dsh"
+has "pin-missing-names-pin" "$TMP/out" "HARNESS_DSH_PIN=1.2.3 set but dsh missing on PATH"
+
+# 16. --network preflight exits nonzero after PASS line: rc FAILs too (exit 1).
+FIX="$TMP/fix-net-rc"; make_fixture "$FIX" match
+printf '#!/usr/bin/env bash\necho "executor-preflight: PASS: gh auth stub"\nexit 9\n' \
+  >"$FIX/scripts/executor-preflight.sh"
+chmod +x "$FIX/scripts/executor-preflight.sh"
+run_doctor "$BIN_OK" "$FIX" --network
+eq "network-rc-exit" "$rc" "1"
+has "network-rc-pass-line-kept" "$TMP/out" "preflight:gh auth stub"
+has "network-rc-fail" "$TMP/out" "network-preflight"
+has "network-rc-detail" "$TMP/out" "executor-preflight.sh failed (exit 9)"
+lacks "network-no-network-claim" "$TMP/out" "executor-preflight.sh --network"
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

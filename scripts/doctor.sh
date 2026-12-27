@@ -49,6 +49,7 @@ fi
 # conf_value from house lib (side-effect free function definitions only).
 if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
   # shellcheck source=conf-lib.sh
+  # shellcheck disable=SC1091
   . "$SCRIPT_DIR/conf-lib.sh"
 fi
 
@@ -70,11 +71,19 @@ add_check() { # <status PASS|FAIL|WARN> <name> <detail>
   esac
 }
 
-# --- Binaries on PATH, version first line captured. ---
+# --- Binaries on PATH; prefer first version-like (digit) line. ---
 declare -A BINVER=()
 for bin in dsh opencode git jq rg shellcheck python3 gh; do
   if command -v "$bin" >/dev/null 2>&1; then
-    ver="$("$bin" --version 2>&1 | head -n 1 || true)"
+    ver=""
+    first_line=""
+    while IFS= read -r vline || [ -n "$vline" ]; do
+      [ -n "$first_line" ] || first_line="$vline"
+      case "$vline" in
+        *[0-9]*) ver="$vline"; break ;;
+      esac
+    done < <("$bin" --version 2>&1 || true)
+    [ -n "$ver" ] || ver="$first_line"
     [ -n "$ver" ] || ver="(no version output)"
     BINVER["$bin"]="$ver"
     add_check PASS "binary-$bin" "$ver"
@@ -173,22 +182,20 @@ if [ "$NETWORK" -eq 1 ]; then
       case "$line" in
         *": PASS: "*)
           pf_seen=1
-          add_check PASS "preflight:${line#*": PASS: "}" "via executor-preflight.sh --network"
+          add_check PASS "preflight:${line#*": PASS: "}" "via executor-preflight.sh"
           ;;
         *": FAIL: "*)
           pf_seen=1
-          add_check FAIL "preflight:${line#*": FAIL: "}" "via executor-preflight.sh --network"
+          add_check FAIL "preflight:${line#*": FAIL: "}" "via executor-preflight.sh"
           ;;
       esac
     done <<EOF
 $pf_out
 EOF
-    if [ "$pf_seen" -eq 0 ]; then
-      if [ "$pf_rc" -eq 0 ]; then
-        add_check PASS "network-preflight" "executor-preflight.sh passed --network (no parseable lines)"
-      else
-        add_check FAIL "network-preflight" "executor-preflight.sh failed --network (exit $pf_rc)"
-      fi
+    if [ "$pf_rc" -ne 0 ]; then
+      add_check FAIL "network-preflight" "executor-preflight.sh failed (exit $pf_rc)"
+    elif [ "$pf_seen" -eq 0 ]; then
+      add_check PASS "network-preflight" "executor-preflight.sh passed (no parseable lines)"
     fi
   else
     add_check FAIL "network-preflight" "missing: scripts/executor-preflight.sh"
