@@ -1,8 +1,27 @@
 # Epic: Productize super-agent-brain (v0.1.0)
 
-Status: roundtable synthesized; owner decisions pending (grilling round 1).
+Status: roundtable synthesized; grilling round 1 decided (2026-12-27); round 2 pending.
 Branch: `epic/productize`. Feature branches PR into this branch; one final
 epic→main PR for owner review + merge. Agent never merges epic→main, never tags.
+
+## Owner decisions (grilling round 1, 2026-12-27)
+
+1. **License**: keep `MITNC-1.0`. No license change this epic. Rationale
+   recorded as ADR in S1 (next free ADR number at that time); IDEA-028
+   closes as decided-keep on that step's INDEX refresh.
+2. **Version source**: plain `VERSION` file + brain-native check. No
+   `package.json` introduced.
+3. **Scope**: P0 steps + S9/S10 in; Python parity (IDEA-015), commands
+   layer (IDEA-031), `decide` skill (IDEA-030) deferred post-v0.1.0.
+4. **CLI name**: `sabo` (Super Agent Brain Orchestrating) — wrapper
+   `sabo init|doctor|demo|version|help`. Not `super-agent`.
+5. **Demo**: offline deterministic fixture default (zero keys/network,
+   <60s); live-harness mode documented opt-in only, never in CI.
+6. **Pricing/publication**: no pricing this epic, no publication of this
+   work yet. S11 (PRODUCT/PACKAGING pricing docs) deferred entirely;
+   no pricing numbers in public docs. Revisit only on owner say-so.
+7. **Tag authority**: owner merges epic→main and creates annotated
+   `v0.1.0` tag + GitHub Release. Agents never tag, never push main.
 
 ## Goal
 
@@ -11,7 +30,8 @@ product: a stranger clones the repo → one documented path runs
 `init → doctor → demo` → sees a deterministic offline multi-repo orchestration
 loop pass in ≤60s. Repo gains product front door, versioning + release tags,
 trust files (CHANGELOG/CONTRIBUTING/SECURITY), provenance, and green quality
-CI. Hosted Team Cloud/Enterprise stay documentation boundaries only.
+CI. No pricing/publication this epic (owner decision 6); hosted tiers are
+out of scope entirely.
 
 ## Done when (measurable)
 
@@ -41,11 +61,11 @@ CI. Hosted Team Cloud/Enterprise stay documentation boundaries only.
 | S4 | Verified-minimal profile (every lane = dsh model + fallback chains) + `ALLOW_NETWORK=1` probe in check-model-routing | M | 036, 018 §5.2 | S3 |
 | S5 | Non-interactive init + bootstrap upgrade (clone/fetch → doctor → config → next prompt) | M | 018 (rest) | S3 |
 | S6 | Demo platform: `examples/demo-platform/` two-repo fixture, offline loop CI test | M/L | 019 | S3 |
-| S7 | `super-agent` CLI wrapper (`init\|doctor\|demo\|version\|help`) + one documented install path | S | gap (dh §2.1) | S3, S5, S6 |
+| S7 | `sabo` CLI wrapper (`init\|doctor\|demo\|version\|help`) + one documented install path | S | gap (dh §2.1) | S3, S5, S6 |
 | S8 | Docs honesty: README front-door rewrite, claim→guard mapping, generated suite table, Mermaid loop diagram, `CLAUDE.md`/`CODEX.md` one-liners | S/M | 051, 016, 032, 019 §5.5 | S1, S6, S7 |
 | S9 | Runner hardening: discovery, timeout, duration table; strict-mode for remaining entry scripts | S/M | 016 residual, 021 | S1 |
 | S10 | Hostile fixtures (corrupt/truncated/missing) + skills-drift check U15 (default-disabled, catalog-review PR) | S | 019 §4.5, 012 | S2 |
-| S11 | Product/packaging docs: `docs/PRODUCT.md` (ICP/non-goals), `docs/PACKAGING.md` (tiers, active-agent, BYOK, paid boundary) — pricing marked proposal until owner approves | S | 029 (docs) | S0 |
+| S11 | ~~Product/packaging docs~~ **DEFERRED by owner decision 6** (no pricing, no publication yet) | S | 029 (docs) | S0 |
 | F | Final: epic→main PR (owner merges), owner annotated `v0.1.0` tag + GitHub Release | S | 017 | all |
 
 P1 candidates pending owner scope call (roundtable split): Python parity
