@@ -23,7 +23,7 @@ Select which skills from the home index fit a new project. Recommend-only. No co
 ## Prerequisites
 
 - Skill index: `~/.agents/SKILL_DIRECTORY.md` if present, otherwise fallback to the workspace-bundled `.agents/SKILL_DIRECTORY.md`, read fresh each run (no cache).
-- Row format: `<origin>, <skill>, <short description>, <locator>`, split on commas into exactly 4 fields. Skip the title, explanation, policy section, `Format:` line, and the blank line after it. If a row splits into more than 4 fields, take the first field as origin, the last as locator, and join the middle as the description (descriptions are comma-free by convention, so this is rare and means a malformed row — report it).
+- Row format (primary): Markdown table row `| <origin> | <skill> | <short description> | <locator> |` under header `| Origin | Skill | Description | Locator |` plus separator row. Skip the title, explanation, policy section, `Format:` line, the blank line after it, and the header/separator rows. Split data rows on `|` into origin/skill/description/locator (trim whitespace). Fallback (legacy CSV): only for existing home `~/.agents/SKILL_DIRECTORY.md` files in the old format — `<origin>, <skill>, <short description>, <locator>`, split on commas into exactly 4 fields. If a legacy row splits into more than 4 fields, take the first field as origin, the last as locator, and join the middle as the description (descriptions are comma-free by convention, so this is rare and means a malformed row — report it).
 - Locator kinds: `https://github.com/...` = remote (content upstream); `~/.agents/skills/<name>` = locally-owned (content on this machine).
 - A project description from the user (goals, stack, deliverables). If missing, ask for it first, then proceed. Never guess from repo state.
 
@@ -61,7 +61,7 @@ Select which skills from the home index fit a new project. Recommend-only. No co
 
 ## Pitfalls
 
-- The index header (title, explanation, policy section, `Format:` line, blank line) is not data. Never match against it.
+- The index header (title, explanation, policy section, `Format:` line, blank line, and Markdown table header/separator rows) is not data. Never match against it.
 - Locator semantics: a row with a GitHub URL locator has no content on this machine — treat its description as the only local truth until an escalation read fetches it.
 - `local (was <repo>)` origin rows are locally-owned copies whose upstream source vanished; their description may be stale. Flag any such row that reaches the shortlist so the user knows a pull cannot refresh it.
 - Overlapping domain clusters in the index are resolved in step 4 (a) compares, never by guessing.
