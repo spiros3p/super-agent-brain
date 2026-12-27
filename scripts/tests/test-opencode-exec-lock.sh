@@ -22,6 +22,7 @@ cp "$HERE/check-brief-risk.sh" "$ROOT/scripts/check-brief-risk.sh"
 cp "$HERE/conf-lib.sh" "$ROOT/scripts/conf-lib.sh"
 cp "$HERE/dispatch-rules.sh" "$ROOT/scripts/dispatch-rules.sh"
 cp "$HERE/owner-confirm.sh" "$ROOT/scripts/owner-confirm.sh"
+cp "$HERE/scripted-commit.sh" "$ROOT/scripts/scripted-commit.sh"
 chmod +x "$ROOT/scripts/"*.sh
 cp "$REAL_ROOT/opencode/models/build.json" "$ROOT/opencode/models/build.json"
 printf '# WORKSPACE_SLUG=test-workspace\n' >"$ROOT/scripts/workspace.conf"

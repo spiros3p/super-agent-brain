@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$TMP/scripts/"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
 EOF
@@ -336,14 +336,19 @@ if grep -qF -- "merge-base --is-ancestor" "$HERE/opencode-exec.sh"; then echo "N
 if grep -qF -- 'rev-parse --verify --quiet "origin/$BASE"' "$HERE/opencode-exec.sh"; then echo "NOT OK: wrapper still has unqualified existence check"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-unqualified-existence-check"; PASS=$((PASS+1)); fi
 if grep -qF -- 'refs/remotes/origin/$BASE' "$HERE/opencode-exec.sh"; then echo "ok: fully-qualified-base-ref"; PASS=$((PASS+1)); else echo "NOT OK: wrapper misses fully-qualified base ref"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
-# (i) footer tells the executor to push the ticket branch to origin.
+# (i) G7 footer: the model is told NOT to commit/push; the wrapper
+# stages/scans/commits/pushes post-session. No model push instruction.
 : >"$STUB_LOG"
 run_exec "child-build-footer-push" --lane build --ticket t-push-c --dir "$SVC" --task-class build -- "build push check"
-grep -qF -- "push opencode/t-push-c to origin" "$STUB_LOG" || { echo "NOT OK: child footer misses push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "do not stage, commit, or push" "$STUB_LOG" && grep -qF -- "pushes post-session on opencode/t-push-c" "$STUB_LOG" \
+  && ! grep -qF -- "push opencode/t-push-c to origin" "$STUB_LOG" \
+  || { echo "NOT OK: child footer misses scripted-push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: child-footer-push"; PASS=$((PASS+1))
 : >"$STUB_LOG"
 run_exec "platform-build-footer-push" --lane build --ticket brain-push --dir "$TMP" --task-class platform -- "build push check"
-grep -qF -- "push opencode/brain-push to origin" "$STUB_LOG" || { echo "NOT OK: platform footer misses push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF -- "do not stage, commit, or push" "$STUB_LOG" && grep -qF -- "pushes post-session on opencode/brain-push" "$STUB_LOG" \
+  && ! grep -qF -- "push opencode/brain-push to origin" "$STUB_LOG" \
+  || { echo "NOT OK: platform footer misses scripted-push instruction"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: platform-footer-push"; PASS=$((PASS+1))
 
 # (j) designer/tester lane-class exclusivity both directions (reject 64).
@@ -860,6 +865,205 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-rev-ahead >/dev/null 2>&1 || true
+
+# (s) G7 scripted commit: build stub edits a file (leaves it uncommitted,
+# per the new footer) -> wrapper stages/scans/commits/pushes itself,
+# bare tip == branch tip, template message, branch restored, no
+# dirty-finish ledger row. Footer carries the do-not-commit instruction.
+cat >"$TMP/stub-edit.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+printf 'scripted-work\n' >>file.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-edit.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-ok >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-ok >/dev/null 2>&1 || true
+: >"$STUB_LOG"; : >"$TICKET_STUB_LOG"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-ok --dir "$SVC" --task-class build -- "scripted commit check" >/dev/null 2>"$TMP/scripted-ok.err"; then
+  _sok_rc=0
+else
+  _sok_rc=$?
+fi
+_sok_local="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-ok 2>/dev/null || true)"
+_sok_bare="$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse refs/heads/opencode/t-scripted-ok 2>/dev/null || true)"
+_sok_msg="$(git -C "$SVC" log -1 --format=%s refs/heads/opencode/t-scripted-ok 2>/dev/null || true)"
+if [ "$_sok_rc" -eq 0 ] && [ -n "$_sok_local" ] && [ "$_sok_local" = "$_sok_bare" ] \
+    && [ "$_sok_msg" = "build(t-scripted-ok): sabo dispatch" ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! awk -F'\t' -v t="t-scripted-ok" '$3==t {found=1} END {exit !found}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null; then
+  echo "ok: scripted-commit-pushed-template-restored"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-ok rc=$_sok_rc local=[$_sok_local] bare=[$_sok_bare] msg=[$_sok_msg] branch=[$(cur "$SVC")] stderr:"; cat "$TMP/scripted-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF -- "leave changes UNCOMMITTED" "$STUB_LOG" && grep -qF -- "do not stage, commit, or push" "$STUB_LOG" \
+    && grep -qF -- "wrapper stages, credential-scans, commits, and pushes post-session" "$STUB_LOG"; then
+  echo "ok: build-footer-do-not-commit"; PASS=$((PASS+1))
+else
+  echo "NOT OK: build footer missing do-not-commit instruction:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-ok >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-ok >/dev/null 2>&1 || true
+
+# (s2) G7 credential block: build stub plants a realistic token -> no
+# commit, no push, no stash; tree left dirty unstaged on the ticket
+# branch; ledger BLOCKED-CREDENTIAL; ACTION ticket names the file path
+# only (never the token value); wrapper exit 1.
+cat >"$TMP/stub-cred.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'token = "ghp_abcDEF1234567890abcDEF1234567890"\n' >planted-secret.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-cred.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-cred >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-cred >/dev/null 2>&1 || true
+: >"$TICKET_STUB_LOG"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-cred.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-cred --dir "$SVC" --task-class build -- "credential block check" >/dev/null 2>"$TMP/scripted-cred.err"; then
+  _scred_rc=0
+else
+  _scred_rc=$?
+fi
+_cred_row="$(awk -F'\t' -v t="t-scripted-cred" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+_cred_ref="$(printf '%s\n' "$_cred_row" | awk -F'\t' '{print $6}')"
+if [ "$_scred_rc" -eq 1 ] && [ "$(cur "$SVC")" = "opencode/t-scripted-cred" ] \
+    && [ -f "$SVC/planted-secret.txt" ] \
+    && git -C "$SVC" diff --cached --quiet \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-cred >/dev/null \
+    && [ "$_cred_ref" = "BLOCKED-CREDENTIAL" ] \
+    && grep -qF "BLOCKED-CREDENTIAL" "$TICKET_STUB_LOG" \
+    && grep -qF "planted-secret.txt" "$TICKET_STUB_LOG" \
+    && ! grep -qF "ghp_abcDEF1234567890" "$TICKET_STUB_LOG" \
+    && ! git -C "$SVC" stash list | grep -qF "ticket=t-scripted-cred"; then
+  echo "ok: credential-blocked-no-commit-no-push-no-stash"; PASS=$((PASS+1))
+else
+  echo "NOT OK: credential-block rc=$_scred_rc branch=[$(cur "$SVC")] ref=[$_cred_ref] stash:"; git -C "$SVC" stash list; echo "ticket log:"; cat "$TICKET_STUB_LOG"; echo "stderr:"; cat "$TMP/scripted-cred.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -f "$SVC/planted-secret.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-cred >/dev/null 2>&1 || true
+
+# (s3) G7 plan lane never commits: plan stub edits a file -> helper is
+# not called, branch tip stays at base tip, nothing pushed, and the
+# leftover takes the existing dirty-finish stash path.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
+_base_tip="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-scripted-plan --dir "$SVC" --task-class planning -- "plan never commits check" >/dev/null 2>"$TMP/scripted-plan.err"; then
+  _splan_rc=0
+else
+  _splan_rc=$?
+fi
+_plan_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-plan 2>/dev/null || true)"
+if [ "$_splan_rc" -eq 0 ] && [ "$_plan_tip" = "$_base_tip" ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-plan >/dev/null \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-plan"; then
+  echo "ok: plan-lane-never-commits"; PASS=$((PASS+1))
+else
+  echo "NOT OK: plan-never-commits rc=$_splan_rc plan_tip=[$_plan_tip] base=[$_base_tip] branch=[$(cur "$SVC")] stderr:"; cat "$TMP/scripted-plan.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
+
+# (s4) G7 wrapper exit mapping 22: stub edits then switches to main ->
+# helper refuses wrong/protected branch (22); the leftover takes the
+# dirty-finish stash path and the wrapper exits 22 when exec rc==0
+# (previously fell through and exited 0).
+cat >"$TMP/stub-switch22.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'scripted-work\n' >>file.txt
+git checkout -q main
+exit 0
+EOF
+chmod +x "$TMP/stub-switch22.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+_base22="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-switch22.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-22 --dir "$SVC" --task-class build -- "scripted 22 check" >/dev/null 2>"$TMP/scripted-22.err"; then
+  _s22_rc=0
+else
+  _s22_rc=$?
+fi
+_s22_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-22 2>/dev/null || true)"
+if [ "$_s22_rc" -eq 22 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s22_tip" = "$_base22" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-22 >/dev/null \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-22"; then
+  echo "ok: scripted-wrapper-exit-22"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-22 rc=$_s22_rc branch=[$(cur "$SVC")] tip=[$_s22_tip] base=[$_base22] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-22.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+
+# (s5) G7 wrapper exit mapping 23: stub edits and breaks the remote ->
+# helper commits locally, push fails (23), tree clean, branch restored,
+# wrapper exits 23 when exec rc==0.
+cat >"$TMP/stub-push23.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'scripted-work\n' >>file.txt
+git remote set-url origin ./does-not-exist.git
+exit 0
+EOF
+chmod +x "$TMP/stub-push23.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+_base23="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-push23.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-23 --dir "$SVC" --task-class build -- "scripted 23 check" >/dev/null 2>"$TMP/scripted-23.err"; then
+  _s23_rc=0
+else
+  _s23_rc=$?
+fi
+git -C "$SVC" remote set-url origin "$TMP/github/org/svc-a.git"
+_s23_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-23 2>/dev/null || true)"
+_s23_msg="$(git -C "$SVC" log -1 --format=%s refs/heads/opencode/t-scripted-23 2>/dev/null || true)"
+if [ "$_s23_rc" -eq 23 ] && [ "$(cur "$SVC")" = "main" ] && [ -n "$_s23_tip" ] && [ "$_s23_tip" != "$_base23" ] \
+    && [ "$_s23_msg" = "build(t-scripted-23): sabo dispatch" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-23 >/dev/null; then
+  echo "ok: scripted-wrapper-exit-23"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-23 rc=$_s23_rc branch=[$(cur "$SVC")] tip=[$_s23_tip] base=[$_base23] msg=[$_s23_msg] stderr:"; cat "$TMP/scripted-23.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+
+# (s6) G7 wrapper exit mapping 24: failing pre-commit hook -> helper
+# commit fails (24) and unstages; leftover takes dirty-finish stash;
+# wrapper exits 24 when exec rc==0 (previously exited 0).
+printf '#!/bin/sh\nexit 1\n' >"$SVC/.git/hooks/pre-commit"
+chmod +x "$SVC/.git/hooks/pre-commit"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+_base24="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-24 --dir "$SVC" --task-class build -- "scripted 24 check" >/dev/null 2>"$TMP/scripted-24.err"; then
+  _s24_rc=0
+else
+  _s24_rc=$?
+fi
+rm -f "$SVC/.git/hooks/pre-commit"
+_s24_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-24 2>/dev/null || true)"
+if [ "$_s24_rc" -eq 24 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s24_tip" = "$_base24" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-24 >/dev/null \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-24"; then
+  echo "ok: scripted-wrapper-exit-24"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-24 rc=$_s24_rc branch=[$(cur "$SVC")] tip=[$_s24_tip] base=[$_base24] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-24.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
