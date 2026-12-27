@@ -4,7 +4,16 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- Fail-closed git-status gates (guard, executor, pump critic) and dirty-finish handling: named stash, `dirty-finishes.tsv` ledger, ACTION ticket — repo stays dispatchable (G2, glm5.4 P0-3).
+- HTTPS required for non-loopback remote-runner URLs; explicit `OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1` opt-in warns loudly (G3, P0-8).
+- Token-scope verdicts: `scripts/token-scope-check.sh` snapshot, `doctor.sh --network` scope check (offline WARN-skip), dispatch-guard fresh-FAIL refusal with pump parking, `sabo init` owner-run ruleset offer (G4, P0-5).
+- Verified owner-confirmation: HIGH-risk dispatch requires a resolvable GitHub comment/issue reference (free text refused); risk scan wired into every remote prompt path (G5, P0-7).
+- Remote session interrupt on timeout/abort with state verification, hard session-age cap, and strict `SABO_RESULT` final-line protocol (prose-only replies are hard errors with transcript saved) (G6, P0-4).
+- Scripted stage/scan/commit/push in both wrappers (`scripts/scripted-commit.sh`): credential scan (staged diff + gitleaks range when present) blocks pushes; models never commit (G7, P0-2).
 
 ### Changed
 
