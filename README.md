@@ -2,7 +2,7 @@
 
 ![SABO banner](ASSETS/sabo-social-image-preview-banner.jpeg)
 
-[![Offline suite](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml/badge.svg)](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml) [![Release](https://img.shields.io/github/v/release/spiros3p/super-agent-brain)](https://github.com/spiros3p/super-agent-brain/releases) [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
+[![Offline suite](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml/badge.svg)](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml) [![Release](https://img.shields.io/github/v/release/spiros3p/super-agent-brain)](https://github.com/spiros3p/super-agent-brain/releases) [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
 Self-hosted multi-repo agent orchestration with deterministic guardrails, a Markdown brain, and swappable model harnesses.
 
@@ -122,8 +122,8 @@ Every architecture/governing claim above maps to evidence path below, or marked 
 | Pre-dispatch gate, never bypass | `ORCHESTRATOR.md` §Mandatory dispatch preflight; `scripts/dispatch-guard.sh` + `scripts/dispatch-guard.test.sh` |
 | PRs = interface; production merges human-only | `scripts/pr-merge.sh` refuses `production` base; `REVIEW.md` + `AGENTS.md` §Hard rules |
 | Website fork stage gates (no scaffold before approved spec/roadmap) | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md` (`roadmap`: documented gate, no automated fork-gate checker) |
-| License MITNC-1.0 | `LICENSE`; `DECISIONS/ADR-012-license-mitnc.md` |
+| License AGPL-3.0-only + commercial | `LICENSE`; `COMMERCIAL.md`; `DECISIONS/ADR-014-license-agpl-commercial.md` (ADR-012 superseded) |
 
 ## License
 
-MITNC-1.0 (MIT + NO CLAUDE: MIT terms for everyone except Anthropic, PBC and affiliates) — see `LICENSE`.
+AGPL-3.0-only + commercial — see `LICENSE` and `COMMERCIAL.md`. Community edition under AGPL-3.0-only; commercial license by separate agreement, no pricing published. v0.1.0 was released under MITNC-1.0 and remains so (`DECISIONS/ADR-014-license-agpl-commercial.md`).
