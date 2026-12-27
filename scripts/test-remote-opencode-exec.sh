@@ -1849,7 +1849,7 @@ case "$(maindir_prompt_of abc123 "")" in
 esac
 check "prep-rerun-keeps-protections" "$_dirty+$_wrongbase" "yes+yes"
 
-# 36. Hostile fixtures (productize S10, IDEA-019 last piece): truncated,
+# 36. Hostile fixtures (productize S10; landed, ex-IDEA-019 row deleted): truncated,
 # corrupt, empty, and wrong-type runner bodies must fail closed through the
 # same stub harness paths as the happy fixtures: nonzero exit, stderr naming
 # the failure class + session id, dispatch log never claiming success (reason

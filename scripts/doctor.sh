@@ -7,8 +7,8 @@
 #              "summary":{pass,fail,warn}} (+ jq must be on PATH, else exit 2)
 #   --network  opt-in: also run scripts/executor-preflight.sh --dir <root>
 #              and report its lines as checks. Endpoint probing proper
-#              arrives with S4 ALLOW_NETWORK in check-model-routing.sh;
-#              doctor fabricates no probes of its own.
+#              lives in scripts/check-model-routing.sh (ALLOW_NETWORK=1,
+#              landed S4); doctor fabricates no probes of its own.
 #   Default is offline: no network calls.
 # Env: DOCTOR_ROOT overrides repo root (default: parent of scripts/).
 # Prints check names, versions, and statuses only; never config values

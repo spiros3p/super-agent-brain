@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Pre-1.0. Only `main` and epic branches (e.g. `epic/productize`) get fixes. Other branches/tags unsupported.
+Pre-1.0: fixes land on `main` (and the active epic branch when an epic is in flight). Other branches/tags unsupported until 1.0.
 
 ## Reporting a vulnerability
 

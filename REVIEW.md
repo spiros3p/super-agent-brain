@@ -7,6 +7,7 @@ One home for review policy. Reviewer procedure/output format: `.agents/skills/po
 - Reviewer: external `review` lane, then `review-fallback` chain. Never `build`, never `architect`.
 - Reviewer model family must differ from builder model family. Rationale: `DECISIONS/ADR-005-reviewer-diversity.md` (locked).
 - Every open PR enters `review` before new `build` work in repo.
+- Review lane ALWAYS uses the ponytail-review skill (`.agents/skills/ponytail-review/SKILL.md` §4) as its review procedure; every review-lane dispatch brief loads it and follows its §4 output contract.
 
 ## Scoped review
 
@@ -28,5 +29,5 @@ One home for review policy. Reviewer procedure/output format: `.agents/skills/po
 
 ## Method
 
-- Platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to `build` as fix work, orchestrator merges.
+- Review lane always reviews with `.agents/skills/ponytail-review/SKILL.md` (§4 procedure + output contract loaded by every review-lane dispatch brief); findings go to `build` as fix work, orchestrator merges.
 - Merge `dev` PRs only after `AUTONOMY.md` L2-dev gates pass (loop: `ORCHESTRATOR.md` §The operating loop).
