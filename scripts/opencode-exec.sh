@@ -246,11 +246,17 @@ dr_reason_presence_ok "opencode-exec:" exec "$NEEDS_REASON" "$ARCHITECT_REASON" 
 # and never blocks the post-run branch restore; child repo checks stay
 # strict. Both the pre-dispatch gate and the post-run restore check use
 # this helper so a dirty ATTENTION.md at the platform root still restores
-# the branch after a run.
+# the branch after a run. Fail closed (E1): on git status failure this
+# returns nonzero with empty output; callers propagate it distinctly
+# (pre-exec gate refuses; restore paths treat the tree as dirty/unknown).
+# The ATTENTION/RISK-LOG exemption applies only to successful output.
 dirty_lines() {
   local _d="${1:-$REAL_DIR}"
-  local _out
-  _out="$(git -C "$_d" status --porcelain 2>/dev/null || true)"
+  local _out _rc=0
+  _out="$(git -C "$_d" status --porcelain 2>/dev/null)" || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    return "$_rc"
+  fi
   if [ "$_d" = "$(cd "$ROOT" && pwd -P)" ]; then
     _out="$(printf '%s\n' "$_out" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
   fi
@@ -348,8 +354,11 @@ check_branch_base() {
 }
 # Dirty-tree gate: at the platform root, live orchestrator state
 # (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
-# checks stay strict.
-_dirty_tree="$(dirty_lines "$REAL_DIR")"
+# checks stay strict. A failed git status (E1) refuses fail-closed.
+_dirty_rc=0
+_dirty_tree="$(dirty_lines "$REAL_DIR")" || _dirty_rc=$?
+[ "$_dirty_rc" -eq 0 ] \
+  || die "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
 if [ -n "$_dirty_tree" ]; then
   die "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
 fi
@@ -361,8 +370,11 @@ BRANCH_CREATED=0
 # (tree-clean, as post-run restore) and deletes a branch this run created.
 restore_on_preexec_fail() {
   trap - EXIT
-  local _target="${START_BRANCH:-$BASE}"
-  if [ -z "$(dirty_lines "$REAL_DIR")" ]; then
+  local _target="${START_BRANCH:-$BASE}" _dl_rc=0 _dl_out=""
+  # E1: a failed git status is dirty/unknown here too: never check out
+  # over a tree whose state could not be read.
+  _dl_out="$(dirty_lines "$REAL_DIR")" || _dl_rc=$?
+  if [ "$_dl_rc" -eq 0 ] && [ -z "$_dl_out" ]; then
     git -C "$REAL_DIR" checkout --quiet "$_target" 2>/dev/null || true
   fi
   if [ "$BRANCH_CREATED" = "1" ]; then
@@ -500,22 +512,109 @@ fi
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.
 _restored_current="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
-_restored_dirty="$(dirty_lines "$REAL_DIR")"
+_dirty_status_rc=0
+_restored_dirty="$(dirty_lines "$REAL_DIR")" || _dirty_status_rc=$?
 RESTORE_BRANCH="${START_BRANCH:-$BASE}"
 case "$RESTORE_BRANCH" in
   ""|opencode/*) RESTORE_BRANCH="$BASE" ;;
 esac
+# E1: a failed post-run git status is dirty/unknown, never clean.
+if [ "$_dirty_status_rc" -ne 0 ]; then
+  echo "opencode-exec: WARN: git status failed (exit $_dirty_status_rc) in $REAL_DIR after run; treating tree as dirty/unknown" >&2
+  _restored_dirty="git-status-failed"
+fi
+# E4 dirty finish: stash the leftovers under the ticket ID, ledger the
+# strand, and file an ACTION ticket, so a half-finished run never blocks
+# the repo silently until a human notices a warning. Executor exit code
+# is preserved exactly in every branch below (ledger/ticket/stash
+# failures warn only). The platform-root ATTENTION/RISK-LOG exemption
+# already ran inside dirty_lines, so exempt-only dirt never stashes.
+dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
+  local _f="$STATE_ROOT/tickets/$TICKET-dirty-finish.md"
+  mkdir -p "$STATE_ROOT/tickets" || return 1
+  {
+    printf '# ACTION dirty-finish ticket=%s\n\n' "$TICKET"
+    printf 'Kind: ACTION\nTicket: %s\nDir: %s\nBranch: %s\nRestore branch: %s\nStash: %s\n\n' \
+      "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$RESTORE_BRANCH" "$1"
+    printf '%s\n\n%s\n' "$2" "$3"
+  } >"$_f"
+}
+dirty_finish_ticket() { # <stash_ref>
+  local _ref="$1" _bin="${OPENCODE_EXEC_TICKET_BIN:-$ROOT/scripts/ticket.sh}"
+  local _tok _summary _action _t_rc=0 _t_out=""
+  _tok="$(printf '%s' "${REPO_LOG:-platform}" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_')"
+  [ -n "$_tok" ] || _tok="platform"
+  _summary="dirty-finish ticket=$TICKET stash=$_ref"
+  if [ "$_ref" = "FAILED" ]; then
+    _action="Dirty finish for ticket $TICKET in $REAL_DIR; stash FAILED. Inspect manually (git -C $REAL_DIR status), commit or stash the changes, then restore branch $RESTORE_BRANCH."
+  else
+    _action="Dirty finish for ticket $TICKET in $REAL_DIR stashed as $_ref. Restore with: git -C $REAL_DIR stash apply $_ref; inspect, commit or drop, then restore branch $RESTORE_BRANCH."
+  fi
+  if [ -x "$_bin" ]; then
+    _t_out="$(bash "$_bin" new --category ACTION --repo "$_tok" --branch "${_restored_current:--}" --summary "$_summary" --action "$_action" 2>&1)" || _t_rc=$?
+    if [ "$_t_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: dirty-finish ACTION ticket creation failed (exit $_t_rc) for ticket $TICKET: $_t_out; executor exit preserved" >&2
+      dirty_finish_ticket_file "$_ref" "$_summary" "$_action" \
+        || echo "opencode-exec: WARN: dirty-finish ticket file fallback also failed for ticket $TICKET; executor exit preserved" >&2
+    fi
+  else
+    dirty_finish_ticket_file "$_ref" "$_summary" "$_action" \
+      || echo "opencode-exec: WARN: dirty-finish ticket file failed for ticket $TICKET; executor exit preserved" >&2
+  fi
+}
+if [ -n "$_restored_dirty" ]; then
+  _df_ts="$(date +%s)"
+  _df_iso="$(date -u -d "@$_df_ts" +%FT%TZ 2>/dev/null || date -u +%FT%TZ)"
+  if [ "$_dirty_status_rc" -eq 0 ]; then
+    _df_files="$(printf '%s\n' "$_restored_dirty" | grep -c . || true)"
+  else
+    _df_files=-1
+  fi
+  _stash_rc=0
+  # Platform root (same condition as dirty_lines exemption): exempt
+  # ATTENTION.md/RISK-LOG.md stay in the tree untouched, never swept
+  # into the dirty-finish stash; all other dirt (tracked + untracked)
+  # is stashed as before. Non-root behavior unchanged.
+  if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
+  else
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" >/dev/null 2>&1 || _stash_rc=$?
+  fi
+  if [ "$_stash_rc" -eq 0 ]; then
+    _stash_ref="$(git -C "$REAL_DIR" rev-parse 'stash@{0}' 2>/dev/null || true)"
+    [ -n "$_stash_ref" ] || _stash_ref="unknown"
+  else
+    _stash_ref="FAILED"
+  fi
+  _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
+  if [ ! -f "$_df_ledger" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc\n' >"$_df_ledger" 2>/dev/null \
+      || echo "opencode-exec: WARN: could not create dirty-finish ledger $_df_ledger for ticket $TICKET; executor exit preserved" >&2
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc" \
+      >>"$_df_ledger" 2>/dev/null; then
+    echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
+  fi
+  dirty_finish_ticket "$_stash_ref"
+  if [ "$_stash_rc" -eq 0 ]; then
+    echo "opencode-exec: WARN: dirty finish for ticket $TICKET in $REAL_DIR stashed as $_stash_ref; restoring branch $RESTORE_BRANCH" >&2
+    _restored_dirty=""
+  else
+    echo "opencode-exec: WARN: checkout left on ${_restored_current:-detached HEAD} in $REAL_DIR (uncommitted changes after run); dirty-finish stash failed — commit, stash, or check out manually before the next dispatch" >&2
+  fi
+fi
 if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
   _restore_rc=0
   git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
   if [ "$_restore_rc" -ne 0 ]; then
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
+    # Preserve a nonzero executor rc (restore failure must not mask it);
+    # rc==0 still surfaces the restore failure as exit 1.
+    if [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
     exit 1
   fi
-elif [ -n "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; then
-  # Dirty finish (normal for build agents): restore skipped, but never
-  # silent — the next dispatch would otherwise die on an unexplained
-  # dirty tree / wrong branch. Executor exit code is preserved.
-  echo "opencode-exec: WARN: checkout left on ${_restored_current:-detached HEAD} in $REAL_DIR (uncommitted changes after run); branch restore skipped — commit, stash, or check out manually before the next dispatch" >&2
 fi
 exit "$rc"

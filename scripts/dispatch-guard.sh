@@ -169,8 +169,13 @@ else
     || fail "not a git checkout: $REAL_DIR"
   # Dirty-tree gate: at the platform root, live orchestrator state
   # (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
-  # checks stay strict.
-  _dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null || true)"
+  # checks stay strict. Fail closed (E1): a failed git status is never
+  # treated as a clean tree; the exemption applies only to successful
+  # porcelain output.
+  _dirty_rc=0
+  _dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)" || _dirty_rc=$?
+  [ "$_dirty_rc" -eq 0 ] \
+    || fail "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
   if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
     _dirty_tree="$(printf '%s\n' "$_dirty_tree" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
   fi

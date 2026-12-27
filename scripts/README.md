@@ -8,13 +8,13 @@
 | `init.sh` | Non-interactive workspace init (`--dir`, `--dry-run`): detect child service repos, write `scripts/workspace.conf` (commented-form `# WORKSPACE_SLUG=<slug>` parsed by `conf-lib.sh`, `dir|remote` / `FILL` lines, `.bak` on change) + append child names to `.gitignore`; idempotent, never prompts |
 | `init.test.sh` | Offline tests for `init.sh` + bootstrap upgrade (tmp fixtures, local `file://` bare remote, dry-run/idempotency/`.bak` checks) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
-| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with lane model; append `review-outcomes.tsv` ok row after a successful review-lane run |
-| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
+| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout (fail-closed git status), safe-attach `opencode/<ticket>`, run `opencode run` with lane model; append `review-outcomes.tsv` ok row after a successful review-lane run; dirty finish stashed (`sabo dirty-finish ticket=<t>`), ledgered in `dirty-finishes.tsv`, ACTION-ticketed |
+| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch; fail-closed on git status failure |
 | `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
 | `main-dir.sh` | Validate dispatch path registered service main checkout (`scripts/workspace.conf`) or workspace root (`platform`) |
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews first; `park` verb + `.parked` marker) |
-| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor (quota-refusal park-not-block) |
+| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor (quota-refusal park-not-block); post-run critic blocks on git-status failure |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
 | `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |
