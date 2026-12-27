@@ -87,6 +87,7 @@ ticket-stub.log
 stub-dirty.sh
 stub-dirty7.sh
 stub-attention.sh
+stub-platform-dirty.sh
 origin-*.git/
 origin-*.git
 EOF
@@ -489,6 +490,66 @@ grep -qF "run-attention-dirt" "$TMP/ATTENTION.md" || { echo "NOT OK: exempt ATTE
 echo "ok: exempt-dirt-left-in-place"; PASS=$((PASS+1))
 git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
 git -C "$TMP" branch -D opencode/brain-exempt >/dev/null 2>&1 || true
+
+# (m5) MUST-FIX 2: platform-root dirty finish stashes the real dirt but
+# leaves exempt ATTENTION.md in the tree (pathspec excludes), ledgers +
+# tickets it, restores the branch, and preserves executor rc (7).
+cat >"$TMP/stub-platform-dirty.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'run-attention-dirt2\n' >>ATTENTION.md
+printf 'real-dirt\n' >real-untracked.txt
+exit 7
+EOF
+chmod +x "$TMP/stub-platform-dirty.sh"
+git -C "$TMP" checkout -q main 2>/dev/null || true
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+rm -f "$TMP/real-untracked.txt"
+: >"$TICKET_STUB_LOG"
+plat_df_rc=0
+OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-platform-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket brain-dirty-exempt --dir "$TMP" --task-class planning -- "platform dirty finish exempt check" >/dev/null 2>"$TMP/platform-dirty-finish.err" || plat_df_rc=$?
+_plat_stash_ref="$(git -C "$TMP" rev-parse 'stash@{0}' 2>/dev/null || true)"
+_plat_row_ref="$(awk -F'\t' -v t="brain-dirty-exempt" '$3==t {print $6}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+_plat_row_rc="$(awk -F'\t' -v t="brain-dirty-exempt" '$3==t {print $8}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+if [ "$plat_df_rc" -eq 7 ] && [ "$(cur "$TMP")" = "main" ] \
+    && grep -qF "run-attention-dirt2" "$TMP/ATTENTION.md" \
+    && git -C "$TMP" status --porcelain | grep -qF "ATTENTION.md" \
+    && [ ! -e "$TMP/real-untracked.txt" ] \
+    && [ -n "$_plat_stash_ref" ] && [ "$_plat_row_ref" = "$_plat_stash_ref" ] && [ "$_plat_row_rc" = "7" ] \
+    && git -C "$TMP" stash list | grep -qF "sabo dirty-finish ticket=brain-dirty-exempt" \
+    && grep -qF "dirty-finish ticket=brain-dirty-exempt stash=$_plat_stash_ref" "$TICKET_STUB_LOG"; then
+  echo "ok: platform-dirty-finish-exempt-stays-real-stashed-rc7"; PASS=$((PASS+1))
+else
+  echo "NOT OK: platform-dirty-finish rc=$plat_df_rc branch=[$(cur "$TMP")] stash_ref=[$_plat_stash_ref] row_ref=[$_plat_row_ref] row_rc=[$_plat_row_rc] status:"; git -C "$TMP" status --porcelain; cat "$TMP/platform-dirty-finish.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+rm -f "$TMP/real-untracked.txt"
+git -C "$TMP" stash drop >/dev/null 2>&1 || true
+git -C "$TMP" checkout -q main 2>/dev/null || true
+git -C "$TMP" branch -D opencode/brain-dirty-exempt >/dev/null 2>&1 || true
+
+# (m6) MUST-FIX 1: branch-restore failure AFTER a dirty-finish stash
+# preserves a nonzero executor rc (7, not 1), still stashed + ledgered.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+: >"$TICKET_STUB_LOG"
+restore_dirty_rc=0
+PATH="$TMP/fakebin:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty7.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-restore-dirty7 --dir "$SVC" --task-class planning -- "restore failure after dirty stash preserves rc" >/dev/null 2>"$TMP/restore-dirty7.err" || restore_dirty_rc=$?
+_row_rd_rc="$(awk -F'\t' -v t="t-restore-dirty7" '$3==t {print $8}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+if [ "$restore_dirty_rc" -eq 7 ] \
+    && grep -qF "could not restore branch main" "$TMP/restore-dirty7.err" \
+    && grep -qF "stashed as" "$TMP/restore-dirty7.err" \
+    && [ "$_row_rd_rc" = "7" ] \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-restore-dirty7" \
+    && grep -qF "dirty-finish ticket=t-restore-dirty7" "$TICKET_STUB_LOG"; then
+  echo "ok: restore-failure-after-dirty-stash-preserves-rc7"; PASS=$((PASS+1))
+else
+  echo "NOT OK: restore-dirty7 rc=$restore_dirty_rc (want 7) ledger_rc=[$_row_rd_rc] stderr:"; cat "$TMP/restore-dirty7.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-restore-dirty7 >/dev/null 2>&1 || true
 
 # (m4) E1 pre-exec gate: shimmed `git status` exiting 128 refuses (64)
 # naming the git-status failure; the executor never runs.

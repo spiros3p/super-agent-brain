@@ -6,7 +6,7 @@ Files registry + deduplicated Tasks). Open the raw file behind a row
 only when detail or implementation is requested. Statuses verified
 against `main` at index time; merged ≠ done.
 
-Start next (small effort, medium/big win): `IDEA-056` fail-closed git checks, `IDEA-061` https for non-loopback runner, `IDEA-038` runtime-facts block, `IDEA-007` state self-audit, `IDEA-058` token scope check. Effort/Win: S/M/L judgement per row; implemented items excluded (verified 2026-12-27). `IDEA-053` removed (decided by ADR-014); `IDEA-058` inserted as next eligible open S-effort M-win row — audit P0-5, unblocked, remaining S/M candidates include IDEA-060 (P0-7) plus P1/P2 rows.
+Start next (small effort, medium/big win): `IDEA-060` owner-confirmation verification + remote risk scan, `IDEA-061` https for non-loopback runner, `IDEA-038` runtime-facts block, `IDEA-007` state self-audit, `IDEA-058` token scope check. Effort/Win: S/M/L judgement per row; implemented items excluded (verified 2026-12-27). `IDEA-053` removed (decided by ADR-014); `IDEA-056` removed (fail-closed git checks landed audit-p0 G2, row deleted); `IDEA-060` inserted in its place as next eligible open S-effort M-win row — audit P0-7, unblocked, only remaining P0 S/M not already listed (ahead of P1 IDEA-063/067/068 and older IDEA-008/030/034; IDEA-050 conflicted decide-item).
 
 ## Files
 

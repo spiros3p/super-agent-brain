@@ -571,7 +571,15 @@ if [ -n "$_restored_dirty" ]; then
     _df_files=-1
   fi
   _stash_rc=0
-  git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" >/dev/null 2>&1 || _stash_rc=$?
+  # Platform root (same condition as dirty_lines exemption): exempt
+  # ATTENTION.md/RISK-LOG.md stay in the tree untouched, never swept
+  # into the dirty-finish stash; all other dirt (tracked + untracked)
+  # is stashed as before. Non-root behavior unchanged.
+  if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
+  else
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" >/dev/null 2>&1 || _stash_rc=$?
+  fi
   if [ "$_stash_rc" -eq 0 ]; then
     _stash_ref="$(git -C "$REAL_DIR" rev-parse 'stash@{0}' 2>/dev/null || true)"
     [ -n "$_stash_ref" ] || _stash_ref="unknown"
@@ -601,6 +609,11 @@ if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; t
   git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
   if [ "$_restore_rc" -ne 0 ]; then
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
+    # Preserve a nonzero executor rc (restore failure must not mask it);
+    # rc==0 still surfaces the restore failure as exit 1.
+    if [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
     exit 1
   fi
 fi
