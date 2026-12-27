@@ -44,6 +44,8 @@
 | `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
+| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
+| `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
 | `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
@@ -83,4 +85,5 @@ bash scripts/audit-lane-dispatch.test.sh
 bash scripts/quota-meter.test.sh
 bash scripts/pr-notify.test.sh
 bash scripts/digest.test.sh
+bash scripts/doctor.test.sh
 ```
