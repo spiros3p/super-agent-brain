@@ -40,6 +40,7 @@ suites=(
   scripts/doctor.test.sh
   scripts/check-brain-version.test.sh
   scripts/demo.test.sh
+  scripts/sabo.test.sh
 )
 
 failed=()
