@@ -91,7 +91,7 @@ if [ "$OWNER_CONFIRMATION_SET" = "1" ]; then
   if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
     fail "--owner-confirmation needs a non-empty value"
   fi
-  if ! [[ "$OWNER_CONFIRMATION" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[0-9]+#issuecomment-[0-9]+|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+)$ ]]; then
+  if ! [[ "$OWNER_CONFIRMATION" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*)$ ]]; then
     fail "--owner-confirmation must be a verified GitHub reference: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#issuecomment-<id>) or <owner>/<repo>#<n>; free text refused (got: $OWNER_CONFIRMATION)"
   fi
 fi

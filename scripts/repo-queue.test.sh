@@ -195,7 +195,25 @@ for ((oc_i = 0; oc_i + 1 < ${#oc_args[@]}; oc_i++)); do
   if [ "${oc_args[$oc_i]}" = "--owner-confirmation" ]; then oc_val="${oc_args[$((oc_i + 1))]}"; fi
 done
 [ "$oc_val" = "org/svc-a#1" ] || { echo "NOT OK: owner-confirmation round-trip ([${oc_val}])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$oc_val" = "owner approved in chat" ] && { echo "ok: owner-confirmation-round-trip"; PASS=$((PASS+1)); }
+[ "$oc_val" = "org/svc-a#1" ] && { echo "ok: owner-confirmation-round-trip"; PASS=$((PASS+1)); }
+# 28b. Zero issue/comment ids refused (audit-p0 G5 fix): owner-confirm
+# refuses org/repo#0 and ...#issuecomment-0 'unverified format' with
+# zero gh calls (stub log stays empty); dispatch-guard refuses
+# org/repo#0 offline exit 64.
+cp "$HERE/owner-confirm.sh" "$HERE/dispatch-guard.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$TMP/scripts/"
+printf '#!/usr/bin/env bash\necho "$@" >>"%s/gh-stub.log"\n' "$TMP" >"$TMP/gh-stub.sh"
+chmod +x "$TMP/gh-stub.sh"
+# shellcheck disable=SC1091
+. "$TMP/scripts/owner-confirm.sh"
+oc_zero_rc=0; : >"$TMP/gh-stub.log"
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/repo#0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-shorthand-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-shorthand rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_zero_rc=0; : >"$TMP/gh-stub.log"
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "https://github.com/org/repo/issues/5#issuecomment-0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-comment-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-comment rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_zero_rc=0
+bash "$TMP/scripts/dispatch-guard.sh" --lane build --ticket abc-123 --task-class build --dir "$TMP/svc-a" --owner-confirmation "org/repo#0" >/dev/null 2>"$TMP/oc-zero-guard.err" || oc_zero_rc=$?
+if [ "$oc_zero_rc" -eq 64 ] && grep -qF "must be a verified GitHub reference" "$TMP/oc-zero-guard.err"; then echo "ok: guard-zero-shorthand-refused-64"; PASS=$((PASS+1)); else echo "NOT OK: guard-zero-shorthand rc=$oc_zero_rc err:"; cat "$TMP/oc-zero-guard.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 expect_fail "owner-confirmation-tab" "must not contain" enqueue --repo svc-a --ticket hc-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\tb')"
 expect_fail "owner-confirmation-newline" "must not contain" enqueue --repo svc-a --ticket hc-3 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\nb')"
 

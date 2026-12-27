@@ -32,10 +32,10 @@ owner_confirm_verified() { # <reference> <expected-owner/repo>
   local _ref="${1:-}" _expected="${2:-}"
   local _o="" _r="" _n="" _cid="" _path="" _bin="" _out="" _rc=0
 
-  if [[ "$_ref" =~ ^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/(issues|pull)/([0-9]+)#issuecomment-([0-9]+)$ ]]; then
+  if [[ "$_ref" =~ ^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)$ ]]; then
     _o="${BASH_REMATCH[1]}"; _r="${BASH_REMATCH[2]}"; _n="${BASH_REMATCH[4]}"; _cid="${BASH_REMATCH[5]}"
     _path="repos/$_o/$_r/issues/comments/$_cid"
-  elif [[ "$_ref" =~ ^([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)#([0-9]+)$ ]]; then
+  elif [[ "$_ref" =~ ^([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)#([1-9][0-9]*)$ ]]; then
     _o="${BASH_REMATCH[1]}"; _r="${BASH_REMATCH[2]}"; _n="${BASH_REMATCH[3]}"
     _path="repos/$_o/$_r/issues/$_n"
   else
