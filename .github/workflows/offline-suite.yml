@@ -33,7 +33,12 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           fi
       - name: Shellcheck (warnings)
-        run: shellcheck -S warning scripts/*.sh scripts/tests/*.sh
+        run: shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh
+      - name: Bash syntax check
+        run: |
+          for f in scripts/*.sh scripts/sabo scripts/tests/*.sh; do
+            bash -n "$f" || exit 1
+          done
       - name: Python compile check
         run: python3 -m py_compile scripts/*.py
       - name: Run offline suite

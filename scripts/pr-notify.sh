@@ -1,8 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Notify the owner in Telegram ACTION that a PR needs review/merge.
 # Usage: scripts/pr-notify.sh <owner/repo> <pr-number> "<context>"
 # context = what changed, why, evidence, risk; 2-3 short lines
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 REPO="${1:?owner/repo required}"
 PR="${2:?pr number required}"
 CONTEXT="${3:?context required: what changed, why, evidence, risk}"

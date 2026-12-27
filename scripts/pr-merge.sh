@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Merge a PR via the agent token after stamping the reviewer into the footer.
 # Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
@@ -10,7 +10,8 @@
 # base is production or not in PR_MERGE_ALLOWED_BASES (default dev). Records the reviewer
 # (default from opencode/models/review.json) via gh pr edit, then merges with
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # shellcheck disable=SC3028
 _SCRIPT="${BASH_SOURCE:-$0}"
