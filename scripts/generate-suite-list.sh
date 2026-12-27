@@ -2,8 +2,12 @@
 # Generate offline suite list for scripts/README.md from the SAME discovery
 # run-tests.sh uses: explicit scripts/check-model-routing.sh first, then
 # sorted unique scripts/*.test.sh scripts/test-*.sh scripts/tests/test-*.sh.
-# Purpose = first comment line of suite file (leading # stripped), fallback
-# basename. Purpose sanitized for markdown table + repo-wide ADR guard:
+# Purpose = first sentence of the joined first 3 contiguous header comment
+# lines of the suite file (after shebang, stop at blank/non-comment, lines
+# joined with single spaces, leading # stripped); cut at the first
+# sentence-ending period ('.' followed by space/end) if present, else hard
+# cut at a word boundary within 120 chars (no ellipsis). Fallback basename.
+# Purpose sanitized for markdown table + repo-wide ADR guard:
 # pipes escaped, banned stale-ADR literal replaced with ADR-0xx (generated
 # section lives in scanned scripts/README.md; importing the banned literal
 # verbatim from check-adr-refs.test.sh header would re-trip that guard).
@@ -45,25 +49,60 @@ while IFS= read -r suite; do
 done < <(printf '%s\n' "${discovered[@]}" | sort -u)
 
 purpose_of() {
-  local f="$1" line text
-  # Contiguous comment block after shebang; first non-empty comment wins.
+  local f="$1" line text joined="" count=0 seen_comment=0
+  # Up to 3 contiguous header comment lines after the shebang; stop at the
+  # first blank/non-comment line. Empty '#' lines are skipped uncounted.
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      '#!'*) continue ;;
+      '#!'*)
+        if [ "$seen_comment" -eq 0 ] && [ "$count" -eq 0 ]; then continue; fi
+        break ;;
       '#'*)
+        seen_comment=1
         text="${line#\#}"
         text="${text# }"
         # trim trailing whitespace
         text="$(printf '%s' "$text" | sed 's/[[:space:]]*$//')"
-        if [ -n "$text" ]; then
-          printf '%s' "$text"
-          return 0
-        fi
+        [ -n "$text" ] || continue
+        if [ -n "$joined" ]; then joined="$joined $text"; else joined="$text"; fi
+        count=$((count + 1))
+        [ "$count" -lt 3 ] || break
         ;;
       *) break ;;
     esac
   done < "$f"
-  basename "$f"
+  if [ -z "$joined" ]; then
+    basename "$f"
+    return 0
+  fi
+  # Cut at the first sentence-ending period ('.' at end or before space);
+  # periods inside words (filenames, versions) do not end a sentence.
+  local i c cut=""
+  for ((i = 0; i < ${#joined}; i++)); do
+    c="${joined:i:1}"
+    [ "$c" = "." ] || continue
+    if [ $((i + 1)) -ge ${#joined} ] || [ "${joined:i+1:1}" = " " ]; then
+      cut="${joined:0:i+1}"
+      break
+    fi
+  done
+  if [ -n "$cut" ]; then
+    printf '%s' "$cut"
+    return 0
+  fi
+  # No sentence period: hard cut within 120 chars at a word boundary.
+  if [ "${#joined}" -gt 120 ]; then
+    local head120 last_space
+    head120="${joined:0:120}"
+    last_space="${head120% *}"
+    if [ "$last_space" != "$head120" ]; then
+      printf '%s' "$last_space"
+    else
+      printf '%s' "$head120"
+    fi
+    return 0
+  fi
+  printf '%s' "$joined"
 }
 
 generate() {

@@ -2094,6 +2094,35 @@ case "$out" in
   *) check "hostile-handoff-no-success-output" "absent" "absent" ;;
 esac
 
+# Handoff diff failure is fail-closed (productize review fix4): valid final
+# reply + fetch_diff failure (real fetch_diff over the hostile truncated
+# diff fixture via a curl stub) -> cmd_review_handoff nonzero, stderr
+# names session + dir + diff-unavailable, final reply printed first for
+# diagnosis, and NO local-apply template printed as success. (Existing
+# happy-path handoff tests above assert no exit-0-on-diff-fail anywhere.)
+set +e
+out="$(
+  load_password() { return 0; }
+  api_get() { cat "$FIX/review-handoff.json"; }
+  auth_config() { :; }
+  curl() { cat "$FIX/hostile-truncated-diff.json"; }
+  cmd_review_handoff "sess-handoff-diff-fail" "/workspace/acme-app-999" 2>&1
+)"; code=$?
+set -e
+check "handoff-diff-fail-nonzero" "$code" "1"
+case "$out" in
+  *sess-handoff-diff-fail*"/workspace/acme-app-999"*"diff unavailable"*) check "handoff-diff-fail-msg" "yes" "yes" ;;
+  *) check "handoff-diff-fail-msg" "$out" "*sess-handoff-diff-fail*/workspace/acme-app-999*diff unavailable*" ;;
+esac
+case "$out" in
+  *"=== final (session sess-handoff-diff-fail) ==="*"handoff done at /workspace/acme-app-999"*) check "handoff-diff-fail-final-printed" "yes" "yes" ;;
+  *) check "handoff-diff-fail-final-printed" "$out" "*=== final*handoff done*" ;;
+esac
+case "$out" in
+  *"local apply"*|*"git apply"*) check "handoff-diff-fail-no-local-apply" "printed" "absent" ;;
+  *) check "handoff-diff-fail-no-local-apply" "absent" "absent" ;;
+esac
+
 # Diff surface: truncated diff JSON -> fetch_diff nonzero with empty output
 # (no partial diff handed to the caller as if it were whole).
 set +e

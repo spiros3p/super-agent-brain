@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # init.sh - non-interactive workspace init: detect service repos under a
 # workspace dir and write scripts/workspace.conf + .gitignore entries.
-# Usage: init.sh [--dir <workspace>] [--dry-run]   (default --dir = cwd)
+# Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]
+#        (default --dir = cwd; --non-interactive is a documented no-op:
+#        this script never prompts, PLAN/README promise the flag)
 # Never prompts (stdin ignored). Children only: the workspace dir itself
 # is not listed even if it is a git repo. Exit: 0 ok, 1 detection/write
 # failure, 2 usage.
 set -euo pipefail
 
 usage() {
-  echo "Usage: init.sh [--dir <workspace>] [--dry-run]" >&2
+  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]" >&2
 }
 
 DIR=""
@@ -20,6 +22,8 @@ while [ "$#" -gt 0 ]; do
       DIR="$2"; shift 2 ;;
     --dry-run)
       DRY_RUN=1; shift ;;
+    --non-interactive)
+      shift ;;  # documented no-op: init.sh never prompts (stdin ignored)
     *)
       echo "init.sh: unknown arg $1" >&2; usage; exit 2 ;;
   esac
@@ -79,11 +83,89 @@ else
   done
 fi
 
+# Preserved keys: uncommented KEY=VALUE lines from any prior conf survive a
+# rewrite verbatim (pins, ALLOWED_PROVIDERS, custom keys), EXCLUDING
+# WORKSPACE_SLUG (regenerated above in commented form) and service
+# dir|remote lines (regenerated from detection; they carry no '=' before
+# any '|' and their names fail the KEY shape anyway). Duplicate keys: last
+# value wins, re-emitted once, so a second run is byte-identical. The new
+# generated block wins for its own keys (slug + service lines + the
+# commented pin templates below, which stay empty/commented).
+# Also preserved: commented-form "# KEY=value" lines with a non-empty value
+# (the only form conf-lib.sh conf_value reads), EXCLUDING WORKSPACE_SLUG
+# (regenerated) and empty-value template lines; a key already preserved
+# uncommented wins over its commented form (no duplicates). Commented
+# lines are re-emitted canonically ("# KEY=value") after the generated and
+# uncommented-preserved blocks, so conf_value sees them.
+PRES_KEYS=(); PRES_LINES=()
+CPRES_KEYS=(); CPRES_LINES=()
+declare -A PRES_SEEN=()
+declare -A CPRES_SEEN=()
+if [ -f "$CONF" ]; then
+  while IFS= read -r pline || [ -n "$pline" ]; do
+    if [[ "$pline" =~ ^[[:space:]]*#[[:space:]]*([A-Z_][A-Z0-9_]*)=[[:space:]]*(.*)$ ]]; then
+      ckey="${BASH_REMATCH[1]}"; cval="${BASH_REMATCH[2]}"
+      [ -n "$cval" ] || continue
+      [ "$ckey" = "WORKSPACE_SLUG" ] && continue
+      cline="# $ckey=$cval"
+      if [ -n "${CPRES_SEEN[$ckey]:-}" ]; then
+        ci=0
+        while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+          if [ "${CPRES_KEYS[$ci]}" = "$ckey" ]; then CPRES_LINES[ci]="$cline"; break; fi
+          ci=$((ci + 1))
+        done
+      else
+        CPRES_SEEN["$ckey"]=1; CPRES_KEYS+=("$ckey"); CPRES_LINES+=("$cline")
+      fi
+      continue
+    fi
+    case "$pline" in '#'*) continue ;; '') continue ;; esac
+    case "$pline" in *=*) ;; *) continue ;; esac
+    pkey="${pline%%=*}"
+    [[ "$pkey" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [ "$pkey" = "WORKSPACE_SLUG" ] && continue
+    if [ -n "${PRES_SEEN[$pkey]:-}" ]; then
+      # Replace the earlier occurrence in place (last value, first position).
+      pi=0
+      while [ "$pi" -lt "${#PRES_KEYS[@]}" ]; do
+        if [ "${PRES_KEYS[$pi]}" = "$pkey" ]; then PRES_LINES[pi]="$pline"; break; fi
+        pi=$((pi + 1))
+      done
+    else
+      PRES_SEEN["$pkey"]=1; PRES_KEYS+=("$pkey"); PRES_LINES+=("$pline")
+    fi
+  done <"$CONF"
+fi
+# Uncommented wins: drop commented duplicates of uncommented-preserved keys.
+if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
+  CPRES_KEYS2=(); CPRES_LINES2=()
+  ci=0
+  while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+    if [ -z "${PRES_SEEN[${CPRES_KEYS[$ci]}]:-}" ]; then
+      CPRES_KEYS2+=("${CPRES_KEYS[$ci]}"); CPRES_LINES2+=("${CPRES_LINES[$ci]}")
+    fi
+    ci=$((ci + 1))
+  done
+  if [ "${#CPRES_KEYS2[@]}" -gt 0 ]; then
+    CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
+  else
+    CPRES_KEYS=(); CPRES_LINES=()
+  fi
+fi
+
 # Build the would-be workspace.conf in a temp file (outside the target tree).
 NEWCONF="$(mktemp /tmp/init-conf.XXXXXX)" || { echo "init.sh: ERROR: mktemp failed" >&2; exit 1; }
 trap 'rm -f "$NEWCONF"' EXIT
 {
   printf '# WORKSPACE_SLUG=%s\n' "$SLUG"
+  # Pin template comments mirror scripts/workspace.conf verbatim style so
+  # a rewritten conf still documents the doctor.sh harness pins (S3).
+  printf '# Harness version pins checked by scripts/doctor.sh: set a pin to the\n'
+  printf '# expected version substring; doctor PASSes when the binary --version\n'
+  printf '# output contains it, FAILs on mismatch, WARNs when unset/empty\n'
+  printf '# (template clones expected unset).\n'
+  printf '# HARNESS_DSH_PIN=\n'
+  printf '# HARNESS_OPENCODE_PIN=\n'
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
   printf '# Blank lines and # comments are ignored.\n'
@@ -97,6 +179,14 @@ trap 'rm -f "$NEWCONF"' EXIT
     printf '%s|%s\n' "${NAMES[$i]}" "${REMOTES[$i]:-FILL}"
     i=$((i + 1))
   done
+  if [ "${#PRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved from previous config\n'
+    printf '%s\n' "${PRES_LINES[@]}"
+  fi
+  if [ "${#CPRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved commented-form config from previous config\n'
+    printf '%s\n' "${CPRES_LINES[@]}"
+  fi
 } >"$NEWCONF" || { echo "init.sh: ERROR: cannot build workspace.conf content" >&2; exit 1; }
 
 # .gitignore additions: names not already present (exact line or name/).
