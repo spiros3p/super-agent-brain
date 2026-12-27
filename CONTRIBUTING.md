@@ -15,6 +15,10 @@ bash scripts/check-brain-version.sh   # if touching VERSION / CHANGELOG.md
 
 All green, or the PR does not open.
 
+## License terms for contributions
+
+Inbound = outbound: contributions submitted to this project are licensed under AGPL-3.0-only (`LICENSE`), and the project may license the same contributions under alternative or commercial terms. No CLA signature needed — submitting a PR means you agree to these terms.
+
 ## PR flow
 
 1. Open PR with `.github/PULL_REQUEST_TEMPLATE.md` checklist completed.

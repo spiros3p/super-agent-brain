@@ -24,4 +24,4 @@ Teams running 3-15 repos who want governed multi-repo agents: one coordinated lo
 
 ## Status
 
-v0.1.0 Community, self-hosted. License MITNC-1.0 (`LICENSE`). Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.
+v0.1.0 Community, self-hosted. License AGPL-3.0-only (`LICENSE`), commercial license by separate agreement (`COMMERCIAL.md`, no pricing published); v0.1.0 release remains under MITNC-1.0. Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.
