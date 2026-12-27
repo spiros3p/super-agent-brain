@@ -51,6 +51,8 @@
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
 | `demo.sh` | Deterministic offline two-repo demo (`examples/demo-platform/`, `--keep-workdir`): REAL init/intake/preflight/critic/site-build steps, STUB-labelled dispatch one-line fix; no network/keys/model calls |
 | `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
+| `sabo` | SABO (Super Agent Brain Orchestrating) front-door wrapper only — `version` prints `VERSION`, `init`/`doctor`/`demo` exec `scripts/<name>.sh` with verbatim arg passthrough, `help`/`-h`/`--help` usage; no logic, no installer (clone-local `./scripts/sabo`, optional symlink `ln -s <clone>/scripts/sabo ~/bin/sabo`); symlink-safe ROOT via `readlink -f` |
+| `sabo.test.sh` | Offline tests for `sabo` (version == `VERSION`, help strings, no-args/unknown exit 2, `doctor --json` passthrough parse, `init --dry-run` plan markers, symlink `version`) |
 | `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
@@ -93,4 +95,5 @@ bash scripts/digest.test.sh
 bash scripts/doctor.test.sh
 bash scripts/check-brain-version.test.sh
 bash scripts/demo.test.sh
+bash scripts/sabo.test.sh
 ```
