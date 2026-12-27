@@ -201,11 +201,17 @@ else:
             col[name] = rows[hrow].index(name)
         else:
             bad.append("table/lane mismatch: ROUTING.md routing table column missing: " + name)
+rslugs = set()
 if len(col) == len(COLS):
     for c in rows[hrow + 1:]:
         role = c[col["Role"]] if col["Role"] < len(c) else ""
         if role == "Role":
             continue
+        for _name in ("Default", "Fallback 1"):
+            _idx = col[_name]
+            _want = seat(c[_idx]) if _idx < len(c) else None
+            if _want is not None:
+                rslugs.add(_want[0])
         # dsh-seat rows have no opencode lane files; nothing to compare.
         if col["Seat / agent"] < len(c) and c[col["Seat / agent"]] == "dsh":
             continue
@@ -265,6 +271,8 @@ else:
             lane_name = c[pcol["Lane"]] if pcol["Lane"] < len(c) else ""
             if lane_name == "Lane":
                 continue
+            if lane_name == "Model slug":
+                break
             if lane_name in pseen:
                 bad.append("verified-minimal profile: duplicate lane row: " + lane_name)
                 continue
@@ -279,6 +287,45 @@ else:
             bad.append("verified-minimal profile: missing lane row: " + lane_name)
         for lane_name in sorted(pseen - seen):
             bad.append("verified-minimal profile: lane not in routing table: " + lane_name)
+
+    # Per-slug verification table (same section): header row Model slug,
+    # covers every distinct routing-table slug exactly once, status restricted.
+    vrow = next((n for n, c in enumerate(prows) if c and c[0] == "Model slug"), None)
+    if vrow is None:
+        bad.append("profile-verification: ROUTING.md verification table header row (column Model slug) not found")
+    else:
+        vcol = {}
+        for name in ("Model slug", "Status"):
+            if name in prows[vrow]:
+                vcol[name] = prows[vrow].index(name)
+            else:
+                bad.append("profile-verification: table column missing: " + name)
+        if len(vcol) == 2:
+            vseen = set()
+            vverified = set()
+            for c in prows[vrow + 1:]:
+                slug_cell = c[vcol["Model slug"]] if vcol["Model slug"] < len(c) else ""
+                if slug_cell == "Model slug":
+                    continue
+                m = re.match(r"^`([^`]+)`$", slug_cell)
+                slug = m.group(1) if m else slug_cell
+                if slug in vseen:
+                    bad.append("profile-verification: duplicate slug row: " + slug)
+                    continue
+                vseen.add(slug)
+                status = c[vcol["Status"]] if vcol["Status"] < len(c) else ""
+                if status not in ("verified", "unverified"):
+                    bad.append("profile-verification: %s: status must be verified|unverified (got %s)" % (slug, status))
+                elif status == "verified":
+                    vverified.add(slug)
+                    if slug != PROFILE_MODEL:
+                        bad.append("profile-verification: %s: status verified allowed only for minimal-profile slug %s" % (slug, PROFILE_MODEL))
+            for slug in sorted(rslugs - vseen):
+                bad.append("profile-verification: missing slug row: " + slug)
+            for slug in sorted(vseen - rslugs):
+                bad.append("profile-verification: slug not in routing table: " + slug)
+            if PROFILE_MODEL in rslugs and PROFILE_MODEL not in vverified:
+                bad.append("profile-verification: %s: status must be verified (minimal-profile slug)" % PROFILE_MODEL)
 
 for path in sorted(glob("opencode/models/*.json")):
     got = lane(path)
