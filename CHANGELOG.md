@@ -4,6 +4,12 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [Unreleased]
+
+### Changed
+
+- Merge gate (audit-p0 G1, P0-1 + P0-6): `scripts/pr-merge.sh` now requires a green CI `statusCheckRollup` and an `ok` review-outcome row bound to ticket + head SHA (`review-outcomes.tsv`, appended by `scripts/opencode-exec.sh` after a successful review-lane run); the stamped reviewer model comes from that row, and a disagreeing `--reviewer-model` refuses. One `dr_model_family` taxonomy in `scripts/dispatch-rules.sh` (sourced by `pr-merge.sh` + `check-pr-provenance.sh`); shared `scripts/pr-gate.sh` detail-fetch/rollup/outcome library also used by `auto-merge-deps.sh`.
+
 ## [0.2.0] - 2026-12-27
 
 ### Changed

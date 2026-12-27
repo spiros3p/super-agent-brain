@@ -468,6 +468,34 @@ cd "$REAL_DIR"
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
+# Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6): after a successful
+# (exit 0) review-lane run (lane review|review-fallback, agent plan), append
+# one ok row to <state>/review-outcomes.tsv binding ticket + executed model
+# to the dispatch-dir HEAD at completion (captured BEFORE branch restore,
+# which would move HEAD). Nonzero runs write nothing; build/other lanes
+# write nothing. Append failure only warns on stderr: the review already
+# happened, so it must never fail the dispatch itself or mask rc.
+if [ "$rc" -eq 0 ] && [ "$AGENT" = "plan" ]; then
+  case "$LANE" in
+    review|review-fallback)
+      _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+      _outcome_file="$STATE_ROOT/review-outcomes.tsv"
+      if [ -n "$_outcome_sha" ]; then
+        if [ ! -f "$_outcome_file" ]; then
+          printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
+            || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
+        fi
+        if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "ok" "$MODEL" "$LANE" \
+            >>"$_outcome_file" 2>/dev/null; then
+          echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
+        fi
+      else
+        echo "opencode-exec: WARN: could not resolve HEAD in $REAL_DIR; review outcome for ticket $TICKET not recorded" >&2
+      fi
+      ;;
+  esac
+fi
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.

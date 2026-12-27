@@ -506,6 +506,52 @@ git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D agent-switched >/dev/null 2>&1 || true
 git -C "$SVC" branch -D opencode/t-switch >/dev/null 2>&1 || true
 
+# (r) G1 review-outcome ledger: successful review(-fallback) lane run appends
+# one ok row (ticket/head/model/lane bound); failed review run and build
+# run append nothing.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-outcome >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+run_exec "review-outcome-ok" --lane review --ticket t-rev-outcome --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+review outcome check"
+# Fixture HEAD after restore (stub committed nothing, branch==main tip).
+_fixture_head="$(git -C "$SVC" rev-parse HEAD)"
+_row="$(awk -F'\t' -v t="t-rev-outcome" '$3==t {print}' "$TMP/state/review-outcomes.tsv" 2>/dev/null || true)"
+_hdr="$(head -n 1 "$TMP/state/review-outcomes.tsv" 2>/dev/null || true)"
+[ "$_hdr" = "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane')" ] \
+  || { echo "NOT OK: review-outcomes header wrong [$_hdr]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: review-outcome-header"; PASS=$((PASS+1))
+case "$_row" in
+  *$'\t'"$_fixture_head"$'\t'ok$'\t'opencode-go/glm-5.3-flash$'\t'review*)
+    echo "ok: review-outcome-row-bound"; PASS=$((PASS+1)) ;;
+  *) echo "NOT OK: review-outcome row wrong [$_row] want head=$_fixture_head model=opencode-go/glm-5.3-flash"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
+esac
+if [ "$(printf '%s\n' "$_row" | grep -c . || true)" = "1" ]; then echo "ok: review-outcome-single-row"; PASS=$((PASS+1)); else echo "NOT OK: review-outcome row count !=1 [$_row]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-outcome >/dev/null 2>&1 || true
+
+cat >"$TMP/stub-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 3
+EOF
+chmod +x "$TMP/stub-fail.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-fail >/dev/null 2>&1 || true
+fail_rc=0
+OPENCODE_BIN="$TMP/stub-fail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-rev-fail --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+failing review check" >/dev/null 2>"$TMP/rev-fail.err" || fail_rc=$?
+if [ "$fail_rc" -eq 3 ]; then echo "ok: failed-review-exit-preserved"; PASS=$((PASS+1)); else echo "NOT OK: failed review rc=$fail_rc want 3"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "t-rev-fail" "$TMP/state/review-outcomes.tsv" 2>/dev/null; then echo "NOT OK: failed review wrote an outcome row"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: failed-review-no-outcome-row"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-fail >/dev/null 2>&1 || true
+
+: >"$STUB_LOG"
+run_exec "build-no-outcome" --lane build --ticket t-build-nooutcome --dir "$SVC" --task-class build -- "build outcome check"
+if grep -qF "t-build-nooutcome" "$TMP/state/review-outcomes.tsv" 2>/dev/null; then echo "NOT OK: build run wrote an outcome row"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: build-no-outcome-row"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-build-nooutcome >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

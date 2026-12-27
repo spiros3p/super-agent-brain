@@ -27,6 +27,16 @@ case "$op1 $op2" in
     field=""
     while [ $# -gt 0 ]; do case "$1" in --json) field="$2"; shift 2 ;; *) shift ;; esac; done
     case "$field" in
+      *statusCheckRollup*)
+        # Shared-lib detail fetch (pr-gate.sh): head = sha-<pr> else constant
+        # deadbeef; rollup = rollup-<pr> else one SUCCESS check (green default
+        # keeps pre-G1 fixtures reaching their original assertions).
+        if [ -f "$FAKE_DIR/sha-$pr" ]; then dhead="$(cat "$FAKE_DIR/sha-$pr")"; else dhead="deadbeef"; fi
+        if [ -f "$FAKE_DIR/rollup-$pr" ]; then droll="$(cat "$FAKE_DIR/rollup-$pr")"; else droll='[{"conclusion":"SUCCESS"}]'; fi
+        dbody=""; if [ -f "$FAKE_DIR/body-$pr" ]; then dbody="$(cat "$FAKE_DIR/body-$pr")"; fi
+        dbase="dev"; if [ -f "$FAKE_DIR/base-$pr" ]; then dbase="$(cat "$FAKE_DIR/base-$pr")"; fi
+        HEADV="$dhead" ROLLV="$droll" BODYV="$dbody" BASEV="$dbase" python3 -c 'import json,os,sys; print(json.dumps({"number":int(sys.argv[1]),"title":"x","body":os.environ["BODYV"],"headRefName":"opencode/t1","headRefOid":os.environ["HEADV"],"baseRefName":os.environ["BASEV"],"statusCheckRollup":json.loads(os.environ["ROLLV"])}))' "$pr"
+        ;;
       body) cat "$FAKE_DIR/body-$pr" ;;
       baseRefName) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'dev\n'; fi ;;
       baseRefOid) if [ -f "$FAKE_DIR/oidempty-$pr" ]; then printf ''; exit 0; fi; if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/oid-$pr" ]; then cat "$FAKE_DIR/oid-$pr"; elif [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'devsha\n'; fi ;;
@@ -451,6 +461,22 @@ case "$_off_out" in *"AGENTS.md"*) check "scope-offenders-hides-allowed" "leaked
 Tstate="$(mktemp -d)"
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n1700000010\t2026-01-01T00:00:10Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttrevf1\tbuild\t\n1700000011\t2026-01-01T00:00:11Z\treview-fallback\tplan\tnvidia/minimaxai/minimax-m3.1-flash\tthinking\ttrevf1\treview\t\n' >"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
+
+# G1 fixtures (additive): detail-fetch head defaults to constant "deadbeef";
+# sha-15/sha-19 give cases 10/11d distinct heads so their outcome rows can
+# carry the model those pre-G1 cases already expected. Outcome rows bind
+# ticket+head -> stamped reviewer model (default lane model unless noted).
+printf 'customsha15\n' >"$FAKE_DIR/sha-15"
+printf 'musesha19\n' >"$FAKE_DIR/sha-19"
+printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$Tstate/review-outcomes.tsv"
+printf '1700000020\t2026-01-01T00:00:20Z\tt1\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700000021\t2026-01-01T00:00:21Z\tt1\tcustomsha15\tok\tcustom/m\treview\n' >>"$Tstate/review-outcomes.tsv"
+printf '1700000022\t2026-01-01T00:00:22Z\tt1\tmusesha19\tok\topencode-go/muse-other\treview\n' >>"$Tstate/review-outcomes.tsv"
+printf '1700000023\t2026-01-01T00:00:23Z\tt1\tmatchsha34\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700000024\t2026-01-01T00:00:24Z\tt1\tshaok74\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700000025\t2026-01-01T00:00:25Z\tt1\tmatchsha78\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700000026\t2026-01-01T00:00:26Z\ttrevf1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview-fallback\n' >>"$Tstate/review-outcomes.tsv"
+printf '1700000027\t2026-01-01T00:00:27Z\ttdsh1\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
 
 # 6. pr-merge refuses a body without the footer (no edit, no merge).
 printf 'just a title, no footer' >"$FAKE_DIR/body-11"
@@ -2207,6 +2233,122 @@ set +e
 out="$(main_check_provenance o/r 202 2>&1)"; code=$?
 set -e
 check "provenance-diff-family-with-row-pass" "$code" "0"
+
+# 23. G1 taxonomy: exactly one model-family definition (dispatch-rules.sh).
+_fam_defs="$(grep -hE '^(dr_)?model_family\(\)' "$HERE/dispatch-rules.sh" "$HERE/pr-merge.sh" "$HERE/check-pr-provenance.sh" | wc -l | tr -d ' ')"
+check "taxonomy-single-definition" "$_fam_defs" "1"
+check "taxonomy-dr-def-in-dispatch-rules" "$(grep -c '^dr_model_family()' "$HERE/dispatch-rules.sh" | tr -d ' ')" "1"
+check "taxonomy-fam-claude" "$(dr_model_family opencode-go/Claude-X)" "claude"
+check "taxonomy-fam-minimax" "$(dr_model_family nvidia/minimaxai/minimax-m3.1-flash)" "minimax"
+check "taxonomy-fam-plain" "$(dr_model_family plainmodel)" "plainmodel"
+
+# 23b. G1 lib units: outcome lookup prints the row model; CI predicate edges.
+check "prgate-outcome-model" "$(prgate_review_outcome "$Tstate" trevf1 deadbeef)" "nvidia/minimaxai/minimax-m3.1-flash"
+set +e
+prgate_review_outcome "$Tstate" trevf1 wronghead >/dev/null 2>&1; _oc=$?
+set -e
+check "prgate-outcome-head-mismatch-rc" "$_oc" "1"
+
+# 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).
+export FAKE_SHA="deadbeef"
+g1_ci_case() { # <pr> <rollup-json> <want-pattern> <tag>
+  printf '%s' "$NONE_YET" >"$FAKE_DIR/body-$1"
+  printf 'dev' >"$FAKE_DIR/base-$1"
+  printf '%s' "$2" >"$FAKE_DIR/rollup-$1"
+  : >"$FAKE_LOG"
+  set +e
+  out="$(main_pr_merge o/r "$1" 2>&1)"; code=$?
+  set -e
+  check "merge-g1-ci-$4-refused" "$code" "1"
+  case "$out" in *"CI not green"*) check "merge-g1-ci-$4-message" "yes" "yes" ;; *) check "merge-g1-ci-$4-message" "$out" "*CI not green*" ;; esac
+  case "$out" in *"$3"*) check "merge-g1-ci-$4-rollup-named" "yes" "yes" ;; *) check "merge-g1-ci-$4-rollup-named" "$out" "$3" ;; esac
+  if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-ci-$4-no-merge" "merged" "not-merged"; else check "merge-g1-ci-$4-no-merge" "yes" "yes"; fi
+  rm -f "$FAKE_DIR/rollup-$1"
+}
+g1_ci_case 301 '[{"conclusion":"FAILURE"}]' 'statusCheckRollup: FAILURE' red
+g1_ci_case 302 '[{"status":"IN_PROGRESS","conclusion":null},{"conclusion":"SUCCESS"}]' 'statusCheckRollup: IN_PROGRESS' pending
+g1_ci_case 303 '[]' 'statusCheckRollup: empty/missing' empty
+
+# 23d. G1: outcome row missing entirely (file moved away) refused.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-304"
+printf 'dev' >"$FAKE_DIR/base-304"
+mv "$Tstate/review-outcomes.tsv" "$Tstate/review-outcomes.tsv.bak"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 304 2>&1)"; code=$?
+set -e
+mv "$Tstate/review-outcomes.tsv.bak" "$Tstate/review-outcomes.tsv"
+check "merge-g1-outcome-missing-refused" "$code" "1"
+case "$out" in *"no ok review outcome"*) check "merge-g1-outcome-missing-message" "yes" "yes" ;; *) check "merge-g1-outcome-missing-message" "$out" "*no ok review outcome*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-outcome-missing-no-merge" "merged" "not-merged"; else check "merge-g1-outcome-missing-no-merge" "yes" "yes"; fi
+
+# 23e. G1: outcome exists for another head (head mismatch) refused.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-305"
+printf 'dev' >"$FAKE_DIR/base-305"
+printf 'mismatch305\n' >"$FAKE_DIR/sha-305"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 305 2>&1)"; code=$?
+set -e
+check "merge-g1-outcome-head-mismatch-refused" "$code" "1"
+case "$out" in *"mismatch305"*) check "merge-g1-outcome-head-mismatch-message" "yes" "yes" ;; *) check "merge-g1-outcome-head-mismatch-message" "$out" "*mismatch305*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-outcome-head-mismatch-no-merge" "merged" "not-merged"; else check "merge-g1-outcome-head-mismatch-no-merge" "yes" "yes"; fi
+
+# 23f. G1: stamped reviewer model comes from the outcome row (fallback lane
+# wins over the default lane file when no --reviewer-model is passed), and a
+# matching explicit model is accepted.
+# trevf1 dispatch rows were dropped by the line-1013 log rewrite; re-append.
+printf '1700000030\t2026-01-01T00:00:30Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttrevf1\tbuild\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700000031\t2026-01-01T00:00:31Z\treview-fallback\tplan\tnvidia/minimaxai/minimax-m3.1-flash\tthinking\ttrevf1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
+TREV_BODY='body
+
+## Agents & models
+
+- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor
+- Role: build
+- Reviewer: none yet
+- Ticket: trevf1
+'
+printf '%s' "$TREV_BODY" >"$FAKE_DIR/body-308"
+printf 'dev' >"$FAKE_DIR/base-308"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 308 2>&1)"; code=$?
+set -e
+check "merge-g1-outcome-stamp-exit" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-308")" in
+  *"Reviewer: opencode / plan / nvidia/minimaxai/minimax-m3.1-flash"*) check "merge-g1-outcome-stamp-model" "yes" "yes" ;;
+  *) check "merge-g1-outcome-stamp-model" "$(cat "$FAKE_DIR/edited-body-308")" "*nvidia/minimaxai/minimax-m3.1-flash*" ;;
+esac
+printf '%s' "$TREV_BODY" >"$FAKE_DIR/body-309"
+printf 'dev' >"$FAKE_DIR/base-309"
+set +e
+out="$(main_pr_merge o/r 309 --reviewer-agent plan --reviewer-model nvidia/minimaxai/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "merge-g1-outcome-matching-arg-ok" "$code" "0"
+
+# 23g. G1: explicit --reviewer-model disagreeing with the outcome row refused,
+# naming both models (fallback outcome model is authoritative).
+printf '%s' "$TREV_BODY" >"$FAKE_DIR/body-310"
+printf 'dev' >"$FAKE_DIR/base-310"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 310 --reviewer-agent plan --reviewer-model opencode-go/glm-5.3-flash 2>&1)"; code=$?
+set -e
+check "merge-g1-model-mismatch-refused" "$code" "1"
+case "$out" in *"disagrees with review outcome model"*) check "merge-g1-model-mismatch-message" "yes" "yes" ;; *) check "merge-g1-model-mismatch-message" "$out" "*disagrees*" ;; esac
+case "$out" in *"opencode-go/glm-5.3-flash"*"nvidia/minimaxai/minimax-m3.1-flash"*) check "merge-g1-model-mismatch-names-both" "yes" "yes" ;; *) check "merge-g1-model-mismatch-names-both" "$out" "*both models*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-model-mismatch-no-merge" "merged" "not-merged"; else check "merge-g1-model-mismatch-no-merge" "yes" "yes"; fi
+
+# 23h. G1: SKIPPED/NEUTRAL conclusions and a SUCCESS StatusContext count green.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-311"
+printf 'dev' >"$FAKE_DIR/base-311"
+printf '%s' '[{"conclusion":"SKIPPED"},{"conclusion":"NEUTRAL"},{"__typename":"StatusContext","state":"SUCCESS"}]' >"$FAKE_DIR/rollup-311"
+set +e
+out="$(main_pr_merge o/r 311 2>&1)"; code=$?
+set -e
+check "merge-g1-skipped-neutral-green" "$code" "0"
+rm -f "$FAKE_DIR/rollup-311"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

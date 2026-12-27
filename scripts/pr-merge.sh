@@ -7,8 +7,10 @@
 # Role line is unknown or the PR touches files outside the role scope
 # (.opencode-scope.json; designer/tester fail closed without it; build needs
 # an audit-confirmed test-bug verdict to touch build_forbidden paths), or the
-# base is production or not in PR_MERGE_ALLOWED_BASES (default dev). Records the reviewer
-# (default from opencode/models/review.json) via gh pr edit, then merges with
+# base is production or not in PR_MERGE_ALLOWED_BASES (default dev), CI is not
+# green (statusCheckRollup), or no ok review-outcome row binds ticket+head SHA
+# in review-outcomes.tsv. Records the reviewer (model stamped from that
+# outcome row) via gh pr edit, then merges with
 # gh-agent pr merge --merge and prints the merge commit. Never tags.
 set -Eeuo pipefail
 trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -20,6 +22,10 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 . "$ROOT/brain-builder-scope.sh"
 # shellcheck disable=SC1091
 . "$ROOT/role-scope.sh"
+# shellcheck disable=SC1091
+. "$ROOT/dispatch-rules.sh"
+# shellcheck disable=SC1091
+. "$ROOT/pr-gate.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
@@ -194,15 +200,6 @@ log_has_review_ticket() { # <ticket>: true when dispatch-log has a review-lane r
   ' "$LOG"
 }
 
-model_family() { # <model>: lowercase family prefix after provider (claude, muse, gemini, deepseek, ...)
-  m="${1##*/}"
-  m="$(printf '%s' "$m" | tr 'A-Z' 'a-z')"
-  case "$m" in
-    *"-"*) printf '%s' "${m%%-*}" ;;
-    *) printf '%s' "$m" ;;
-  esac
-}
-
 main_pr_merge() {
   REPO=""; PR=""; R_AGENT=""; R_MODEL=""; EXPECT_HEAD=""
   while [ "$#" -gt 0 ]; do
@@ -234,7 +231,46 @@ main_pr_merge() {
     echo "pr-merge: $REPO#$PR cannot resolve baseRefOid, refusing (fail closed)" >&2
     return 1
   fi
-  HEAD_SHA="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" || return $?
+  # One detail fetch via the shared lib (scripts/pr-gate.sh): head SHA +
+  # statusCheckRollup come from this single call; body/base stay targeted.
+  DETAIL_FILE="$(mktemp)" || return $?
+  if ! prgate_fetch_detail "$REPO" "$PR" "$DETAIL_FILE"; then
+    echo "pr-merge: $REPO#$PR cannot fetch PR detail, refusing (fail closed)" >&2
+    rm -f "$DETAIL_FILE"
+    return 1
+  fi
+  HEAD_SHA="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print(json.load(fh).get("headRefOid") or "")
+except Exception:
+    print("")
+PY
+)" || HEAD_SHA=""
+  CI_GREEN=0
+  if prgate_ci_green "$DETAIL_FILE"; then CI_GREEN=1; fi
+  CI_SUMMARY="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        roll = json.load(fh).get("statusCheckRollup")
+except Exception:
+    print("unreadable")
+    raise SystemExit(0)
+if not isinstance(roll, list) or len(roll) == 0:
+    print("empty/missing")
+else:
+    parts = []
+    for c in roll:
+        if not isinstance(c, dict):
+            parts.append("malformed")
+        else:
+            parts.append(str(c.get("conclusion") or c.get("state") or c.get("status") or "null"))
+    print(",".join(parts))
+PY
+)" || CI_SUMMARY="unreadable"
+  rm -f "$DETAIL_FILE"
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
     return 1
@@ -301,13 +337,18 @@ main_pr_merge() {
   fi
   role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
 
-  if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
-    [ -f "$REVIEW_JSON" ] || { echo "pr-merge: missing $REVIEW_JSON" >&2; return 1; }
-    [ -n "$R_AGENT" ] || R_AGENT="$(review_field agent)"
-    [ -n "$R_MODEL" ] || R_MODEL="$(review_field model)"
+  # Green CI required (P0-1): rollup verified from the detail fetch above.
+  if [ "$CI_GREEN" != "1" ]; then
+    echo "pr-merge: $REPO#$PR refusing: CI not green (statusCheckRollup: $CI_SUMMARY)" >&2
+    return 1
   fi
-  if [ -z "$R_AGENT" ] || [ -z "$R_MODEL" ]; then
-    echo "pr-merge: reviewer agent/model unresolved" >&2
+  EXPLICIT_MODEL="$R_MODEL"
+  if [ -z "$R_AGENT" ]; then
+    [ -f "$REVIEW_JSON" ] || { echo "pr-merge: missing $REVIEW_JSON" >&2; return 1; }
+    R_AGENT="$(review_field agent)"
+  fi
+  if [ -z "$R_AGENT" ]; then
+    echo "pr-merge: reviewer agent unresolved" >&2
     return 1
   fi
   # Explicit --reviewer-* only names the reviewer; it never substitutes for
@@ -321,9 +362,22 @@ main_pr_merge() {
     echo "pr-merge: refusing to stamp reviewer without review evidence for ticket '$TICKET' in dispatch-log.tsv (lane review|review-fallback)" >&2
     return 1
   fi
+  # Outcome-bound review (P0-1/P0-6): the stamped reviewer model comes from
+  # the ok review-outcomes.tsv row for ticket + head SHA (written by
+  # opencode-exec.sh after a successful review-lane run), never from a flag
+  # or the default lane file. Legacy reviews without an outcome row refuse.
+  MERGE_STATE_DIR="$(role_state_dir "$ROOT_REPO/.opencode-exec")"
+  if ! R_MODEL="$(prgate_review_outcome "$MERGE_STATE_DIR" "$TICKET" "$HEAD_SHA")"; then
+    echo "pr-merge: $REPO#$PR refusing to stamp reviewer without review evidence: no ok review outcome for ticket '$TICKET' at head $HEAD_SHA in review-outcomes.tsv (legacy pre-G1 reviews without an outcome row are refused)" >&2
+    return 1
+  fi
+  if [ -n "$EXPLICIT_MODEL" ] && [ "$EXPLICIT_MODEL" != "$R_MODEL" ]; then
+    echo "pr-merge: $REPO#$PR refusing: --reviewer-model '$EXPLICIT_MODEL' disagrees with review outcome model '$R_MODEL' for ticket '$TICKET' at head $HEAD_SHA" >&2
+    return 1
+  fi
   BUILDER_MODEL="${BUILDER##* / }"
-  BF="$(model_family "$BUILDER_MODEL")"
-  RF="$(model_family "$R_MODEL")"
+  BF="$(dr_model_family "$BUILDER_MODEL")"
+  RF="$(dr_model_family "$R_MODEL")"
   if [ -n "$BF" ] && [ "$BF" = "$RF" ]; then
     echo "pr-merge: reviewer model family '$RF' must differ from builder family '$BF' (ADR-005)" >&2
     return 1

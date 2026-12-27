@@ -206,6 +206,19 @@ dr_flagship_class_ok() {
   esac
 }
 
+# dr_model_family <model>: lowercase family prefix after provider (claude, muse, gemini, deepseek, ...)
+# Single model-family taxonomy (audit-p0 G1): sourced by pr-merge.sh and
+# check-pr-provenance.sh. Semantics preserved byte-for-byte from the former
+# per-script model_family() copies.
+dr_model_family() {
+  m="${1##*/}"
+  m="$(printf '%s' "$m" | tr 'A-Z' 'a-z')"
+  case "$m" in
+    *"-"*) printf '%s' "${m%%-*}" ;;
+    *) printf '%s' "$m" ;;
+  esac
+}
+
 # dr_reason_presence_ok <prefix> <guard|exec|remote> <needs> <reason> <lane> <model>
 dr_reason_presence_ok() {
   local _p="$1" _style="$2" _needs="$3" _reason="$4" _lane="$5" _m="$6"

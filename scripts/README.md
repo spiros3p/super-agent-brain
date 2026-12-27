@@ -8,7 +8,7 @@
 | `init.sh` | Non-interactive workspace init (`--dir`, `--dry-run`): detect child service repos, write `scripts/workspace.conf` (commented-form `# WORKSPACE_SLUG=<slug>` parsed by `conf-lib.sh`, `dir|remote` / `FILL` lines, `.bak` on change) + append child names to `.gitignore`; idempotent, never prompts |
 | `init.test.sh` | Offline tests for `init.sh` + bootstrap upgrade (tmp fixtures, local `file://` bare remote, dry-run/idempotency/`.bak` checks) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
-| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with lane model |
+| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with lane model; append `review-outcomes.tsv` ok row after a successful review-lane run |
 | `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
 | `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
@@ -33,7 +33,8 @@
 | `check-skills-drift.sh` | Zero-token skills drift gate (CHECKS.md U15): `.agents/SKILL_SOURCES.md` parity vs skill dirs + row completeness (unverified license = WARN) + `.agents/skills/MANIFEST.sha256` hashes + orphan-file scan (`--root`/`CHECK_SKILLS_DRIFT_ROOT`, `--write-manifest` regenerates manifest; exit 0 clean / 1 drift / 2 usage-io fail-closed) |
 | `check-skills-drift.test.sh` | Offline tests for `check-skills-drift.sh` (tmp fixture roots: parity breaks, manifest mismatch/missing, orphan file, empty-license FAIL, unverified-license WARN, `--write-manifest` roundtrip, real-root pass) |
 | `pr-create.sh` | Create GitHub PR w/ fail-closed `## Agents & models` provenance footer incl. `- Role: build|designer|tester` (`--role`); enforce role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
-| `pr-merge.sh` | Merge dev PR after review: enforce role scope, stamp Reviewer, refuse `production` base/bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race-guard head SHA |
+| `pr-merge.sh` | Merge dev PR after review: enforce role scope, require green CI rollup + ok review-outcome row bound to head SHA, stamp Reviewer from outcome row, refuse `production` base/bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race-guard head SHA |
+| `pr-gate.sh` | Shared merge-gate library sourced by `pr-merge.sh`/`auto-merge-deps.sh`: one-call PR detail fetch, green-rollup predicate (SKIPPED counts green), review-outcome ledger lookup |
 | `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
 | `record-verdict.sh` | Single writer audit-confirmed test-bug verdicts (`<state>/verdicts.tsv`); refuse unless `--audit-ref` matches `audits`/`research` dispatch row for ticket |
 | `secret-registry.sh` | Per-ticket secret registry (`<state>/secrets.tsv`, mode 0600, flock-guarded) + literal longest-first `[REDACTED]` redaction dispatch-log/last-run, verdicts, digest surfaces |
