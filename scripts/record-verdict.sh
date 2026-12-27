@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # record-verdict.sh - single writer for audit-confirmed test-bug verdicts.
 # Usage: record-verdict.sh --ticket <ticket> --audit-ref <ts_epoch|ts_iso>
 #   --path <glob> [--path <glob> ...] --note <text>
@@ -7,7 +7,8 @@
 #   ts_epoch | ticket | verdict | audit_ref | path | note
 # Refuses unless --audit-ref matches an audits/research dispatch row for the
 # same ticket in <state>/dispatch-log.tsv (audit-confirmed evidence).
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then

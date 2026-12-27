@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Read-only PR footer provenance check.
 # Usage: check-pr-provenance.sh [--last N] <owner/repo> [pr-number]
 # Exit 0 when every checked PR has the footer, a lane-label builder
@@ -14,7 +14,9 @@
 # builder, with a review|review-fallback dispatch-log row for the ticket.
 # Otherwise one VIOLATION line per
 # problem and exit 1. Exit 2 on usage/infra errors (gh failure, no log).
-set -eu
+# Strict mode: bash required (dash has no pipefail/ERR trap); -E inherits ERR trap into functions.
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # shellcheck disable=SC3028
 _SCRIPT="${BASH_SOURCE:-$0}"

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # secret-registry.sh - per-ticket secret registry + literal redaction.
 # Usage:
 #   secret-registry.sh add --ticket <t>
@@ -20,7 +20,8 @@
 #   wired evidence surfaces (dispatch-log/last-run, verdicts, digest).
 # - The registry itself is plaintext at rest (0600, gitignored state dir);
 #   anyone who can read it owns the secrets.
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
