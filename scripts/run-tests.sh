@@ -36,6 +36,7 @@ suites=(
   scripts/secret-registry.test.sh
   scripts/stuck-detect.test.sh
   scripts/condense-context.test.sh
+  scripts/check-brain-version.test.sh
 )
 
 failed=()
