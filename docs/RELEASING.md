@@ -1,0 +1,27 @@
+# Releasing
+
+> Brain-native release rules. `scripts/release-guard.sh` is child-repo/npm-oriented — NOT used for this brain repo.
+
+## Version source
+
+- `VERSION` (repo root, plain `X.Y.Z`) = single version source. Nothing else carries the version.
+- SemVer: breaking change → MAJOR bump; backward-compatible addition → MINOR; fix → PATCH. Pre-1.0: breaking change may land in a MINOR bump; major bumps reserved for 1.0.0+.
+- Changelog headings in `CHANGELOG.md` follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Gate
+
+```sh
+bash scripts/check-brain-version.sh   # VERSION format + changelog first heading = [Unreleased] or == VERSION
+bash scripts/run-tests.sh             # full offline suite
+shellcheck -S warning scripts/*.sh    # changed scripts at minimum
+```
+
+Any failure blocks release. No rc tags unless owner says so.
+
+## Steps
+
+1. Promote `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`; set `VERSION` to `X.Y.Z` if it differs. Add fresh empty `[Unreleased]` section above it.
+2. Run gate above — all green.
+3. Owner merges epic PR (`epic/productize` for epic work, else `main`).
+4. Owner creates annotated tag `vX.Y.Z` + GitHub Release from the promoted changelog section.
+5. Fork template pin: forks stamp template commit SHA at init per `DECISIONS/ADR-011-website-roles-and-lifecycle.md` §Fork repo model — brain releases do not bump fork pins.
