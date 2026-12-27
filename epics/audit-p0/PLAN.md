@@ -4,7 +4,7 @@ Status: phase 1 merged via PR #61 (v0.2.0 tagged by owner); glm5.4 P0 extension
 in flight on this same branch (owner directive 2026-12-27).
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
-Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 at epic end).
+Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 shipped phase 1; v0.3.0 at extension end).
 
 ## Goal
 
@@ -97,7 +97,7 @@ same session whole epic. Builder = Muse via build lane.
 ## Extension: glm5.4 audit P0 trust core (2026-12-27)
 
 Source: `IDEAS/raw/2026-12-27-glm5.4-super-agent-brain_audit_agent_brief.md`
-§4.1 (8 items; closes C1/C2 + E1–E4 + S1/S3/S6/S7/S8 + PF2). Indexed as
+§4.1 (8 items; closes C1/C2/C3 + E1–E4 + S1/S3/S6/S7/S8 + PF2 + M2). Indexed as
 IDEA-054…061. Order follows the brief (1+6 one PR; 2 largest; 3+8 cheap
 silent-failure stops pulled early). Concerns route to the Qwen session
 per owner rule, not to the owner.
@@ -117,6 +117,7 @@ Acceptance per brief §4.1 verbatim (each step's PR proves its acceptance
 test: red-CI/outcome-less review refused; planted key blocks push; non-repo
 dir refused by all three gates + dirty run leaves repo dispatchable;
 timed-out fixture receives interrupt + prose-as-error; doctor fails
-admin-scoped token; fallback reviewer certified vs executed model;
+admin/org-scoped token; fallback reviewer certified vs executed model +
+deleting the duplicated family functions keeps tests green;
 free-text confirmation refused + remote HIGH classified; non-loopback
 http refused without opt-in).
