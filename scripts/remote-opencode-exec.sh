@@ -900,7 +900,10 @@ remote_local_clone_dir_of() {
 # Scripted stage/scan/commit/push in the local clone via the shared
 # helper. Prints only the sha on stdout (0 and 23); returns the helper
 # codes (0 pushed, 10 no-changes, 21 credential, 22 wrong-branch,
-# 23 push-failed, 24 other). Seam stubbed by fixture tests.
+# 23 push-failed, 24 other). A 21 may be the helper's post-commit
+# gitleaks range scan: the commit then stays local/unpushed in the
+# clone and the wrapper maps it exactly like a staged-scan 21 below.
+# Seam stubbed by fixture tests.
 scripted_remote_push() {
   scripted_commit_push "${1:-}" "${2:-}" "${3:-}" "${4:-}"
 }
@@ -1746,7 +1749,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
       return 0 ;;
     21)
       printf '%s\n' "$push_msg" >&2
-      echo "remote-opencode-exec: BLOCKED push (credential-blocked, session $LAST_PUSH_SID, clone $clone_dir); session reply preserved above and in log" >&2
+      echo "remote-opencode-exec: BLOCKED push (credential-blocked, session $LAST_PUSH_SID, clone $clone_dir; a range-scan block leaves its local commit unpushed in the clone); session reply preserved above and in log" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
       return 1 ;;
     22)

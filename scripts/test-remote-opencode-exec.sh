@@ -2963,6 +2963,13 @@ g7_run() { # <state-dir> <marker> ; prints cmd_run exit code
     last_assistant_text() { printf 'work done'; }
     fetch_diff() { printf ''; }
     do_push_commit() { printf '%s' "$G7_MARKER"; }
+    if [ -n "${3:-}" ]; then
+      _g7_sc_rc="$3"
+      scripted_remote_push() {
+        if [ "$_g7_sc_rc" = "23" ]; then printf 'abcdef0123456789abcdef0123456789abcdef01'; fi
+        return "$_g7_sc_rc"
+      }
+    fi
     remote_sha_of() { git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || printf ''; }
     pr_url_for_head() { printf ''; }
     mkdir -p "$RUN_WT_STATE/bin"
@@ -3022,6 +3029,41 @@ check "g7-cred-nothing-pushed" "$_g7_pushed" "no"
 if git -C "$G7_CLONE" diff --cached --quiet; then _g7_staged=clean; else _g7_staged=staged; fi
 check "g7-cred-unstaged-restored" "$_g7_staged" "clean"
 rm -rf "$g7_root3" "$g7_state3"
+
+# Case 4: stubbed helper outcomes (scripted_remote_push seam): 10 maps
+# to exit 0 + no-changes; 22/23/24 map to exit 1 with their messages
+# and dispatch reasons (23 names the helper-printed local sha).
+for _g7_sc in 10 22 23 24; do
+  g7_root_sc="$(mktemp -d)"; g7_setup "$g7_root_sc"
+  g7_state_sc="$(mktemp -d)"
+  set +e; g7_run "$g7_state_sc" "$(printf 'did work\nSABO_RESULT status=done branch=opencode/t1')" "$_g7_sc"; set -e
+  _g7_sc_code="$(cat "$g7_state_sc/code.txt")"
+  _g7_sc_out="$(cat "$g7_state_sc/out.txt")"
+  _g7_sc_reason="$(cat "$g7_state_sc/reason.txt" 2>/dev/null || true)"
+  case "$_g7_sc" in
+    10)
+      check "g7-stub10-exit-zero" "$_g7_sc_code" "0"
+      case "$_g7_sc_out" in *"no changes (nothing to push)"*) check "g7-stub10-message" "yes" "yes" ;; *) check "g7-stub10-message" "$_g7_sc_out" "*no changes*" ;; esac
+      case "$_g7_sc_reason" in *"no-changes"*) check "g7-stub10-reason" "yes" "yes" ;; *) check "g7-stub10-reason" "$_g7_sc_reason" "*no-changes*" ;; esac
+      ;;
+    22)
+      check "g7-stub22-exit-one" "$_g7_sc_code" "1"
+      case "$_g7_sc_out" in *"BLOCKED push (wrong branch"*) check "g7-stub22-message" "yes" "yes" ;; *) check "g7-stub22-message" "$_g7_sc_out" "*wrong branch*" ;; esac
+      case "$_g7_sc_reason" in *"push-blocked"*) check "g7-stub22-reason" "yes" "yes" ;; *) check "g7-stub22-reason" "$_g7_sc_reason" "*push-blocked*" ;; esac
+      ;;
+    23)
+      check "g7-stub23-exit-one" "$_g7_sc_code" "1"
+      case "$_g7_sc_out" in *"ERROR push failed"*"abcdef0123456789abcdef0123456789abcdef01"*) check "g7-stub23-message" "yes" "yes" ;; *) check "g7-stub23-message" "$_g7_sc_out" "*push failed*sha*" ;; esac
+      case "$_g7_sc_reason" in *"push-failed abcdef0123456789abcdef0123456789abcdef01"*) check "g7-stub23-reason" "yes" "yes" ;; *) check "g7-stub23-reason" "$_g7_sc_reason" "*push-failed*" ;; esac
+      ;;
+    24)
+      check "g7-stub24-exit-one" "$_g7_sc_code" "1"
+      case "$_g7_sc_out" in *"ERROR scripted push failed (exit 24"*) check "g7-stub24-message" "yes" "yes" ;; *) check "g7-stub24-message" "$_g7_sc_out" "*exit 24*" ;; esac
+      case "$_g7_sc_reason" in *"push-blocked"*) check "g7-stub24-reason" "yes" "yes" ;; *) check "g7-stub24-reason" "$_g7_sc_reason" "*push-blocked*" ;; esac
+      ;;
+  esac
+  rm -rf "$g7_root_sc" "$g7_state_sc"
+done
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

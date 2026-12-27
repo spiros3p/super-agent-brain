@@ -971,6 +971,100 @@ git -C "$SVC" stash drop >/dev/null 2>&1 || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
 
+# (s4) G7 wrapper exit mapping 22: stub edits then switches to main ->
+# helper refuses wrong/protected branch (22); the leftover takes the
+# dirty-finish stash path and the wrapper exits 22 when exec rc==0
+# (previously fell through and exited 0).
+cat >"$TMP/stub-switch22.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'scripted-work\n' >>file.txt
+git checkout -q main
+exit 0
+EOF
+chmod +x "$TMP/stub-switch22.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+_base22="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-switch22.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-22 --dir "$SVC" --task-class build -- "scripted 22 check" >/dev/null 2>"$TMP/scripted-22.err"; then
+  _s22_rc=0
+else
+  _s22_rc=$?
+fi
+_s22_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-22 2>/dev/null || true)"
+if [ "$_s22_rc" -eq 22 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s22_tip" = "$_base22" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-22 >/dev/null \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-22"; then
+  echo "ok: scripted-wrapper-exit-22"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-22 rc=$_s22_rc branch=[$(cur "$SVC")] tip=[$_s22_tip] base=[$_base22] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-22.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-22 >/dev/null 2>&1 || true
+
+# (s5) G7 wrapper exit mapping 23: stub edits and breaks the remote ->
+# helper commits locally, push fails (23), tree clean, branch restored,
+# wrapper exits 23 when exec rc==0.
+cat >"$TMP/stub-push23.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'scripted-work\n' >>file.txt
+git remote set-url origin ./does-not-exist.git
+exit 0
+EOF
+chmod +x "$TMP/stub-push23.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+_base23="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-push23.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-23 --dir "$SVC" --task-class build -- "scripted 23 check" >/dev/null 2>"$TMP/scripted-23.err"; then
+  _s23_rc=0
+else
+  _s23_rc=$?
+fi
+git -C "$SVC" remote set-url origin "$TMP/github/org/svc-a.git"
+_s23_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-23 2>/dev/null || true)"
+_s23_msg="$(git -C "$SVC" log -1 --format=%s refs/heads/opencode/t-scripted-23 2>/dev/null || true)"
+if [ "$_s23_rc" -eq 23 ] && [ "$(cur "$SVC")" = "main" ] && [ -n "$_s23_tip" ] && [ "$_s23_tip" != "$_base23" ] \
+    && [ "$_s23_msg" = "build(t-scripted-23): sabo dispatch" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-23 >/dev/null; then
+  echo "ok: scripted-wrapper-exit-23"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-23 rc=$_s23_rc branch=[$(cur "$SVC")] tip=[$_s23_tip] base=[$_base23] msg=[$_s23_msg] stderr:"; cat "$TMP/scripted-23.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
+
+# (s6) G7 wrapper exit mapping 24: failing pre-commit hook -> helper
+# commit fails (24) and unstages; leftover takes dirty-finish stash;
+# wrapper exits 24 when exec rc==0 (previously exited 0).
+printf '#!/bin/sh\nexit 1\n' >"$SVC/.git/hooks/pre-commit"
+chmod +x "$SVC/.git/hooks/pre-commit"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+_base24="$(git -C "$SVC" rev-parse refs/heads/main)"
+if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-scripted-24 --dir "$SVC" --task-class build -- "scripted 24 check" >/dev/null 2>"$TMP/scripted-24.err"; then
+  _s24_rc=0
+else
+  _s24_rc=$?
+fi
+rm -f "$SVC/.git/hooks/pre-commit"
+_s24_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-24 2>/dev/null || true)"
+if [ "$_s24_rc" -eq 24 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s24_tip" = "$_base24" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-24 >/dev/null \
+    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-24"; then
+  echo "ok: scripted-wrapper-exit-24"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-24 rc=$_s24_rc branch=[$(cur "$SVC")] tip=[$_s24_tip] base=[$_base24] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-24.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

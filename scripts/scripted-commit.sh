@@ -9,6 +9,15 @@
 # commit, commits with the caller message, then pushes `origin <branch>`
 # (never force).
 #
+# Platform-root exemption (audit-p0 G7 must-fix): when <dir> IS the brain
+# platform root (canonical compare vs this helper's repo root = parent of
+# the scripts/ dir holding scripted-commit.sh), live orchestrator state
+# ATTENTION.md/RISK-LOG.md is exempt everywhere: only effective (non-exempt)
+# dirt counts toward the no-changes (10) check, and after `git add -A`
+# the exempt paths are unstaged (`git reset -q -- ATTENTION.md
+# RISK-LOG.md`) before scanning/committing. Exempt files stay dirty,
+# unstaged, in the worktree. Non-root checkouts are unaffected.
+#
 # Credential gate, two scanners in order:
 #   1. sibling check-brief-secrets.sh fed the staged diff on stdin
 #      (missing or nonzero -> blocked; scanner error fails closed too).
@@ -16,23 +25,40 @@
 #      (`detect --source <staged-diff-tempfile>`, `--no-git`/`--redact`
 #      included only when the installed version's help advertises them);
 #      absent gitleaks is logged and skipped (scanner 1 still runs).
-# Which scanner(s) ran is logged to stderr. On a block the helper unstages
-# (`git reset` mixed), restoring the worktree-dirty state; no commit is
-# created and no credential value is ever printed by this helper.
+# Which scanner(s) ran is logged to stderr. On a staged-scan block the
+# helper unstages (`git reset` mixed), restoring the worktree-dirty state;
+# no commit is created and no credential value is ever printed.
+#
+# Pre-push range scan (audit-p0 G7 should-fix): after committing, before
+# pushing, gitleaks (if on PATH) also scans the range <base>..HEAD, where
+# base resolves upstream-tracking-ref -> origin/<branch> -> git empty
+# tree (4b825dc...). This catches secrets in PREVIOUS unpushed local
+# commits (e.g. left behind by an exit-23 push failure) that the staged
+# scan of the new commit cannot see. Version-defensive: `gitleaks git
+# --log-opts=<range> [--redact]` when `gitleaks git --help` advertises
+# --log-opts, else `gitleaks detect --no-git` on a tempfile holding
+# `git diff <base> HEAD`. A range finding refuses the push and returns
+# 21 with the commit left local (already committed, so no unstage step);
+# the sha is named on stderr only. Callers map 21 as credential-blocked
+# (local wrapper: no-stash ledger path, wrapper exit 1; remote wrapper:
+# blocked-push). An empty range is logged and skipped.
 #
 # Stdout: ONLY the commit sha on success (0), and on push failure (23,
 # where the local commit exists). All diagnostics go to stderr.
 #
 # Return codes:
 #   0  pushed
-#   10 no changes (porcelain empty; nothing staged)
-#   21 credential-blocked (unstaged restored, no commit)
+#   10 no changes (effective porcelain empty; nothing staged)
+#   21 credential-blocked (staged: unstaged restored, no commit;
+#      range-scan: commit stays local, unpushed)
 #   22 wrong branch (not <expected-branch>, or main/dev/production)
 #   23 push failed (local commit exists; sha printed, loud stderr)
 #   24 other failure (bad args, not a git checkout, commit failure;
 #      commit failure unstages back to worktree-dirty)
 
 SCRIPTED_COMMIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# shellcheck disable=SC2015 # A&&B||C intended: empty root disables exemption
+SCRIPTED_COMMIT_ROOT="$(cd "$SCRIPTED_COMMIT_DIR/.." 2>/dev/null && pwd -P || true)"
 
 scripted_commit_message_of() { # <lane> <ticket>
   printf '%s(%s): sabo dispatch' "${1:-}" "${2:-}"
@@ -59,8 +85,19 @@ scripted_commit_push() {
     echo "scripted-commit: FAIL: wrong branch '${cur:-detached HEAD}' (expected '$expected', ticket ${ticket:-?})" >&2
     return 22
   fi
+  # Platform-root test: canonical <dir> vs this helper's repo root.
+  local dir_canon="" platform_root=0 effective=""
+  # shellcheck disable=SC2015 # A&&B||C intended: empty canon never matches
+  dir_canon="$(cd "$dir" 2>/dev/null && pwd -P || true)"
+  if [ -n "$dir_canon" ] && [ -n "$SCRIPTED_COMMIT_ROOT" ] && [ "$dir_canon" = "$SCRIPTED_COMMIT_ROOT" ]; then
+    platform_root=1
+  fi
   porcelain="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
-  if [ -z "$porcelain" ]; then
+  effective="$porcelain"
+  if [ "$platform_root" -eq 1 ]; then
+    effective="$(printf '%s\n' "$porcelain" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
+  fi
+  if [ -z "$effective" ]; then
     echo "scripted-commit: no changes in $dir on $expected; nothing staged (ticket ${ticket:-?})" >&2
     return 10
   fi
@@ -68,6 +105,18 @@ scripted_commit_push() {
     echo "scripted-commit: FAIL: git add -A failed in $dir (ticket ${ticket:-?})" >&2
     git -C "$dir" reset -q >/dev/null 2>&1 || true
     return 24
+  fi
+  if [ "$platform_root" -eq 1 ]; then
+    # Exempt sweep: unstage live orchestrator state before scanning/
+    # committing; it stays dirty-unstaged in the tree (G2 semantics).
+    # Recompute effective dirt post-exclusion: staged-diff emptiness.
+    git -C "$dir" reset -q -- ATTENTION.md RISK-LOG.md >/dev/null 2>&1 || true
+    if ! git -C "$dir" diff --cached --quiet 2>/dev/null; then
+      :
+    else
+      echo "scripted-commit: no effective changes in $dir on $expected after platform-root exempt exclusion; nothing staged (ticket ${ticket:-?})" >&2
+      return 10
+    fi
   fi
   local staged=""
   staged="$(git -C "$dir" diff --cached --text 2>/dev/null || true)"
@@ -124,6 +173,63 @@ scripted_commit_push() {
   if [ -z "$sha" ]; then
     echo "scripted-commit: FAIL: committed but HEAD sha unreadable in $dir (ticket ${ticket:-?})" >&2
     return 24
+  fi
+  # Pre-push range scan (gitleaks only; see header): covers previous
+  # unpushed local commits the staged scan cannot see. Any nonzero is a
+  # block (fail closed): no push, commit stays local, return 21.
+  gl="$(command -v gitleaks 2>/dev/null || true)"
+  if [ -n "$gl" ]; then
+    local range_base="" range="" upstream_ref=""
+    upstream_ref="$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+    if [ -n "$upstream_ref" ]; then
+      range_base="$upstream_ref"
+    elif git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" >/dev/null 2>&1; then
+      range_base="origin/$expected"
+    else
+      range_base="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    fi
+    range="$range_base..HEAD"
+    if [ -z "$(git -C "$dir" rev-list -n 1 "$range" 2>/dev/null || true)" ]; then
+      echo "scripted-commit: credential range scan skipped (empty range $range; nothing unpushed to scan)" >&2
+    else
+      local gl_git_help="" gl_git_flags=""
+      gl_git_help="$("$gl" git --help 2>&1 || true)"
+      scan_rc=0
+      case "$gl_git_help" in
+        *"--log-opts"*)
+          case "$gl_git_help" in *"--redact"*) gl_git_flags=" --redact" ;; esac
+          echo "scripted-commit: credential range scan: gitleaks ($gl git --log-opts=$range$gl_git_flags; version-defensive)" >&2
+          # Intentional word-split: gl_git_flags is a fixed flag list.
+          # shellcheck disable=SC2086
+          (cd "$dir" && "$gl" git --log-opts="$range" $gl_git_flags >/dev/null 2>&1) || scan_rc=$?
+          ;;
+        *)
+          local gl_logopts_help="" gl_logopts_flags="" rtmpf=""
+          gl_logopts_help="$("$gl" detect --help 2>&1 || true)"
+          case "$gl_logopts_help" in *"--no-git"*) gl_logopts_flags="$gl_logopts_flags --no-git" ;; esac
+          case "$gl_logopts_help" in *"--redact"*) gl_logopts_flags="$gl_logopts_flags --redact" ;; esac
+          echo "scripted-commit: credential range scan: gitleaks ($gl detect --source <range-diff>$gl_logopts_flags --no-git fallback; version-defensive)" >&2
+          rtmpf="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-range.XXXXXX" 2>/dev/null || true)"
+          if [ -z "$rtmpf" ] || [ ! -f "$rtmpf" ]; then
+            scan_rc=2
+          else
+            git -C "$dir" diff --text "$range_base" HEAD >"$rtmpf" 2>/dev/null || scan_rc=$?
+            if [ "$scan_rc" -eq 0 ]; then
+              # Intentional word-split: fixed flag list built above.
+              # shellcheck disable=SC2086
+              "$gl" detect --source "$rtmpf" $gl_logopts_flags >/dev/null 2>&1 || scan_rc=$?
+            fi
+            rm -f "$rtmpf"
+          fi
+          ;;
+      esac
+      if [ "$scan_rc" -ne 0 ]; then
+        echo "scripted-commit: BLOCKED credential range scan (gitleaks exit $scan_rc, range $range) in $dir on $expected; NOT pushing, local commit $sha stays local and unpushed (ticket ${ticket:-?})" >&2
+        return 21
+      fi
+    fi
+  else
+    echo "scripted-commit: credential range scan: gitleaks not on PATH, skipped (staged scanner 1 ran)" >&2
   fi
   if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2

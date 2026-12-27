@@ -3,9 +3,13 @@
 # bare-remote fixtures only. Covers: clean commit+push (tip == printed
 # sha, template message), planted credential blocks (21, unstaged
 # restored, no commit), private-key header blocks, no-changes 10,
-# wrong-branch (main) 22, push failure 23 with local commit present,
-# fake gitleaks shim on PATH (finding blocks + invocation logged; clean
-# shim passes), message template.
+# wrong-branch (main/dev/production/mismatched) 22, pre-commit-hook
+# failure 24, push failure 23 with local commit present, platform-root
+# exempt sweep (ATTENTION/RISK-LOG unstaged post add -A; exempt-only
+# dirt -> 10), fake gitleaks shim on PATH (staged finding blocks +
+# invocation logged; clean shim passes; git-mode range scan catches a
+# previous unpushed commit and blocks the push; detect-fallback range
+# scan blocks on range-diff content), message template.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,9 +71,10 @@ git --git-dir="$TMP/cred.git" rev-parse --verify --quiet refs/heads/opencode/t-c
 # Second planted kind: private-key header sample blocks.
 R="$(mkrepo pkey opencode/t-pkey)"
 printf -- '-----BEGIN PRIVATE KEY-----\nZm9v\n-----END PRIVATE KEY-----\n' >"$R/key.pem"
+head_before="$(git -C "$R" rev-parse HEAD)"
 out="$(scripted_commit_push "$R" opencode/t-pkey t-pkey "build(t-pkey): sabo dispatch" 2>"$TMP/pkey.err")" && rc=0 || rc=$?
 check "pkey-rc21" "$rc" "21"
-check "pkey-no-commit" "$(git -C "$R" rev-parse HEAD)" "$(git -C "$R" rev-parse HEAD~0)" # same HEAD sanity
+check "pkey-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
 if git -C "$R" diff --cached --quiet; then ok "pkey-unstaged"; else bad "pkey-unstaged"; fi
 
 # No changes -> 10.
@@ -85,6 +90,39 @@ out="$(scripted_commit_push "$R" opencode/t-wrong t-wrong "x" 2>"$TMP/wrong.err"
 check "wrong-rc22" "$rc" "22"
 if git -C "$R" diff --cached --quiet; then ok "wrong-nothing-staged"; else bad "wrong-nothing-staged"; fi
 
+# Protected branches dev/production refuse (22) even when expected == cur.
+for _prot in dev production; do
+  R="$(mkrepo "prot-$_prot" "$_prot")"
+  printf 'work\n' >>"$R/file.txt"
+  head_before="$(git -C "$R" rev-parse HEAD)"
+  out="$(scripted_commit_push "$R" "$_prot" "t-prot-$_prot" "x" 2>"$TMP/prot-$_prot.err")" && rc=0 || rc=$?
+  check "protected-$_prot-rc22" "$rc" "22"
+  check "protected-$_prot-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+  if git -C "$R" diff --cached --quiet; then ok "protected-$_prot-nothing-staged"; else bad "protected-$_prot-nothing-staged"; fi
+done
+
+# Mismatched expected branch (non-protected cur) -> 22.
+R="$(mkrepo mismatch opencode/t-actual)"
+printf 'work\n' >>"$R/file.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-other t-mismatch "x" 2>"$TMP/mismatch.err")" && rc=0 || rc=$?
+check "mismatch-rc22" "$rc" "22"
+check "mismatch-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+if git -C "$R" diff --cached --quiet; then ok "mismatch-nothing-staged"; else bad "mismatch-nothing-staged"; fi
+
+# Failing pre-commit hook -> 24, unstaged restored, no commit, no push.
+R="$(mkrepo hookfail opencode/t-hook)"
+printf '#!/bin/sh\nexit 1\n' >"$R/.git/hooks/pre-commit"
+chmod +x "$R/.git/hooks/pre-commit"
+printf 'work\n' >>"$R/file.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-hook t-hook "build(t-hook): sabo dispatch" 2>"$TMP/hook.err")" && rc=0 || rc=$?
+check "hookfail-rc24" "$rc" "24"
+check "hookfail-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+check "hookfail-stdout-empty" "$out" ""
+if git -C "$R" diff --cached --quiet; then ok "hookfail-unstaged-restored"; else bad "hookfail-unstaged-restored"; fi
+if git --git-dir="$TMP/hookfail.git" rev-parse --verify --quiet refs/heads/opencode/t-hook >/dev/null 2>&1; then bad "hookfail-nothing-pushed"; else ok "hookfail-nothing-pushed"; fi
+
 # Push failure (bad remote) -> 23 with local commit present + sha printed.
 R="$(mkrepo pushfail opencode/t-pushfail)"
 git -C "$R" remote set-url origin "$TMP/does-not-exist.git"
@@ -96,15 +134,82 @@ check "pushfail-sha-is-head" "$out" "$(git -C "$R" rev-parse HEAD)"
 if [ "$(git -C "$R" rev-parse HEAD)" != "$head_before" ]; then ok "pushfail-local-commit-exists"; else bad "pushfail-local-commit-exists"; fi
 grep -qF "$out" "$TMP/pushfail.err" && ok "pushfail-loud-stderr-sha" || bad "pushfail-loud-stderr-sha"
 
+# Platform-root exempt sweep: brain-layout fixture (helper copy under
+# scripts/ makes the fixture dir the helper's repo root). Exempt-only
+# dirt -> 10 with nothing staged; exempt + task dirt -> commit excludes
+# ATTENTION.md/RISK-LOG.md (git show --name-only) and the exempt files
+# remain modified unstaged in the tree.
+BRAIN="$TMP/brain"
+mkdir -p "$BRAIN/scripts"
+cp "$HERE/scripted-commit.sh" "$HERE/check-brief-secrets.sh" "$BRAIN/scripts/"
+git init -q -b main "$BRAIN" 2>/dev/null || git init -q "$BRAIN"
+git -C "$BRAIN" config user.email "test@example.com"
+git -C "$BRAIN" config user.name "test"
+git -C "$BRAIN" config commit.gpgsign false
+printf 'live\n' >"$BRAIN/ATTENTION.md"
+printf 'live\n' >"$BRAIN/RISK-LOG.md"
+printf 'base\n' >"$BRAIN/task.txt"
+git -C "$BRAIN" add -A
+git -C "$BRAIN" commit -qm "init brain"
+git init -q --bare "$TMP/brain.git"
+git -C "$BRAIN" remote add origin "$TMP/brain.git"
+git -C "$BRAIN" push -q -u origin main
+git -C "$BRAIN" checkout -qb opencode/t-brain
+printf 'live-dirty\n' >>"$BRAIN/ATTENTION.md"
+printf 'live-dirty\n' >>"$BRAIN/RISK-LOG.md"
+brain_head_before="$(git -C "$BRAIN" rev-parse HEAD)"
+out="$( ( . "$BRAIN/scripts/scripted-commit.sh"; scripted_commit_push "$BRAIN" opencode/t-brain t-brain "build(t-brain): sabo dispatch" ) 2>"$TMP/brain-exempt.err")" && rc=0 || rc=$?
+check "brain-exempt-only-rc10" "$rc" "10"
+check "brain-exempt-only-no-commit" "$(git -C "$BRAIN" rev-parse HEAD)" "$brain_head_before"
+check "brain-exempt-only-stdout-empty" "$out" ""
+if git -C "$BRAIN" diff --cached --quiet; then ok "brain-exempt-only-nothing-staged"; else bad "brain-exempt-only-nothing-staged"; fi
+printf 'work\n' >>"$BRAIN/task.txt"
+out="$(
+  (
+    # shellcheck disable=SC1091
+    . "$BRAIN/scripts/scripted-commit.sh"
+    scripted_commit_push "$BRAIN" opencode/t-brain t-brain "build(t-brain): sabo dispatch"
+  ) 2>"$TMP/brain.err"
+)" && rc=0 || rc=$?
+check "brain-commit-rc0" "$rc" "0"
+check "brain-bare-tip-eq-sha" "$(git --git-dir="$TMP/brain.git" rev-parse refs/heads/opencode/t-brain)" "$out"
+_brain_files="$(git -C "$BRAIN" show --name-only --format= HEAD)"
+case "$_brain_files" in
+  *ATTENTION.md*|*RISK-LOG.md*) bad "brain-commit-excludes-exempt" ;;
+  *task.txt*) ok "brain-commit-excludes-exempt" ;;
+  *) bad "brain-commit-excludes-exempt" ;;
+esac
+case "$_brain_files" in
+  *ATTENTION.md*) bad "brain-commit-no-attention" ;;
+  *) ok "brain-commit-no-attention" ;;
+esac
+_brain_porcelain="$(git -C "$BRAIN" status --porcelain)"
+case "$_brain_porcelain" in
+  *"ATTENTION.md"*|*"RISK-LOG.md"*) ok "brain-exempt-stay-dirty" ;;
+  *) bad "brain-exempt-stay-dirty" ;;
+esac
+if git -C "$BRAIN" diff --cached --quiet && git -C "$BRAIN" diff --quiet -- task.txt; then ok "brain-task-committed-exempt-unstaged"; else bad "brain-task-committed-exempt-unstaged"; fi
+
 # Fake gitleaks shim on PATH: finding blocks (21) + invocation logged.
 SHIMDIR="$TMP/shimbin"; mkdir -p "$SHIMDIR"
 cat >"$SHIMDIR/gitleaks" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GITLEAKS_LOG:?}"
-case "$*" in *"--help"*) printf 'detect --source --no-git --redact\n'; exit 0 ;; esac
-printf 'staged-content-seen\n' >>"${GITLEAKS_LOG:?}"
-cat "${3:-/dev/null}" >/dev/null 2>&1 || true
-exit "${GITLEAKS_SHIM_RC:-0}"
+case "$*" in
+  *"--help"*)
+    if [ "${GITLEAKS_NO_GIT_SUBCMD:-0}" = "1" ] && [ "${1:-}" = "git" ]; then
+      printf 'usage: gitleaks git (no options listed)\n'; exit 0
+    fi
+    printf 'commands: detect git\ndetect --source --no-git --redact\ngit --log-opts --redact\n'; exit 0 ;;
+esac
+case "${1:-}" in
+  git) exit "${GITLEAKS_RANGE_RC:-0}" ;;
+  detect)
+    printf 'staged-content-seen\n' >>"${GITLEAKS_LOG:?}"
+    if [ -n "${3:-}" ] && grep -a -q "range-marker" "${3:-/dev/null}" 2>/dev/null; then exit 1; fi
+    exit "${GITLEAKS_SHIM_RC:-0}" ;;
+esac
+exit 0
 EOF
 chmod +x "$SHIMDIR/gitleaks"
 export GITLEAKS_LOG="$TMP/gitleaks.log"; : >"$GITLEAKS_LOG"
@@ -123,6 +228,40 @@ printf 'innocent\n' >>"$R/file.txt"
 out="$(GITLEAKS_SHIM_RC=0 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glclean t-glclean "build(t-glclean): sabo dispatch" 2>"$TMP/glclean.err")" && rc=0 || rc=$?
 check "gitleaks-clean-rc0" "$rc" "0"
 check "gitleaks-clean-bare-tip" "$(git --git-dir="$TMP/glclean.git" rev-parse refs/heads/opencode/t-glclean)" "$out"
+if grep -qF "git --log-opts=4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD --redact" "$GITLEAKS_LOG"; then ok "gitleaks-range-invocation-shape"; else bad "gitleaks-range-invocation-shape"; fi
+
+# Range scan (git mode) catches a PREVIOUS unpushed local commit: staged
+# scan of the new innocent commit passes, range scan fails -> 21, no
+# push (bare tip unchanged/absent), helper commit stays local.
+: >"$GITLEAKS_LOG"
+R="$(mkrepo glrange opencode/t-glrange)"
+printf 'range-marker previous\n' >"$R/prev.txt"
+git -C "$R" add prev.txt
+git -C "$R" commit -qm "prev local"
+_prev_sha="$(git -C "$R" rev-parse HEAD)"
+printf 'innocent\n' >>"$R/file.txt"
+out="$(GITLEAKS_SHIM_RC=0 GITLEAKS_RANGE_RC=1 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glrange t-glrange "build(t-glrange): sabo dispatch" 2>"$TMP/glrange.err")" && rc=0 || rc=$?
+check "gitleaks-range-finding-rc21" "$rc" "21"
+check "gitleaks-range-stdout-empty" "$out" ""
+if grep -qF "git --log-opts=4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD" "$GITLEAKS_LOG"; then ok "gitleaks-range-git-invocation"; else bad "gitleaks-range-git-invocation"; fi
+if grep -qF "credential range scan" "$TMP/glrange.err"; then ok "gitleaks-range-block-logged"; else bad "gitleaks-range-block-logged"; fi
+if [ "$(git -C "$R" rev-parse HEAD)" != "$_prev_sha" ]; then ok "gitleaks-range-commit-stays-local"; else bad "gitleaks-range-commit-stays-local"; fi
+if git --git-dir="$TMP/glrange.git" rev-parse --verify --quiet refs/heads/opencode/t-glrange >/dev/null 2>&1; then bad "gitleaks-range-nothing-pushed"; else ok "gitleaks-range-nothing-pushed"; fi
+
+# Range scan fallback (no git subcommand advertised): detect --no-git on
+# the range-diff tempfile; the previous commit's marker in that diff
+# blocks the push (21) even though the staged scan passed.
+: >"$GITLEAKS_LOG"
+R="$(mkrepo glfallback opencode/t-glfallback)"
+printf 'range-marker previous\n' >"$R/prev.txt"
+git -C "$R" add prev.txt
+git -C "$R" commit -qm "prev local"
+printf 'innocent\n' >>"$R/file.txt"
+out="$(GITLEAKS_NO_GIT_SUBCMD=1 GITLEAKS_SHIM_RC=0 GITLEAKS_RANGE_RC=0 PATH="$SHIMDIR:$PATH" scripted_commit_push "$R" opencode/t-glfallback t-glfallback "build(t-glfallback): sabo dispatch" 2>"$TMP/glfallback.err")" && rc=0 || rc=$?
+check "gitleaks-range-fallback-rc21" "$rc" "21"
+_gl_detect_count="$(grep -cF "detect --source" "$GITLEAKS_LOG" || true)"
+if [ "$_gl_detect_count" -ge 2 ]; then ok "gitleaks-range-fallback-detect-twice"; else bad "gitleaks-range-fallback-detect-twice"; fi
+if git --git-dir="$TMP/glfallback.git" rev-parse --verify --quiet refs/heads/opencode/t-glfallback >/dev/null 2>&1; then bad "gitleaks-range-fallback-nothing-pushed"; else ok "gitleaks-range-fallback-nothing-pushed"; fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

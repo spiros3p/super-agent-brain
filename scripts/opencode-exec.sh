@@ -559,9 +559,17 @@ fi
 # left dirty unstaged on the ticket branch, wrapper exit 1 when rc==0);
 # 22 wrong-branch / 23 push-failed / other fall through to the existing
 # dirty-finish handling for leftovers (23: tree is clean post-commit so
-# restore proceeds; wrapper exit 23 when rc==0). Plan lanes never call
-# the helper. The exempt-aware dirty_lines gate keeps platform-root
-# ATTENTION/RISK-LOG-only dirt out of the helper.
+# restore proceeds). Wrapper exit mapping (should-fix 3): when exec rc==0
+# the wrapper exits with the helper code for 22/23/24 (21 keeps its
+# existing exit-1 semantics; a nonzero exec rc always wins). A 21 from
+# the helper's post-commit gitleaks range scan needs no unstage step
+# (already committed): it takes the same no-stash credential-blocked
+# handling (BLOCKED-CREDENTIAL ledger row when the tree is dirty), the
+# local commit stays unpushed on the ticket branch, and the wrapper
+# exits 1. Plan lanes never call the helper. The exempt-aware
+# dirty_lines gate keeps platform-root ATTENTION/RISK-LOG-only dirt out
+# of the helper (the helper itself re-applies the same exemption at the
+# platform root before staging).
 _credential_blocked=0
 _scripted_exit=0
 if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
@@ -586,12 +594,16 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
       21)
         _credential_blocked=1
         _scripted_exit=1
-        echo "opencode-exec: FAIL: credential scan blocked scripted commit for ticket $TICKET on $BRANCH; tree left dirty unstaged (no stash); wrapper exit 1 (exec rc 0)" >&2 ;;
+        echo "opencode-exec: FAIL: credential scan blocked scripted commit for ticket $TICKET on $BRANCH; staged-scan block leaves tree dirty unstaged, range-scan block leaves its local commit unpushed (no stash either way); wrapper exit 1 (exec rc 0)" >&2 ;;
       22)
-        echo "opencode-exec: WARN: scripted commit wrong-branch (exit 22) for ticket $TICKET; falling through to dirty-finish handling for leftovers" >&2 ;;
+        _scripted_exit=22
+        echo "opencode-exec: FAIL: scripted commit wrong-branch (exit 22) for ticket $TICKET; falling through to dirty-finish handling for leftovers; wrapper exit 22 (exec rc 0)" >&2 ;;
       23)
         _scripted_exit=23
         echo "opencode-exec: FAIL: scripted push failed (exit 23) for ticket $TICKET; local commit ${_sc_out:-unknown} on $BRANCH exists, tree clean post-commit, restore proceeds; wrapper exit 23 (exec rc 0)" >&2 ;;
+      24)
+        _scripted_exit=24
+        echo "opencode-exec: FAIL: scripted commit failed (exit 24) for ticket $TICKET; falling through to dirty-finish handling for leftovers; wrapper exit 24 (exec rc 0)" >&2 ;;
       *)
         echo "opencode-exec: WARN: scripted commit failed (exit $_sc_rc) for ticket $TICKET; falling through to dirty-finish handling for leftovers" >&2 ;;
     esac
@@ -713,8 +725,8 @@ if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; t
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
     # Preserve a nonzero executor rc (restore failure must not mask it);
     # rc==0 still surfaces the restore failure, or the G7 scripted
-    # outcome (23 push-failed; credential-blocked never reaches restore
-    # because the tree stays dirty).
+    # outcome (22/23/24 via _scripted_exit; credential-blocked never
+    # reaches restore because the tree stays dirty).
     if [ "$rc" -ne 0 ]; then
       exit "$rc"
     fi
