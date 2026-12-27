@@ -53,6 +53,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Existing-directory snapshot target: reject before any fetch/mv semantics.
+if [ -n "$SNAPSHOT" ] && [ -d "$SNAPSHOT" ]; then
+  echo "quota-meter: cannot write snapshot: $SNAPSHOT" >&2
+  exit 4
+fi
+
 command -v jq >/dev/null 2>&1 || {
   echo "quota-meter: missing jq" >&2
   exit 4
