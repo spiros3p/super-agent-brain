@@ -62,7 +62,7 @@ Or launch orchestrator directly via helper script:
 
 ## Default Harnesses & Model Routing (Customizable in `SETUP.md`)
 
-Single home: `ROUTING.md` §Routing table (parity-checked against `opencode/models/*.json` by `scripts/check-model-routing.sh`). During `SETUP.md` Phase 2 accept it or define own harnesses, providers, per-lane models; model slugs not live-probed — treat defaults as starting point. Rules: cross-family review `REVIEW.md` §Reviewer selection; flagship/architect discipline `ROUTING.md` §Lane resolution; role classes `ROUTING.md` §Lane resolution; remote lanes `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule.
+Single home: `ROUTING.md` §Routing table (parity-checked against `opencode/models/*.json` by `scripts/check-model-routing.sh`). During `SETUP.md` Phase 2 accept it or define own harnesses, providers, per-lane models; minimal profile slug `opencode-go/deepseek-v4.1-flash` is probe-verified (`ALLOW_NETWORK=1`, S4); richer default slugs are not live-verified — treat as starting points. Rules: cross-family review `REVIEW.md` §Reviewer selection; flagship/architect discipline `ROUTING.md` §Lane resolution; role classes `ROUTING.md` §Lane resolution; remote lanes `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule.
 
 ---
 

@@ -15,7 +15,6 @@ Teams running 3-15 repos who want governed multi-repo agents: one coordinated lo
 - No UI. No hosted service. No dashboard, no SaaS control plane.
 - No minutes-to-value claim. Setup is interactive (`SETUP.md`); time varies by repos/harnesses. Demo proves loop mechanics offline only.
 - No zero-worktree change. Governance kept: main-checkout queued execution, one local executor, one active task per repo (`DECISIONS/ADR-009-zero-worktree-queued-execution.md`).
-- No pricing in this doc or README. Packaging/pricing deferred (owner decision, epic S12 deferred). No price numbers anywhere public.
 
 ## Differentiation
 

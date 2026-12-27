@@ -302,6 +302,7 @@ else:
                 bad.append("profile-verification: table column missing: " + name)
         if len(vcol) == 2:
             vseen = set()
+            vverified = set()
             for c in prows[vrow + 1:]:
                 slug_cell = c[vcol["Model slug"]] if vcol["Model slug"] < len(c) else ""
                 if slug_cell == "Model slug":
@@ -315,10 +316,16 @@ else:
                 status = c[vcol["Status"]] if vcol["Status"] < len(c) else ""
                 if status not in ("verified", "unverified"):
                     bad.append("profile-verification: %s: status must be verified|unverified (got %s)" % (slug, status))
+                elif status == "verified":
+                    vverified.add(slug)
+                    if slug != PROFILE_MODEL:
+                        bad.append("profile-verification: %s: status verified allowed only for minimal-profile slug %s" % (slug, PROFILE_MODEL))
             for slug in sorted(rslugs - vseen):
                 bad.append("profile-verification: missing slug row: " + slug)
             for slug in sorted(vseen - rslugs):
                 bad.append("profile-verification: slug not in routing table: " + slug)
+            if PROFILE_MODEL in rslugs and PROFILE_MODEL not in vverified:
+                bad.append("profile-verification: %s: status must be verified (minimal-profile slug)" % PROFILE_MODEL)
 
 for path in sorted(glob("opencode/models/*.json")):
     got = lane(path)
