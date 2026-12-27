@@ -187,14 +187,14 @@ grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/sta
 echo "ok: sweep-done0-block-outcome"; PASS=$((PASS+1))
 
 # 28. Finding 9: enqueue --owner-confirmation round-trips in args file.
-expect_pass "enqueue-owner-confirmation" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk" --owner-confirmation "owner approved in chat"
+expect_pass "enqueue-owner-confirmation" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk" --owner-confirmation "org/svc-a#1"
 oc_args=()
 while IFS= read -r _oc_line || [ -n "${_oc_line:-}" ]; do oc_args+=("$_oc_line"); done <"$TMP/state/queue/svc-a__hc-1.args"
 oc_val=""
 for ((oc_i = 0; oc_i + 1 < ${#oc_args[@]}; oc_i++)); do
   if [ "${oc_args[$oc_i]}" = "--owner-confirmation" ]; then oc_val="${oc_args[$((oc_i + 1))]}"; fi
 done
-[ "$oc_val" = "owner approved in chat" ] || { echo "NOT OK: owner-confirmation round-trip ([${oc_val}])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$oc_val" = "org/svc-a#1" ] || { echo "NOT OK: owner-confirmation round-trip ([${oc_val}])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$oc_val" = "owner approved in chat" ] && { echo "ok: owner-confirmation-round-trip"; PASS=$((PASS+1)); }
 expect_fail "owner-confirmation-tab" "must not contain" enqueue --repo svc-a --ticket hc-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\tb')"
 expect_fail "owner-confirmation-newline" "must not contain" enqueue --repo svc-a --ticket hc-3 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\nb')"

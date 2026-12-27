@@ -420,10 +420,15 @@ printf 'repo|git@example.com:org/repo.git\nsvc|git@example.com:org/svc.git\n' >"
 expect_fail "custom-provider-unlisted" "unsupported model provider" --lane custom-lane --ticket abc-123 --task-class build --dir "$REPO"
 rm -f "$TMP/opencode/models/custom-lane.json"
 
-# 48. --owner-confirmation passthrough: non-empty accepted; empty rejected
-# exit 64. (Enforcement of HIGH-requires-confirmation lives in
-# opencode-exec.sh; the guard only validates the passthrough value.)
-expect_pass "owner-confirmation-ok" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "owner approved in chat"
+# 48. --owner-confirmation shape check (audit-p0 G5): well-formed
+# GitHub references accepted offline (existence unverified here);
+# free text and malformed references refused exit 64; empty rejected.
+# (Verification of existence lives in the executors; the guard only
+# checks the shape, with no network call.)
+expect_pass "owner-confirmation-ok" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "org/repo#123"
+expect_pass "owner-confirmation-url-ok" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "https://github.com/org/repo/pull/7#issuecomment-99"
+expect_fail "owner-confirmation-freetext-refused" "free text refused" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "owner approved in chat"
+expect_fail "owner-confirmation-badurl-refused" "must be a verified GitHub reference" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "https://github.com/org/repo/issues/7"
 oc_rc=0
 bash "$GUARD" --lane build --ticket abc-123 --task-class build --dir "$REPO" --owner-confirmation "" >/dev/null 2>"$TMP/owner-confirmation-empty.err" || oc_rc=$?
 if [ "$oc_rc" -eq 64 ] && grep -qF -- "--owner-confirmation needs a non-empty value" "$TMP/owner-confirmation-empty.err"; then

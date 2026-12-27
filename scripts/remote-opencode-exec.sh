@@ -52,6 +52,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/conf-lib.sh"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
+# shellcheck source=owner-confirm.sh
+. "$SCRIPT_DIR/owner-confirm.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
 
@@ -181,12 +183,57 @@ check_prompt_for_secrets() {
   return 0
 }
 
+CHECK_RISK="$SCRIPT_DIR/check-brief-risk.sh"
+REMOTE_OWNER_CONFIRMATION=""
+REMOTE_CONFIRM_REPO=""
+# Risk scan beside the secret scan at every prompt site (audit-p0 G5):
+# run check-brief-risk.sh on the same prompt text. Scanner missing or
+# error -> abort 64 fail-closed. HIGH requires a verified
+# --owner-confirmation GitHub reference for --repo (scripts/
+# owner-confirm.sh); a supplied confirmation is verified at any level.
+# MED proceeds with a WARN note; LOW proceeds.
+check_prompt_risk() {
+  local text="${1:-}"
+  if [ ! -f "$CHECK_RISK" ]; then
+    echo "remote-opencode-exec: missing risk checker: $CHECK_RISK" >&2
+    return 64
+  fi
+  local out="" rc=0 level=""
+  out="$(printf '%s' "$text" | bash "$CHECK_RISK" 2>/dev/null)" || rc=$?
+  level="$(printf '%s\n' "$out" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
+  case "$rc:$level" in
+    0:LOW|0:MED|3:HIGH) ;;
+    *) echo "remote-opencode-exec: prompt risk scan failed (check-brief-risk.sh exit $rc, level '${level:-none}'); refusing fail-closed" >&2; return 64 ;;
+  esac
+  if [ -n "$REMOTE_OWNER_CONFIRMATION" ]; then
+    if [ -z "$REMOTE_CONFIRM_REPO" ]; then
+      echo "remote-opencode-exec: cannot determine repo for verification; refusing --owner-confirmation unverified" >&2
+      return 64
+    fi
+    if ! owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO"; then
+      echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO)" >&2
+      return 64
+    fi
+  fi
+  case "$level" in
+    LOW) ;;
+    MED) echo "remote-opencode-exec: WARN: prompt risk=MED ($out); proceeding" >&2 ;;
+    HIGH)
+      if [ -z "$REMOTE_OWNER_CONFIRMATION" ]; then
+        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' with a verified GitHub reference (free text refused)" >&2
+        return 64
+      fi
+      echo "remote-opencode-exec: NOTE: prompt risk=HIGH proceeding with verified owner confirmation ($out)" >&2 ;;
+  esac
+  return 0
+}
+
 usage() {
   cat <<'EOF'
 usage:
   remote-opencode-exec.sh health
-  remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name]
-  remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] [--no-push] (--prompt <text> | -- <text>)
+  remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name] [--owner-confirmation <reference>]
+  remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] [--no-push] [--owner-confirmation <reference>] (--prompt <text> | -- <text>)
   remote-opencode-exec.sh review-handoff <session-id> <directory>
 
 examples:
@@ -209,6 +256,13 @@ env:
                             (default <platform-root>/.opencode-exec)
 
 notes:
+  - Every prompt (user and fixed internal) is risk-scanned beside the
+    secret scan (check-brief-risk.sh): missing/error scanner aborts 64
+    fail-closed; HIGH needs a verified --owner-confirmation GitHub
+    reference for --repo (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>,
+    .../pull/<n>#..., or <owner>/<repo>#<n>; scripts/owner-confirm.sh),
+    free text refused, verified before any session create; MED proceeds
+    with a WARN note; LOW proceeds.
   - Never prints the password. Never sends GITHUB_TOKEN/GH_TOKEN.
     Password travels only in curl config on stdin (-K -), never in argv.
   - Session create sends only {location:{directory}}; no title, no model.
@@ -773,6 +827,7 @@ do_push_commit() {
   local prompt sid msg
   prompt="$(push_prompt_of "$ticket" "$lane" "$summary")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
+  check_prompt_risk "$prompt" || return 64
   sid="$(create_session "$dir")"
   LAST_PUSH_SID="$sid"
   set_session_model "$sid" "$model" "$variant"
@@ -1060,6 +1115,7 @@ do_fetch_repo() {
   [ -n "$ref" ] && prompt="$prompt $ref"
   prompt="$prompt and reply with printed directory"
   check_prompt_for_secrets "$prompt" || return 64
+  check_prompt_risk "$prompt" || return 64
   local sid msg path
   sid="$(create_session "/workspace")"
   set_session_model "$sid" "$model" "$variant"
@@ -1091,6 +1147,7 @@ do_prepare_maindir() {
   local prompt sid msg path branch
   prompt="$(maindir_prompt_of "$ticket" "$ref")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
+  check_prompt_risk "$prompt" || return 64
   sid="$(create_session "$clone_dir")"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
@@ -1146,6 +1203,7 @@ cmd_fetch() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
   REMOTE_LOG_REPO="$repo"
+  REMOTE_CONFIRM_REPO="$repo"
   local ref="" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag=""
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
@@ -1160,6 +1218,8 @@ cmd_fetch() {
       --model=*) model="${1#--model=}"; shift ;;
       --variant) variant_flag="${2:?--variant needs a value}"; shift 2 ;;
       --variant=*) variant_flag="${1#--variant=}"; shift ;;
+      --owner-confirmation) REMOTE_OWNER_CONFIRMATION="${2:?--owner-confirmation needs a value}"; shift 2 ;;
+      --owner-confirmation=*) REMOTE_OWNER_CONFIRMATION="${1#--owner-confirmation=}"; shift ;;
       -h|--help) usage; exit 0 ;;
       -*) echo "remote-opencode-exec: unknown flag $1" >&2; exit 64 ;;
       *) echo "remote-opencode-exec: unexpected arg $1" >&2; exit 64 ;;
@@ -1178,6 +1238,7 @@ cmd_fetch() {
   local variant
   variant="$(resolve_variant "$variant_flag" "")"
   check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  check_prompt_risk "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
   acquire_repo_lock "$repo"
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
@@ -1200,6 +1261,7 @@ cmd_run() {
   [ "$#" -ge 1 ] || { usage >&2; exit 64; }
   local repo="$1"; shift
   REMOTE_LOG_REPO="$repo"
+  REMOTE_CONFIRM_REPO="$repo"
   local ref="" prompt="" lane="build" model="${OPENCODE_RUNNER_MODEL:-}" variant_flag="" ticket_flag="" architect_reason="" no_push=0 task_class="" task_class_given=0
   # Optional ref: next positional that does not start with '-'.
   if [ "$#" -ge 1 ]; then
@@ -1234,6 +1296,8 @@ cmd_run() {
       --ticket=*) ticket_flag="${1#--ticket=}"; shift ;;
       --task-class) task_class="${2:?--task-class needs a value}"; task_class_given=1; shift 2 ;;
       --task-class=*) task_class="${1#--task-class=}"; task_class_given=1; shift ;;
+      --owner-confirmation) REMOTE_OWNER_CONFIRMATION="${2:?--owner-confirmation needs a value}"; shift 2 ;;
+      --owner-confirmation=*) REMOTE_OWNER_CONFIRMATION="${1#--owner-confirmation=}"; shift ;;
       --) shift; prompt="$*"; break ;;
       -h|--help) usage; exit 0 ;;
       -*) echo "remote-opencode-exec: unknown flag $1" >&2; exit 64 ;;
@@ -1296,8 +1360,11 @@ cmd_run() {
   full_prompt="$full_prompt
 Work only in this main checkout directory. Do not commit; leave changes uncommitted for the review handoff."
   check_prompt_for_secrets "$prompt" || exit 64
+  check_prompt_risk "$prompt" || exit 64
   check_prompt_for_secrets "$full_prompt" || exit 64
+  check_prompt_risk "$full_prompt" || exit 64
   check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  check_prompt_risk "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
   acquire_repo_lock "$repo"
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
@@ -1406,6 +1473,7 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   pr_title="$(push_title_of "$lane" "$ticket_flag" "$summary")"
   pr_body="Remote $lane build for ticket $ticket_flag (session $sid, push session $LAST_PUSH_SID). Branch $branch SHA $push_sha."
   check_prompt_for_secrets "$pr_title $pr_body" || exit 64
+  check_prompt_risk "$pr_title $pr_body" || exit 64
   pr_url="$(pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
   if [ -z "$pr_url" ]; then
     local pr_code=0

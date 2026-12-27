@@ -6,7 +6,9 @@
 #   Never prints brief line content; prints pattern names only.
 # Exit: 3 HIGH, 0 LOW or MED (level still printed), 2 usage/scanner error
 #   (fail-closed, never LOW on error).
-# Remote path (remote-opencode-exec.sh) intentionally NOT wired v1.
+# Remote path (remote-opencode-exec.sh) runs this beside the secret scan
+# at every prompt site (audit-p0 G5); HIGH needs a verified
+# --owner-confirmation GitHub reference there too.
 set -euo pipefail
 
 fail_usage() { echo "check-brief-risk: FAIL: $*" >&2; exit 2; }

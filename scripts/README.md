@@ -8,8 +8,8 @@
 | `init.sh` | Non-interactive workspace init (`--dir`, `--dry-run`): detect child service repos, write `scripts/workspace.conf` (commented-form `# WORKSPACE_SLUG=<slug>` parsed by `conf-lib.sh`, `dir|remote` / `FILL` lines, `.bak` on change) + append child names to `.gitignore`; idempotent, never prompts |
 | `init.test.sh` | Offline tests for `init.sh` + bootstrap upgrade (tmp fixtures, local `file://` bare remote, dry-run/idempotency/`.bak` checks) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
-| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout (fail-closed git status), safe-attach `opencode/<ticket>`, run `opencode run` with lane model; append `review-outcomes.tsv` ok row after a successful review-lane run; dirty finish stashed (`sabo dirty-finish ticket=<t>`), ledgered in `dirty-finishes.tsv`, ACTION-ticketed |
-| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch, fresh token-scope FAIL (read-only snapshot; stale/WARN warn-only); fail-closed on git status failure |
+| `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout (fail-closed git status), safe-attach `opencode/<ticket>`, run `opencode run` with lane model; HIGH brief needs a verified `--owner-confirmation` GitHub reference (supplied refs verified at any risk level); append `review-outcomes.tsv` ok row after a successful review-lane run; dirty finish stashed (`sabo dirty-finish ticket=<t>`), ledgered in `dirty-finishes.tsv`, ACTION-ticketed |
+| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch, `--owner-confirmation` reference shape (offline only; executors verify existence), fresh token-scope FAIL (read-only snapshot; stale/WARN warn-only); fail-closed on git status failure |
 | `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
 | `main-dir.sh` | Validate dispatch path registered service main checkout (`scripts/workspace.conf`) or workspace root (`platform`) |
@@ -18,13 +18,14 @@
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
 | `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |
+| `owner-confirm.sh` | Verified owner-confirmation library sourced by `opencode-exec.sh`/`remote-opencode-exec.sh`: accepted comment-URL/shorthand GitHub references verified via `gh api` against the expected repo (free text refused with no gh call; fail-closed on lookup failure; `OWNER_CONFIRM_GH_BIN` test seam) |
 | `queue-supervisor.sh` | Sole atomic sidecar writer for spawned executor: write supervisor/executor pid+starttime, install TERM/INT group-kill trap, record `done,0`/`failed,N` outcomes |
 | `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
 | `executor-mode.test.sh` | Offline tests for `executor-mode.sh`: supervisorctl/sudo PATH shims prove unknown pre-state refuses with no stop attempt, stopped makes no stop call, running stops exactly once |
 | `executor-preflight.sh` | Remote-first health probe + local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml`/`opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, `thinking` variant for `minimax-m3.1-flash` in opencode |
 | `check-brief-secrets.sh` | Scan briefs for accidental API keys/tokens/secret literals pre-dispatch |
-| `check-brief-risk.sh` | Classify brief (stdin) risk LOW/MED/HIGH via dangerous-shell patterns; HIGH exit 3, require owner confirmation at exec; pattern names only, never line content |
+| `check-brief-risk.sh` | Classify brief (stdin) risk LOW/MED/HIGH via dangerous-shell patterns; HIGH exit 3, require a verified owner-confirmation GitHub reference at exec (local + remote); pattern names only, never line content |
 | `audit-lane-dispatch.sh` | Zero-token `awk` audit `.opencode-exec/dispatch-log.tsv` flagship overuse/missing reasons; optional PR provenance check `--repos`/`PROVENANCE_REPOS` |
 | `stuck-detect.sh` | Zero-token `awk` stuck-loop scan `dispatch-log.tsv`: flag ticket+lane pairs repeated >= threshold (default 3) in last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%); `--snapshot FILE` atomically writes TSV cache (`# quota-snapshot<TAB>1` + `ts_epoch/ts_iso/window/percent/resets_at/status`, floored percent) for guard preflight — write failure exits 4, meter failure leaves prior snapshot untouched |
@@ -50,7 +51,7 @@
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older 72h (dry-run default; `--apply` closes) |
 | `digest.sh` | Run daily/weekly read-only digest in `dsh --profile headless` session (`~/.local/state/<workspace-slug>/digests/`) |
 | `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
-| `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
+| `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR; every prompt risk-scanned beside the secret scan (HIGH needs `--owner-confirmation` verified GitHub reference for `--repo`, MED warns) (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
 | `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight + token-scope verdict via `token-scope-check.sh`; offline token-scope=WARN skipped); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |

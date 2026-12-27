@@ -13,6 +13,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/conf-lib.sh"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
+# shellcheck source=owner-confirm.sh
+. "$SCRIPT_DIR/owner-confirm.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -51,9 +53,13 @@ options:
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
                            review|platform|architecture|planning|design|unknown
                            (default: unknown); recorded in last-run and log
-  --owner-confirmation <text> owner evidence text authorizing a HIGH-risk
-                          brief (scripts/check-brief-risk.sh); required when
-                          the brief classifies HIGH, recorded in last-run only
+  --owner-confirmation <reference> verified GitHub reference authorizing a
+                          HIGH-risk brief (scripts/check-brief-risk.sh):
+                          https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>
+                          (or .../pull/<n>#...) or <owner>/<repo>#<n>; verified
+                          via scripts/owner-confirm.sh against the --dir repo,
+                          free text refused; required when the brief
+                          classifies HIGH, recorded in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
   --preflight             also run scripts/executor-preflight.sh --dir <main-dir>
                           before dispatch (opt-in; same as
@@ -275,12 +281,45 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
 fi
 
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
-# scan; HIGH requires --owner-confirmation (recorded in last-run only).
-# The remote path (remote-opencode-exec.sh) is intentionally NOT wired v1.
+# scan; HIGH requires a verified --owner-confirmation GitHub reference
+# (recorded in last-run only). The remote path (remote-opencode-exec.sh)
+# runs the same classification beside its secret scan (audit-p0 G5).
 CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
 [ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
 if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
   die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
+fi
+# Owner/repo from the dispatch dir origin URL (https or ssh form; a
+# local-path remote contributes its owner/repo tail). Empty when
+# underivable.
+dispatch_repo_of() { # <dir>
+  local _r=""
+  _r="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+  _r="${_r%.git}"
+  _r="${_r%/}"
+  case "$_r" in
+    *://*) _r="${_r#*://*/}" ;;
+    *@*:*) _r="${_r#*:}" ;;
+  esac
+  case "$_r" in
+    */*) ;;
+    *) printf ''; return 0 ;;
+  esac
+  case "$_r" in
+    /*) _r="$(printf '%s' "$_r" | awk -F/ '{print $(NF-1)"/"$NF}')" ;;
+  esac
+  if [[ "$_r" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    printf '%s' "$_r"
+  fi
+}
+# Verify-always: a supplied --owner-confirmation (any risk level) must be
+# a verified GitHub reference for the dispatch-dir repo before launch;
+# free text and unverifiable references die 64 here.
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_repo="$(dispatch_repo_of "$REAL_DIR")"
+  [ -n "$_confirm_repo" ] || die "cannot determine repo for verification in $REAL_DIR (git remote get-url origin); refusing --owner-confirmation unverified for ticket $TICKET"
+  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_repo" \
+    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $_confirm_repo)"
 fi
 RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
 RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
@@ -289,7 +328,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<evidence-text>' with owner approval evidence to confirm before dispatch"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' with a verified GitHub reference before dispatch (free text refused)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;

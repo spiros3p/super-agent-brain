@@ -7,7 +7,7 @@
 #   dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>
 #     [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>]
 #     [--architect-reason <text> | --flagship-reason <text>] [--batch]
-#     [--agent <a>] [--owner-confirmation <text>]
+#     [--agent <a>] [--owner-confirmation <reference>]
 # Rules enforced (see ROUTING.md lane resolution):
 #   * lane file must exist in <root>/opencode/models/<lane>.json
 #   * model/agent are lane-derived: --agent always rejected; --model rejected
@@ -51,8 +51,8 @@ PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
 
 usage() {
   cat <<EOF >&2
-usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <text>]
-  --owner-confirmation <text> passthrough evidence for a HIGH-risk brief (scripts/check-brief-risk.sh); non-empty if present; opencode-exec.sh enforces, this guard does not
+usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <reference>]
+  --owner-confirmation <reference> verified GitHub reference for a HIGH-risk brief (scripts/check-brief-risk.sh): https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#...) or <owner>/<repo>#<n>; this guard checks the shape offline only (no network call, existence unverified), the executors verify it exists
   --preflight runs scripts/executor-preflight.sh --dir <main-dir> (local only, opt-in; same as OPENCODE_EXEC_PREFLIGHT=1)
   --allow-large-diff permits a ticket branch that differs from refs/remotes/origin/<base> by more than the sanity threshold (3000 changed lines, counting only the branch's own changes against the merge base; not a wrong-base guard - the recorded-base check catches a wrong base)
 EOF
@@ -83,10 +83,17 @@ done
 
 [ -n "$LANE" ] || fail "--lane is required"
 [ -n "$TICKET" ] || fail "--ticket is required"
-# --owner-confirmation passthrough only: non-empty if present; the HIGH-risk
-# brief gate itself is enforced by opencode-exec.sh, never here.
-if [ "$OWNER_CONFIRMATION_SET" = "1" ] && [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-  fail "--owner-confirmation needs a non-empty value"
+# --owner-confirmation shape check only (offline, no network call here):
+# a supplied value must match one verified-reference format; existence is
+# verified by the executors (scripts/owner-confirm.sh), never here. The
+# HIGH-risk brief gate itself is enforced by the executors, never here.
+if [ "$OWNER_CONFIRMATION_SET" = "1" ]; then
+  if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
+    fail "--owner-confirmation needs a non-empty value"
+  fi
+  if ! [[ "$OWNER_CONFIRMATION" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[0-9]+#issuecomment-[0-9]+|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+)$ ]]; then
+    fail "--owner-confirmation must be a verified GitHub reference: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#issuecomment-<id>) or <owner>/<repo>#<n>; free text refused (got: $OWNER_CONFIRMATION)"
+  fi
 fi
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
