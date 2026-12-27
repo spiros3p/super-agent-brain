@@ -88,8 +88,8 @@ web_stop_if_running() {
     return 0
   fi
   if [ "$before" = "unknown" ]; then
-    echo "executor-mode: $WEB_SVC state unknown before stop; refusing to claim stopped" >&2
-    # Still attempt a stop, then verify; unknown after verifies as failure below.
+    echo "executor-mode: cannot determine $WEB_SVC supervisor state (unknown); refusing to stop" >&2
+    return 1
   fi
   sudo -n supervisorctl stop "$WEB_SVC" >/dev/null 2>&1 || true
   local after

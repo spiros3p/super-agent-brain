@@ -191,17 +191,25 @@ got="$(run_mode status)"
 check "status-sudo-denied-unknown" "$got" '{"web":"unknown","local_runs":0,"code_server":"unknown"}'
 set +e; run_mode ensure-local >/dev/null 2>&1; code=$?; set -e
 check "ensure-sudo-denied-nonzero" "$code" "1"
+if grep -q "stop opencode-web" "$STUB_LOG"; then
+  check "ensure-sudo-denied-no-stop" "called-stop" "no-stop"
+else
+  check "ensure-sudo-denied-no-stop" "no-stop" "no-stop"
+fi
 rm -f "$STUB_STATE/sudo_deny"
 
-# 11. STARTING -> unknown; ensure-local nonzero even though stop flips to STOPPED.
+# 11. STARTING -> unknown; ensure-local refuses (nonzero, no stop attempted).
 printf 'STARTING' >"$STUB_STATE/web"; printf 'STOPPED' >"$STUB_STATE/code"; printf '0' >"$STUB_STATE/runs"; : >"$STUB_LOG"
 got="$(run_mode status)"
 check "status-starting-unknown" "$got" '{"web":"unknown","local_runs":0,"code_server":"stopped"}'
 set +e; run_mode ensure-local >/dev/null 2>&1; code=$?; set -e
-# stub stop flips web to STOPPED, so after verify the exit is 0 here; the
-# fail-closed property under test is the pre-stop unknown refusal path, which
-# is covered by the sudo-denied and empty-output cases below. Record outcome.
-check "ensure-starting-stops" "$(cat "$STUB_STATE/web")" "STOPPED"
+check "ensure-starting-refuses-nonzero" "$code" "1"
+check "ensure-starting-no-stop-state" "$(cat "$STUB_STATE/web")" "STARTING"
+if grep -q "stop opencode-web" "$STUB_LOG"; then
+  check "ensure-starting-no-stop-call" "called-stop" "no-stop"
+else
+  check "ensure-starting-no-stop-call" "no-stop" "no-stop"
+fi
 # STARTING that never resolves stays unknown -> nonzero. Simulate sticky STARTING:
 printf 'STARTING' >"$STUB_STATE/web"
 cat >"$STUB/bin/supervisorctl" <<'EOF'
@@ -285,8 +293,14 @@ else
 fi
 EOF
 chmod +x "$STUB/bin/supervisorctl"
+: >"$STUB_LOG"
 set +e; run_mode ensure-local >/dev/null 2>&1; code=$?; set -e
 check "ensure-empty-nonzero" "$code" "1"
+if grep -q "stop opencode-web" "$STUB_LOG"; then
+  check "ensure-empty-no-stop" "called-stop" "no-stop"
+else
+  check "ensure-empty-no-stop" "no-stop" "no-stop"
+fi
 # restore stopping stub
 cat >"$STUB/bin/supervisorctl" <<'EOF'
 #!/usr/bin/env bash
