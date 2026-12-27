@@ -1,7 +1,7 @@
 ---
 name: workspace-setup
 description: >
-  Interactive user-agent setup for a new Super Agent Workspace. Walks the user
+  Interactive user-agent setup for a new SABO (Super Agent Brain Orchestrating Platform) workspace. Walks the user
   through moving or cloning associated platform repositories into the workspace,
   selecting orchestrator and executor harnesses and per-lane models (with our
   battle-tested dsh + opencode v7 table as default), populating brain markdown

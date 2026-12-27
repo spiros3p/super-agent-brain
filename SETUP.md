@@ -1,6 +1,6 @@
 # SETUP.md - Agent-led workspace initialization
 
-You coding agent, do first-time setup **Super Agent Workspace** (also invokable via `.agents/skills/workspace-setup/SKILL.md`).
+You coding agent, do first-time setup **SABO (Super Agent Brain Orchestrating Platform)** (also invokable via `.agents/skills/workspace-setup/SKILL.md`).
 
 Follow script phase by phase.
 - **Discover facts from disk first**: never ask user info you can read directly from moved repos (`git remote -v`, branches, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Dockerfile`, `.github/workflows/`).

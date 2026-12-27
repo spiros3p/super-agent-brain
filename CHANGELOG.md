@@ -4,6 +4,12 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [Unreleased]
+
+### Changed
+
+- Light SABO rebrand: product short name SABO (Super Agent Brain Orchestrating Platform) in `README.md` header (title, social banner `ASSETS/sabo-social-image-preview-banner.jpeg`, release/license badges) and front-door docs; copyright holder is now SABO Contributors (`LICENSE`). Repository slug, CLI (`scripts/sabo`), workspace slug, and URLs/paths unchanged.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

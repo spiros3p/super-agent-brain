@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# sabo - SABO = Super Agent Brain Orchestrating; front door only, logic
-# lives in scripts/*.sh; install contract per epic decision (no installer):
+# sabo - SABO (Super Agent Brain Orchestrating Platform); front door only,
+# logic lives in scripts/*.sh; install contract per epic decision (no installer):
 # use the clone-local ./scripts/sabo, or optionally symlink it onto PATH
 # (e.g. ln -s <clone>/scripts/sabo ~/bin/sabo).
 set -euo pipefail
@@ -19,6 +19,8 @@ ROOT="$(dirname "$SCRIPT_DIR")"
 
 usage() {
   cat <<'EOF'
+SABO (Super Agent Brain Orchestrating Platform)
+
 Usage: sabo <subcommand> [args...]
 
 Subcommands:
@@ -28,7 +30,7 @@ Subcommands:
   version  Print the VERSION file content
   help     Show this usage (-h, --help)
 
-Install: clone-local ./scripts/sabo; no installer.
+Install SABO: clone-local ./scripts/sabo; no installer.
 Optional symlink: ln -s <clone>/scripts/sabo ~/bin/sabo
 EOF
 }

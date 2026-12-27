@@ -1,6 +1,10 @@
-# Super Agent Workspace
+# SABO — Super Agent Brain Orchestrating Platform
 
-[![Offline suite](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml/badge.svg)](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml)
+![SABO banner](ASSETS/sabo-social-image-preview-banner.jpeg)
+
+[![Offline suite](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml/badge.svg)](https://github.com/spiros3p/super-agent-brain/actions/workflows/offline-suite.yml) [![Release](https://img.shields.io/github/v/release/spiros3p/super-agent-brain)](https://github.com/spiros3p/super-agent-brain/releases) [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
+
+Self-hosted multi-repo agent orchestration with deterministic guardrails, a Markdown brain, and swappable model harnesses.
 
 Project-agnostic, plug-and-play **multi-repository platform orchestrator workspace**. Run one coordinating agent ("the orchestrator") across all platform repos — frontend, backend, mobile, CMS, workers, infrastructure — backed by persistent markdown knowledge base ("the brain"), swappable harnesses/models, deterministic shell/Python guardrails, bundled skills. Positioning/ICP/non-goals: `docs/PRODUCT.md`.
 
@@ -29,8 +33,8 @@ flowchart LR
 ### 1. Clone, doctor, demo, init
 
 ```sh
-git clone https://github.com/spiros3p/super-agent-brain.git my-platform-workspace
-cd my-platform-workspace
+git clone https://github.com/spiros3p/super-agent-brain.git sabo
+cd sabo
 ./scripts/sabo doctor
 ./scripts/sabo demo
 ./scripts/sabo init
