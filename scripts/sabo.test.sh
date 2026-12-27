@@ -86,6 +86,14 @@ assert_present init-plan-child "svc" "$TMP/init.out"
 assert_present init-plan-conf "workspace.conf" "$TMP/init.out"
 assert_present init-plan-dryrun "Dry run" "$TMP/init.out"
 
+# init --non-interactive (productize review fix1): PLAN/README promise the
+# flag; exits 0 with the dry-run plan (documented no-op in init.sh).
+rc=0
+bash "$SABO" init --non-interactive --dir "$FIX" --dry-run >"$TMP/init-ni.out" 2>"$TMP/init-ni.err" || rc=$?
+check init-noninteractive-exit "$rc" "0"
+assert_present init-noninteractive-plan "workspace.conf" "$TMP/init-ni.out"
+assert_present init-noninteractive-dryrun "Dry run" "$TMP/init-ni.out"
+
 # symlink: ROOT resolution through a ~/bin-style symlink in a tmp bin dir.
 mkdir -p "$TMP/bin"
 ln -s "$SABO" "$TMP/bin/sabo"

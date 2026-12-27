@@ -76,6 +76,15 @@ expect "missing-manifest" "$R" 1 "missing manifest"
 R="$(make_root orphan)"; printf 'MIT\n' >"$R/.agents/skills/productivity-LICENSE"
 expect "orphan-file" "$R" 1 "orphan file"
 
+# 6b. Orphan dir (productize review fix9): immediate child directory
+#     without SKILL.md fails, naming it - visible and hidden alike.
+R="$(make_root orphan-dir)"; mkdir -p "$R/.agents/skills/zeta-orphan"; printf 'note\n' >"$R/.agents/skills/zeta-orphan/note.txt"
+expect "orphan-dir" "$R" 1 "zeta-orphan"
+R="$(make_root orphan-hidden)"
+# shellcheck disable=SC1012 # literal leading dot is the hidden-dir fixture
+mkdir -p "$R/.agents/skills/.hidden-orphan"; printf 'note\n' >"$R/.agents/skills/.hidden-orphan/note.txt"
+expect "orphan-hidden-dir" "$R" 1 ".hidden-orphan"
+
 # 7. --write-manifest roundtrip: edit, rewrite (prints count), check passes.
 R="$(make_root write-roundtrip)"; printf '# alpha v2\n' >>"$R/.agents/skills/alpha/SKILL.md"
 rc=0; out="$(bash "$CHECK" --root "$R" --write-manifest 2>&1)" || rc=$?

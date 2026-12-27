@@ -65,6 +65,10 @@ run_init --dir "$FIX"
 eq "run-exit" "$rc" "0"
 CONF="$FIX/scripts/workspace.conf"
 has_line "conf-slug-commented" "$CONF" "# WORKSPACE_SLUG=ws"
+# Pin template comments (productize review fix5a): mirrors workspace.conf.
+has_line "conf-pin-template-dsh" "$CONF" "# HARNESS_DSH_PIN="
+has_line "conf-pin-template-opencode" "$CONF" "# HARNESS_OPENCODE_PIN="
+has "conf-pin-template-note" "$CONF" "# Harness version pins checked by scripts/doctor.sh: set a pin to the"
 # Contract tests: doctor's workspace-conf cross-check cannot run here
 # (doctor.sh lands via epic S3), so conf_value is the contract proxy:
 # (a) conf-lib.sh parses the generated slug exactly; (b) every
@@ -112,6 +116,46 @@ eq "idem-gitignore-identical" "$(sha256sum "$FIX/.gitignore" | cut -d' ' -f1)" "
 eq "idem-bak-not-refreshed" "$(stat -c %Y "$CONF.bak")" "$BAK_MTIME"
 eq "idem-gitignore-web-once" "$(count_line "$FIX/.gitignore" "web-app")" "1"
 eq "idem-gitignore-api-once" "$(count_line "$FIX/.gitignore" "api-service")" "1"
+
+# 4b. Non-interactive flag (productize review fix1): documented no-op.
+#     Direct init.sh --non-interactive (even before --dir) exits 0 and
+#     prints the plan; usage line lists the flag.
+run_init --non-interactive --dir "$FIX" --dry-run
+eq "noninteractive-exit" "$rc" "0"
+has "noninteractive-plan" "$TMP/out" "web-app"
+has "noninteractive-dryrun" "$TMP/out" "Dry run"
+run_init --bogus
+has "usage-lists-noninteractive" "$TMP/err" "--non-interactive"
+
+# 4c. Preserved keys (productize review fix5b): uncommented KEY=VALUE lines
+#     (pins, ALLOWED_PROVIDERS, custom) survive a rewrite verbatim in a
+#     preserved block; uncommented WORKSPACE_SLUG and stale service lines
+#     do NOT (slug regenerated commented, services re-detected); second
+#     run byte-identical (idempotent with the preserved block).
+cat >"$CONF" <<'EOF'
+# WORKSPACE_SLUG=ws
+HARNESS_DSH_PIN=dsh-1.2.3
+HARNESS_OPENCODE_PIN=oc-4.5
+ALLOWED_PROVIDERS=acme
+CUSTOM_KEY=keep-me
+WORKSPACE_SLUG=stale-uncommented
+web-app|https://example.invalid/stale.git
+EOF
+run_init --dir "$FIX"
+eq "preserve-exit" "$rc" "0"
+has_line "preserve-block-header" "$CONF" "# preserved from previous config"
+has_line "preserve-dsh-pin" "$CONF" "HARNESS_DSH_PIN=dsh-1.2.3"
+has_line "preserve-opencode-pin" "$CONF" "HARNESS_OPENCODE_PIN=oc-4.5"
+has_line "preserve-allowed-providers" "$CONF" "ALLOWED_PROVIDERS=acme"
+has_line "preserve-custom-key" "$CONF" "CUSTOM_KEY=keep-me"
+has_line "preserve-slug-commented" "$CONF" "# WORKSPACE_SLUG=ws"
+eq "preserve-no-uncommented-slug" "$(grep -cxF 'WORKSPACE_SLUG=stale-uncommented' "$CONF" || true)" "0"
+if grep -qF 'stale.git' "$CONF"; then bad "preserve-stale-service-dropped"; else ok "preserve-stale-service-dropped"; fi
+has_line "preserve-service-regenerated" "$CONF" "web-app|https://example.invalid/web-app.git"
+CONF_HASH2="$(sha256sum "$CONF" | cut -d' ' -f1)"
+run_init --dir "$FIX"
+eq "preserve-idem-exit" "$rc" "0"
+eq "preserve-idem-identical" "$(sha256sum "$CONF" | cut -d' ' -f1)" "$CONF_HASH2"
 
 # 5. Usage -> 2, detection failure (missing dir) -> 1.
 run_init --bogus

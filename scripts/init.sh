@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # init.sh - non-interactive workspace init: detect service repos under a
 # workspace dir and write scripts/workspace.conf + .gitignore entries.
-# Usage: init.sh [--dir <workspace>] [--dry-run]   (default --dir = cwd)
+# Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]
+#        (default --dir = cwd; --non-interactive is a documented no-op:
+#        this script never prompts, PLAN/README promise the flag)
 # Never prompts (stdin ignored). Children only: the workspace dir itself
 # is not listed even if it is a git repo. Exit: 0 ok, 1 detection/write
 # failure, 2 usage.
 set -euo pipefail
 
 usage() {
-  echo "Usage: init.sh [--dir <workspace>] [--dry-run]" >&2
+  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]" >&2
 }
 
 DIR=""
@@ -20,6 +22,8 @@ while [ "$#" -gt 0 ]; do
       DIR="$2"; shift 2 ;;
     --dry-run)
       DRY_RUN=1; shift ;;
+    --non-interactive)
+      shift ;;  # documented no-op: init.sh never prompts (stdin ignored)
     *)
       echo "init.sh: unknown arg $1" >&2; usage; exit 2 ;;
   esac
@@ -79,11 +83,49 @@ else
   done
 fi
 
+# Preserved keys: uncommented KEY=VALUE lines from any prior conf survive a
+# rewrite verbatim (pins, ALLOWED_PROVIDERS, custom keys), EXCLUDING
+# WORKSPACE_SLUG (regenerated above in commented form) and service
+# dir|remote lines (regenerated from detection; they carry no '=' before
+# any '|' and their names fail the KEY shape anyway). Duplicate keys: last
+# value wins, re-emitted once, so a second run is byte-identical. The new
+# generated block wins for its own keys (slug + service lines + the
+# commented pin templates below, which stay empty/commented).
+PRES_KEYS=(); PRES_LINES=()
+declare -A PRES_SEEN=()
+if [ -f "$CONF" ]; then
+  while IFS= read -r pline || [ -n "$pline" ]; do
+    case "$pline" in '#'*) continue ;; '') continue ;; esac
+    case "$pline" in *=*) ;; *) continue ;; esac
+    pkey="${pline%%=*}"
+    [[ "$pkey" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [ "$pkey" = "WORKSPACE_SLUG" ] && continue
+    if [ -n "${PRES_SEEN[$pkey]:-}" ]; then
+      # Replace the earlier occurrence in place (last value, first position).
+      pi=0
+      while [ "$pi" -lt "${#PRES_KEYS[@]}" ]; do
+        if [ "${PRES_KEYS[$pi]}" = "$pkey" ]; then PRES_LINES[pi]="$pline"; break; fi
+        pi=$((pi + 1))
+      done
+    else
+      PRES_SEEN["$pkey"]=1; PRES_KEYS+=("$pkey"); PRES_LINES+=("$pline")
+    fi
+  done <"$CONF"
+fi
+
 # Build the would-be workspace.conf in a temp file (outside the target tree).
 NEWCONF="$(mktemp /tmp/init-conf.XXXXXX)" || { echo "init.sh: ERROR: mktemp failed" >&2; exit 1; }
 trap 'rm -f "$NEWCONF"' EXIT
 {
   printf '# WORKSPACE_SLUG=%s\n' "$SLUG"
+  # Pin template comments mirror scripts/workspace.conf verbatim style so
+  # a rewritten conf still documents the doctor.sh harness pins (S3).
+  printf '# Harness version pins checked by scripts/doctor.sh: set a pin to the\n'
+  printf '# expected version substring; doctor PASSes when the binary --version\n'
+  printf '# output contains it, FAILs on mismatch, WARNs when unset/empty\n'
+  printf '# (template clones expected unset).\n'
+  printf '# HARNESS_DSH_PIN=\n'
+  printf '# HARNESS_OPENCODE_PIN=\n'
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
   printf '# Blank lines and # comments are ignored.\n'
@@ -97,6 +139,10 @@ trap 'rm -f "$NEWCONF"' EXIT
     printf '%s|%s\n' "${NAMES[$i]}" "${REMOTES[$i]:-FILL}"
     i=$((i + 1))
   done
+  if [ "${#PRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved from previous config\n'
+    printf '%s\n' "${PRES_LINES[@]}"
+  fi
 } >"$NEWCONF" || { echo "init.sh: ERROR: cannot build workspace.conf content" >&2; exit 1; }
 
 # .gitignore additions: names not already present (exact line or name/).

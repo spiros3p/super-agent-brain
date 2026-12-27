@@ -89,6 +89,41 @@ else
   not_ok "write-missing-markers-fails-loud (rc=$rc): $out"
 fi
 
+# 7. Purpose extraction (productize review fix6): up to 3 contiguous header
+#    comment lines joined with single spaces, cut at first sentence period;
+#    no period -> word-boundary cut within 120 chars.
+mkdir -p "$TMP/joinroot/scripts"
+cp "$GEN" "$TMP/joinroot/scripts/generate-suite-list.sh"
+printf '#!/usr/bin/env bash\n' > "$TMP/joinroot/scripts/check-model-routing.sh"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '# Wrapped purpose starts here and\n'
+  printf '# continues onto line two. Second sentence dropped.\n'
+  printf '# Third line dropped too.\n'
+} > "$TMP/joinroot/scripts/alpha.test.sh"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '# Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu extra words here to pass one hundred twenty characters surely\n'
+} > "$TMP/joinroot/scripts/beta.test.sh"
+if bash "$TMP/joinroot/scripts/generate-suite-list.sh" > "$TMP/join.out" 2> "$TMP/join.err" \
+  && grep -qF 'Wrapped purpose starts here and continues onto line two.' "$TMP/join.out" \
+  && ! grep -qF 'Second sentence dropped.' "$TMP/join.out" \
+  && ! grep -qF 'Third line dropped' "$TMP/join.out"; then
+  ok "purpose-joins-wrapped-header-first-sentence"
+else
+  not_ok "purpose-joins-wrapped-header-first-sentence"
+  cat "$TMP/join.err" "$TMP/join.out" 2>/dev/null || true
+fi
+beta_len="$(grep 'beta.test.sh' "$TMP/join.out" | awk '{ print length }')"
+if [ -n "$beta_len" ] && [ "$beta_len" -le 165 ] \
+  && grep -qF 'Alpha bravo charlie' "$TMP/join.out" \
+  && ! grep -qF 'surely' "$TMP/join.out"; then
+  ok "purpose-no-period-word-boundary-cut-120"
+else
+  not_ok "purpose-no-period-word-boundary-cut-120 (beta_len=$beta_len)"
+  cat "$TMP/join.out" 2>/dev/null || true
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

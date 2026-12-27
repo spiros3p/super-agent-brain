@@ -1343,7 +1343,12 @@ cmd_review_handoff() {
   if raw="$(fetch_diff "$dir" 2>/dev/null)"; then
     printf '\n=== diff (session %s) ===\n%s\n' "$sid" "$raw"
   else
+    # Fail closed (productize review fix4): the final reply above is
+    # printed first for diagnosis, but a handoff without its diff is not
+    # a success - exit nonzero naming session+dir and do NOT print the
+    # local-apply template as if handing off a usable diff.
     echo "remote-opencode-exec: diff unavailable for $dir (session $sid)" >&2
+    return 1
   fi
   cat <<EOF
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Zero-token skills drift check (CHECKS.md U15): SKILL_SOURCES parity + row
-# completeness + MANIFEST.sha256 hashes + orphan scan under .agents/skills/.
+# completeness + MANIFEST.sha256 hashes + orphan file/dir scan under .agents/skills/.
 # Usage: check-skills-drift.sh [--root DIR] [--write-manifest]
 #   --root DIR         Repository root (default: parent of this script's dir;
 #                      CHECK_SKILLS_DRIFT_ROOT env overrides the default).
@@ -228,9 +228,18 @@ while IFS= read -r f; do
   fail_msg "orphan file directly under .agents/skills/: $base"
 done < <(find "$SKILLS_DIR" -maxdepth 1 -type f -print | LC_ALL=C sort)
 
+# e. Orphan dirs: immediate child DIRECTORY (incl. hidden) without SKILL.md
+# fails, naming it (would-have-caught class for a dropped/misnamed skill
+# dir). Files at the root (the manifest) stay exempt - this scan is dirs
+# only; a dir WITH SKILL.md is a skill (parity checks above judge it).
+while IFS= read -r d; do
+  [ -f "$d/SKILL.md" ] && continue
+  fail_msg "orphan directory without SKILL.md directly under .agents/skills/: $(basename "$d")"
+done < <(find "$SKILLS_DIR" -maxdepth 1 -type d ! -path "$SKILLS_DIR" -print | LC_ALL=C sort)
+
 if [ "$FAILURES" -gt 0 ]; then
   echo "check-skills-drift: FAIL: $FAILURES drift finding(s) under $ROOT" >&2
   exit 1
 fi
-echo "check-skills-drift: PASS: ${#skill_names[@]} skills clean (parity, row completeness, manifest hashes, orphan scan) under $ROOT"
+echo "check-skills-drift: PASS: ${#skill_names[@]} skills clean (parity, row completeness, manifest hashes, orphan file+dir scan) under $ROOT"
 exit 0
