@@ -220,6 +220,24 @@ eq "snapshot-json-combo-row" \
   "$(awk -F '\t' 'NR==3{print $3"\t"$4"\t"$5"\t"$6}' "$TMP/snapdir/combo.tsv")" \
   "$(printf 'rolling\t1\tx\tok')"
 
+# 12. --snapshot target is an existing directory -> exit 4, dir untouched.
+mkdir -p "$TMP/snap-target-dir"
+rc=0
+PATH="$TMP/bin:$PATH" OPENCODE_GO_API_KEY="$KEY" bash "$METER" \
+  --auth-file "$TMP/none.json" --url "http://stub.invalid/usage" \
+  --snapshot "$TMP/snap-target-dir" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "snapshot-dir-target-exit" "$rc" "4"
+if grep -qF -- "cannot write snapshot" "$TMP/err"; then
+  ok "snapshot-dir-target-msg"
+else
+  bad "snapshot-dir-target-msg: $(cat "$TMP/err")"
+fi
+if [ -d "$TMP/snap-target-dir" ] && [ -z "$(ls -A "$TMP/snap-target-dir")" ]; then
+  ok "snapshot-dir-target-untouched"
+else
+  bad "snapshot-dir-target-untouched"
+fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
