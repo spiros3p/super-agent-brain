@@ -1318,7 +1318,7 @@ case "$(cat "$run_wt_state/prompt.txt")" in
   *) check "run-maindir-header-carries-ticket" "$(cat "$run_wt_state/prompt.txt")" "*ticket=t1*" ;;
 esac
 case "$(cat "$run_wt_state/prompt.txt")" in
-  *"Do not commit; leave changes uncommitted"*) check "run-maindir-no-commit-suffix" "yes" "yes" ;;
+  *"Do not stage, commit, or push; leave changes uncommitted"*) check "run-maindir-no-commit-suffix" "yes" "yes" ;;
   *) check "run-maindir-no-commit-suffix" "$(cat "$run_wt_state/prompt.txt")" "*no-commit*" ;;
 esac
 rm -rf "$run_wt_state"
@@ -1454,22 +1454,27 @@ check "push-summary-sanitizes" \
 check "push-title-format" \
   "$(push_title_of build t1 "fix login")" \
   "build(t1): fix login"
-check "push-prompt-exact" \
-  "$(push_prompt_of t1 build "fix login")" \
-  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and finish with final line SABO_RESULT status=blocked reason=no-changes (nothing after the final line). After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and finish with final line SABO_RESULT status=blocked reason=secret instead of committing or pushing (nothing after the final line). Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line). Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Your final line must be exactly SABO_RESULT status=done branch=opencode/t1 sha=<full 40-character HEAD SHA from git rev-parse HEAD>; nothing after the final line. On refusal the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces> as specified above; nothing after it.'
-case "$(push_prompt_of t1 build "x")" in
-  *git\ push\ origin\ opencode/t1*) check "push-prompt-push-intent" "yes" "yes" ;;
-  *) check "push-prompt-push-intent" "$(push_prompt_of t1 build "x")" "*git push origin opencode/t1*" ;;
+check "finish-prompt-exact" \
+  "$(finish_prompt_of t1 build)" \
+  'On branch opencode/t1: leave all changes uncommitted. Do not stage, commit, or push anything; the wrapper stages, credential-scans, commits, and pushes itself after your reply, so never run any git staging, committing, or pushing commands. If git status --porcelain is empty, do nothing and finish with final line SABO_RESULT status=blocked reason=no-changes (nothing after the final line). Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line). Otherwise finish with final line exactly SABO_RESULT status=done branch=opencode/t1; nothing after the final line. The sha field is optional and ignored if present; do not create any commit to manufacture one. Do not merge, do not tag, never use base production. On refusal the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces> as specified above; nothing after it.'
+# G7 grep proof: no prompt instructs the model to stage/commit/push
+# (no git add / git commit / git push command text in any model prompt).
+_g7_prompts="$(finish_prompt_of t1 build)
+$(remote_task_prompt_of build build opencode-go/muse-spark-1.3-contributor high t1 build "do it")
+$(maindir_prompt_of t1 "")"
+case "$_g7_prompts" in
+  *"git add"*|*"git commit"*|*"git push"*) check "g7-prompts-no-model-git-commit-commands" "found" "absent" ;;
+  *) check "g7-prompts-no-model-git-commit-commands" "absent" "absent" ;;
 esac
-case "$(push_prompt_of t1 build "x")" in
-  *"--force"*) check "push-prompt-no-force" "yes" "yes" ;;
-  *) check "push-prompt-no-force" "$(push_prompt_of t1 build "x")" "*--force*" ;;
+case "$(finish_prompt_of t1 build)" in
+  *"--force"*) check "finish-prompt-no-force" "found" "absent" ;;
+  *) check "finish-prompt-no-force" "absent" "absent" ;;
 esac
-case "$(push_prompt_of t1 build "x")" in
-  *"origin HEAD"*) check "push-prompt-never-head" "uses-HEAD" "no-HEAD" ;;
-  *) check "push-prompt-never-head" "yes" "yes" ;;
+case "$(finish_prompt_of t1 build)" in
+  *"origin HEAD"*) check "finish-prompt-never-head" "uses-HEAD" "no-HEAD" ;;
+  *) check "finish-prompt-never-head" "yes" "yes" ;;
 esac
-push_refuse_prompt="$(push_prompt_of t1 build "x")"
+push_refuse_prompt="$(finish_prompt_of t1 build)"
 case "$push_refuse_prompt" in
   *dev*main*production*) has_branches=yes ;; *) has_branches=no ;;
 esac
@@ -1478,7 +1483,7 @@ case "$push_refuse_prompt" in
 esac
 check "push-prompt-refuses-branches-and-empty" "$has_branches+$has_nochanges" "yes+yes"
 set +e
-push_prompt_of t1 audits "x" >/dev/null 2>&1; code=$?
+finish_prompt_of t1 audits >/dev/null 2>&1; code=$?
 set -e
 check "push-prompt-non-build-lane-rejected" "$code" "64"
 lane_allows_push build; code=$?
@@ -1503,33 +1508,38 @@ set +e
 pr_base_check production >/dev/null 2>&1; code=$?
 set -e
 check "pr-base-production-refused" "$code" "64"
-check "push-classify-pushed" \
-  "$(classify_push_reply "$(printf 'pushed it\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
-  "pushed"
-check "push-classify-refusal-mentions-branch" \
-  "$(classify_push_reply "refusing to push opencode/t1 abcdef0123456789abcdef0123456789abcdef01" t1)" \
-  "unknown"
-check "push-classify-short-sha-not-pushed" \
-  "$(classify_push_reply "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0" t1)" \
-  "unknown"
-check "push-classify-no-changes" \
-  "$(classify_push_reply "SABO_RESULT status=blocked reason=no-changes" t1)" \
-  "no-changes"
-check "push-classify-blocked" \
-  "$(classify_push_reply "SABO_RESULT status=blocked reason=wrong-branch" t1)" \
-  "blocked"
-check "push-classify-prose-blocked-word-ignored" \
-  "$(classify_push_reply "BLOCKED wrong branch, the old prose token" t1)" \
-  "unknown"
-check "push-classify-unknown-no-branch" \
-  "$(classify_push_reply "all done, nothing here" t1)" \
-  "unknown"
-check "push-sha-extract" \
-  "$(push_sha_of "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01")" \
-  "abcdef0123456789abcdef0123456789abcdef01"
-check "push-sha-prose-not-extracted" \
-  "$(push_sha_of "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01")" \
-  ""
+# G7: classify_push_reply is gone; status comes from the marker parse
+# only (parse_final_result), sha optional (and ignored at the push site).
+if declare -F classify_push_reply >/dev/null 2>&1; then _cls=present; else _cls=absent; fi
+check "push-classify-removed" "$_cls" "absent"
+check "marker-done-with-sha" \
+  "$(parse_final_result "$(printf 'pushed it\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')")" \
+  "status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01"
+check "marker-done-without-sha" \
+  "$(parse_final_result "$(printf 'work done\nSABO_RESULT status=done branch=opencode/t1')")" \
+  "status=done branch=opencode/t1"
+set +e
+parse_final_result "refusing to push opencode/t1 abcdef0123456789abcdef0123456789abcdef01" >/dev/null 2>&1; code=$?
+set -e
+check "marker-refusal-prose-rejected" "$code" "1"
+set +e
+parse_final_result "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0" >/dev/null 2>&1; code=$?
+set -e
+check "marker-short-sha-rejected" "$code" "1"
+check "marker-no-changes" \
+  "$(parse_final_result "SABO_RESULT status=blocked reason=no-changes")" \
+  "status=blocked reason=no-changes"
+check "marker-blocked" \
+  "$(parse_final_result "SABO_RESULT status=blocked reason=wrong-branch")" \
+  "status=blocked reason=wrong-branch"
+set +e
+parse_final_result "BLOCKED wrong branch, the old prose token" >/dev/null 2>&1; code=$?
+set -e
+check "marker-prose-blocked-word-ignored" "$code" "1"
+set +e
+parse_final_result "all done, nothing here" >/dev/null 2>&1; code=$?
+set -e
+check "marker-unknown-no-branch" "$code" "1"
 # --no-push is accepted at the gate stage (exit 2 = password missing).
 set +e
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --no-push --model opencode-go/minimax-m3.1-flash -- "do it" 2>&1)"; code=$?
@@ -1618,13 +1628,14 @@ run_push_state="$(mktemp -d)"
   wait_session() { return 0; }
   api_get() { printf '{}'; }
   last_assistant_text() {
-    if grep -q "stage all changes" "$RUN_WT_STATE/prompts.txt" 2>/dev/null; then
-      printf 'BLOCKED was avoided, push landed\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'
+    if grep -q "leave all changes uncommitted" "$RUN_WT_STATE/prompts.txt" 2>/dev/null; then
+      printf 'BLOCKED was avoided, work left uncommitted\nSABO_RESULT status=done branch=opencode/t1'
     else
       printf 'did the work'
     fi
   }
   fetch_diff() { printf ''; }
+  scripted_remote_push() { printf 'abcdef0123456789abcdef0123456789abcdef01'; return 0; }
   remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }
   pr_url_for_head() { printf ''; }
   # stub the real pr-create script via SCRIPT_DIR shim
@@ -1635,9 +1646,14 @@ run_push_state="$(mktemp -d)"
 ); code=$?
 set -e
 check "run-build-push-exit-zero" "$code" "0"
+# G7: no model prompt carries a git push/commit instruction.
 case "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" in
-  *git\ push\ origin\ opencode/t1*) check "run-build-push-intent-in-prompt" "yes" "yes" ;;
-  *) check "run-build-push-intent-in-prompt" "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" "*push intent*" ;;
+  *"git push"*|*"git add"*|*"git commit"*) check "run-build-no-model-commit-in-prompt" "found" "absent" ;;
+  *) check "run-build-no-model-commit-in-prompt" "absent" "absent" ;;
+esac
+case "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" in
+  *"leave all changes uncommitted"*) check "run-build-finish-intent-in-prompt" "yes" "yes" ;;
+  *) check "run-build-finish-intent-in-prompt" "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" "*finish intent*" ;;
 esac
 case "$(cat "$run_push_state/prompts.txt" 2>/dev/null)" in
   *"origin HEAD"*) check "run-build-push-never-head" "uses-HEAD" "no-HEAD" ;;
@@ -1717,18 +1733,19 @@ set +e
 
 # Round 2: remote-verified push, dev-only PR reuse, wrapper branch
 # enforcement, re-run-safe prep.
-check "push-classify-pushed-then-no-changes" \
-  "$(classify_push_reply "$(printf 'no changes was considered earlier\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
-  "pushed"
-check "push-classify-marker-wins-over-prose-blocked" \
-  "$(classify_push_reply "$(printf 'BLOCKED was avoided; branch opencode/t1 pushed\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
-  "pushed"
-check "push-classify-exact-no-changes-trimmed" \
-  "$(classify_push_reply "$(printf 'tidy tree\nSABO_RESULT status=blocked reason=no-changes')" t1)" \
-  "no-changes"
-check "push-classify-no-changes-period-not-exact" \
-  "$(classify_push_reply "no changes." t1)" \
-  "unknown"
+check "marker-done-then-no-changes-prose" \
+  "$(parse_final_result "$(printf 'no changes was considered earlier\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')")" \
+  "status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01"
+check "marker-wins-over-prose-blocked" \
+  "$(parse_final_result "$(printf 'BLOCKED was avoided; branch opencode/t1 pushed\nSABO_RESULT status=done branch=opencode/t1')")" \
+  "status=done branch=opencode/t1"
+check "marker-exact-no-changes-trimmed" \
+  "$(parse_final_result "$(printf 'tidy tree\nSABO_RESULT status=blocked reason=no-changes')")" \
+  "status=blocked reason=no-changes"
+set +e
+parse_final_result "no changes." >/dev/null 2>&1; code=$?
+set -e
+check "marker-no-changes-period-not-exact" "$code" "1"
 # Remote SHA verification: match passes, mismatch/empty fails.
 check "verify-push-sha-match" \
   "$(remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }; verify_push_sha owner/repo opencode/t1 abcdef0123456789abcdef0123456789abcdef01 && printf ok)" \
@@ -1776,7 +1793,8 @@ set +e
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'SABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }
+  do_push_commit() { printf 'SABO_RESULT status=done branch=opencode/t1 sha=1111111111111111111111111111111111111111'; }
+  scripted_remote_push() { printf 'abcdef0123456789abcdef0123456789abcdef01'; return 0; }
   remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }
   out_tmp="$(mktemp)"
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
@@ -2906,6 +2924,104 @@ check "g6b-fallback-interrupt-sites-uniform" \
   "$(grep -c 'interrupt_session_and_verify "$sid"' "$HERE/remote-opencode-exec.sh")" \
   "6"
 rm -rf "$g6b_state" "$g6b_tmp"
+
+# 40. G7 scripted push integration: real scripted-commit helper in a
+# local clone fixture (bare remote). Done marker WITHOUT sha -> wrapper
+# scripted-pushes, verifies pushed sha vs bare tip, opens PR. Stale
+# marker sha ignored. Planted credential -> credential-blocked nonzero.
+g7_setup() { # <root>
+  G7_CLONE="$1/clone"; G7_BARE="$1/remote.git"
+  git init -q -b main "$G7_CLONE" 2>/dev/null || git init -q "$G7_CLONE"
+  git -C "$G7_CLONE" config user.email "test@example.com"
+  git -C "$G7_CLONE" config user.name "test"
+  git -C "$G7_CLONE" config commit.gpgsign false
+  printf 'base\n' >"$G7_CLONE/file.txt"
+  git -C "$G7_CLONE" add -A
+  git -C "$G7_CLONE" commit -qm init
+  git init -q --bare "$G7_BARE"
+  git -C "$G7_CLONE" remote add origin "$G7_BARE"
+  git -C "$G7_CLONE" push -q -u origin main
+  git -C "$G7_CLONE" checkout -qb opencode/t1
+}
+g7_run() { # <state-dir> <marker> ; prints cmd_run exit code
+  (
+    export RUN_WT_STATE="$1" G7_MARKER="$2"
+    export OPENCODE_REMOTE_LOCAL_CLONE_DIR="$G7_CLONE"
+    acquire_repo_lock() { return 0; }
+    load_password() { return 0; }
+    need_cmd() { return 0; }
+    log_dispatch() { printf '%s' "$7" >"$RUN_WT_STATE/reason.txt"; }
+    write_last_run() { return 0; }
+    do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+    do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+    create_session() { printf 'sess-1'; }
+    set_session_model() { return 0; }
+    set_session_agent() { return 0; }
+    send_prompt() { return 0; }
+    wait_session() { return 0; }
+    api_get() { printf '{}'; }
+    last_assistant_text() { printf 'work done'; }
+    fetch_diff() { printf ''; }
+    do_push_commit() { printf '%s' "$G7_MARKER"; }
+    remote_sha_of() { git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || printf ''; }
+    pr_url_for_head() { printf ''; }
+    mkdir -p "$RUN_WT_STATE/bin"
+    printf '#!/usr/bin/env bash\nprintf "https://github.com/owner/repo/pull/999"\n' >"$RUN_WT_STATE/bin/pr-create.sh"
+    chmod +x "$RUN_WT_STATE/bin/pr-create.sh"
+    SCRIPT_DIR="$RUN_WT_STATE/bin" cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
+    printf '%s' "$?" >"$RUN_WT_STATE/code.txt"
+  )
+}
+# Case 1: done marker without sha + real scripted push verified vs tip.
+g7_root1="$(mktemp -d)"; g7_setup "$g7_root1"
+printf 'work1\n' >>"$G7_CLONE/file.txt"
+g7_state1="$(mktemp -d)"
+set +e; g7_run "$g7_state1" "$(printf 'did work\nSABO_RESULT status=done branch=opencode/t1')"; set -e
+_g7_tip1="$(git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || true)"
+_g7_msg1="$(git --git-dir="$G7_BARE" log -1 --format=%s refs/heads/opencode/t1 2>/dev/null || true)"
+check "g7-nosha-exit-zero" "$(cat "$g7_state1/code.txt")" "0"
+check "g7-nosha-message-template" "$_g7_msg1" "build(t1): sabo dispatch"
+case "$(cat "$g7_state1/out.txt")" in
+  *"$_g7_tip1"*pull/999*) check "g7-nosha-reports-tip-and-pr" "yes" "yes" ;;
+  *) check "g7-nosha-reports-tip-and-pr" "$(cat "$g7_state1/out.txt")" "*tip*pr*" ;;
+esac
+case "$(cat "$g7_state1/reason.txt")" in
+  *"$_g7_tip1"*pull/999*) check "g7-nosha-logs-tip-and-pr" "yes" "yes" ;;
+  *) check "g7-nosha-logs-tip-and-pr" "$(cat "$g7_state1/reason.txt")" "*tip*pr*" ;;
+esac
+rm -rf "$g7_root1" "$g7_state1"
+# Case 2: stale sha field in marker is ignored (real tip verified).
+g7_root2="$(mktemp -d)"; g7_setup "$g7_root2"
+printf 'work2\n' >>"$G7_CLONE/file.txt"
+g7_state2="$(mktemp -d)"
+set +e; g7_run "$g7_state2" "$(printf 'did work\nSABO_RESULT status=done branch=opencode/t1 sha=1111111111111111111111111111111111111111')"; set -e
+_g7_tip2="$(git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || true)"
+check "g7-stale-sha-exit-zero" "$(cat "$g7_state2/code.txt")" "0"
+case "$(cat "$g7_state2/out.txt")" in
+  *"branch opencode/t1 sha $_g7_tip2"*) check "g7-stale-sha-ignored-tip-reported" "yes" "yes" ;;
+  *) check "g7-stale-sha-ignored-tip-reported" "$(cat "$g7_state2/out.txt")" "*branch opencode/t1 sha <tip>*" ;;
+esac
+rm -rf "$g7_root2" "$g7_state2"
+# Case 3: planted credential in clone -> credential-blocked, nonzero,
+# session reply preserved, nothing pushed.
+g7_root3="$(mktemp -d)"; g7_setup "$g7_root3"
+printf 'token = "ghp_abcDEF1234567890abcDEF1234567890"\n' >"$G7_CLONE/planted.txt"
+g7_state3="$(mktemp -d)"
+set +e; g7_run "$g7_state3" "$(printf 'did work\nSABO_RESULT status=done branch=opencode/t1')"; set -e
+check "g7-cred-exit-nonzero" "$(cat "$g7_state3/code.txt")" "1"
+case "$(cat "$g7_state3/out.txt")" in
+  *"BLOCKED push (credential-blocked"*) check "g7-cred-blocked-message" "yes" "yes" ;;
+  *) check "g7-cred-blocked-message" "$(cat "$g7_state3/out.txt")" "*BLOCKED push (credential-blocked*" ;;
+esac
+case "$(cat "$g7_state3/out.txt")" in
+  *"did work"*) check "g7-cred-reply-preserved" "yes" "yes" ;;
+  *) check "g7-cred-reply-preserved" "$(cat "$g7_state3/out.txt")" "*did work*" ;;
+esac
+if git --git-dir="$G7_BARE" rev-parse --verify --quiet refs/heads/opencode/t1 >/dev/null 2>&1; then _g7_pushed=yes; else _g7_pushed=no; fi
+check "g7-cred-nothing-pushed" "$_g7_pushed" "no"
+if git -C "$G7_CLONE" diff --cached --quiet; then _g7_staged=clean; else _g7_staged=staged; fi
+check "g7-cred-unstaged-restored" "$_g7_staged" "clean"
+rm -rf "$g7_root3" "$g7_state3"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

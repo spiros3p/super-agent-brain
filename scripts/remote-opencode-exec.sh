@@ -37,13 +37,17 @@
 #   BASE when clean, safe-attach to opencode/<ticket> from
 #   <ref or derived base>; blocked marker on dirty | wrong-base | unpushed-commits
 #   | wrong-branch (BASE checkout fails)), then builds.
-#   Build lanes (build/build-fallback) then run a commit+push session in the
-#   same clone (stage all, commit, git push origin opencode/<ticket>) and
-#   the local wrapper verifies the reported branch name, verifies the
-#   reported SHA equals refs/heads/opencode/<ticket> on the remote, and
-#   opens (or reuses) the dev PR via
-#   scripts/pr-create.sh. --no-push suppresses push+PR. Audits/architect stay
-#   read-only and never push. Prep + build prompts never invent scope.
+#   Build lanes (build/build-fallback) then run a finish session in the
+#   same clone whose prompt NEVER asks the model to stage/commit/push
+#   (audit-p0 G7): the model leaves changes uncommitted and ends with a
+#   SABO_RESULT done marker (sha optional, ignored if present). The
+#   wrapper then runs the scripted-commit helper itself in the local
+#   clone (stage, credential-scan, commit "<lane>(<ticket>): sabo
+#   dispatch", push), verifies the PUSHED sha equals
+#   refs/heads/opencode/<ticket> on the remote, and opens (or reuses)
+#   the dev PR via scripts/pr-create.sh. --no-push suppresses
+#   finish+push+PR. Audits/architect stay read-only and never push.
+#   Prep + build prompts never invent scope.
 #   Never merge, never tag, never base=production.
 set -euo pipefail
 
@@ -54,6 +58,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/dispatch-rules.sh"
 # shellcheck source=owner-confirm.sh
 . "$SCRIPT_DIR/owner-confirm.sh"
+# shellcheck source=scripted-commit.sh
+. "$SCRIPT_DIR/scripted-commit.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
 
@@ -308,13 +314,14 @@ notes:
     {agent:"build"|"plan"} (prep sessions use build).
   - Prompt body is {text} (flat, no wrapper) where text is the lane header
     plus the task. Build task header: may edit files and run shell commands
-    on the branch; leave changes uncommitted (a second push session commits
-    and pushes); never merge/tag. Push session header (build lanes only):
-    stage all, commit, git push origin opencode/<ticket> (never HEAD, never
-    --force); refuses wrong branch and empty
-    changes. Plan header: read-only, no shell, no edits, no
-    commit. Header carries lane, agent, model, variant, ticket (repo),
-    task-class. No extra flags.
+    on the branch; leave changes uncommitted (the wrapper stages,
+    credential-scans, commits, and pushes post-session via
+    scripts/scripted-commit.sh; the model never stages/commits/pushes);
+    never merge/tag. Finish session header (build lanes only): leave
+    changes uncommitted, do not stage/commit/push, end with the done
+    marker; refuses wrong branch and empty changes. Plan header:
+    read-only, no shell, no edits, no commit. Header carries lane,
+    agent, model, variant, ticket (repo), task-class. No extra flags.
   - Wait is POST /api/experimental/session/{id}/wait body {} (fast-path hint only).
     After the wait POST (success or failure), always poll
     GET /api/session/{id}/message?order=desc&limit=10 every
@@ -333,22 +340,26 @@ notes:
     /api/session/{id}/form: any pending data id aborts nonzero and
     prints the session id plus request ids (reply manually via the reply
     endpoints; remote never auto-approves).
-  - Machine final line (gated sessions only: fetch, main-dir prep, push):
-    the last non-empty line of the reply (trailing blank/CR-only lines
-    ignored) must be exactly
-    SABO_RESULT status=done branch=<branch> sha=<40hex> or
+  - Machine final line (gated sessions only: fetch, main-dir prep,
+    finish): the last non-empty line of the reply (trailing blank/CR-only
+    lines ignored) must be exactly
+    SABO_RESULT status=done branch=<branch> [sha=<40hex>] or
     SABO_RESULT status=blocked reason=<single-token-no-spaces>
-    (wrapper-appended in those prompts; brief's §5.1 C3/§5.2 E3 shape,
-    key order exact). Status, branch and sha come only from that line;
+    (wrapper-appended in those prompts; key order exact). The sha field
+    is OPTIONAL (audit-p0 G7): when present it must be 40hex shape, but
+    the finish/push site ignores it entirely (stale model-claimed shas
+    never trusted; the wrapper verifies the scripted pushed sha against
+    the remote ref itself). Status and branch come only from that line;
     prose mentioning blocked elsewhere is ignored. No strict marker is
     a hard error: the full reply is saved to
     <state>/<ticket-or-session>-transcript.txt (stderr names the path,
     message 'no machine final line') and the exit stays nonzero.
-    Post-hoc checks are unchanged: prep path+branch verification, and
-    push branch equality plus reported-SHA == remote ref. No-changes is
-    encoded status=blocked reason=no-changes. The main build task
-    session and review-handoff are NOT marker-gated (handoff text only;
-    plan lanes cannot produce a git sha; the push session is the gate).
+    Post-hoc checks: prep path+branch verification, finish marker
+    branch equality, then scripted-push sha == remote ref. No-changes
+    is encoded status=blocked reason=no-changes (finish marker) or
+    helper exit 10 (scripted push). The main build task session and
+    review-handoff are NOT marker-gated (handoff text only; plan lanes
+    cannot produce a git sha; the finish session is the gate).
   - Diff is GET /api/vcs/diff?location[directory]=<dir>&mode=working
     (directory URL-encoded); the printed diff is the concatenated
     data[].patch unified diffs for local git apply. V1 shapes (old diff
@@ -374,23 +385,30 @@ notes:
     the lane agent, prompts the lane-header task, waits, prints the final
     assistant message plus the working diff. Holds the per-repo flock -n
     lock (fails fast when busy). Logs one TSV line plus last-run.
-    Build lanes (build/build-fallback) then run a second commit+push
-    session in the same clone (agent build): stage all, commit
-    "<lane>(<ticket>): <summary>", git push origin opencode/<ticket> (never
-    HEAD, never --force). The push prompt
-    refuses a wrong branch (not opencode/<ticket>, or dev/main/production)
-    and empty changes (marker status=blocked reason=no-changes, skipped cleanly). The wrapper
-    enforces the branch name (marker branch must equal opencode/<ticket>),
-    takes status/sha only from the marker line, and verifies the marker SHA equals
-    refs/heads/opencode/<ticket> on the remote via gh-agent api;
-    otherwise it prints BLOCKED push and exits nonzero. After a verified
-    push the local wrapper calls scripts/pr-create.sh --repo <repo>
-    --base dev --head opencode/<ticket> (never production; never merge;
-    never tag) with the ## Agents & models footer; an existing dev-base PR for
-    the head is reused (--base dev lookup, never a production-base PR) and
-    its URL reported. Stdout and the dispatch log carry
-    the branch SHA + PR URL. Audits/architect never push (read-only plan
-    agent). --no-push suppresses push+PR for any lane (diagnostic runs).
+    Build lanes (build/build-fallback) then run a second finish session
+    in the same clone (agent build) whose prompt never asks the model
+    to stage/commit/push: leave changes uncommitted, end with
+    SABO_RESULT status=done branch=<branch> (sha optional, ignored).
+    The finish prompt refuses a wrong branch (not opencode/<ticket>, or
+    dev/main/production) and empty changes (marker
+    status=blocked reason=no-changes, skipped cleanly). On a done
+    marker the wrapper enforces the marker branch name, then calls the
+    scripted-commit helper in the local clone
+    (OPENCODE_REMOTE_LOCAL_CLONE_DIR, default the clone dir path) with
+    message "<lane>(<ticket>): sabo dispatch": stage, credential-scan
+    (check-brief-secrets.sh, then gitleaks if on PATH), commit, push
+    (never force). Helper outcomes map: 0 verified vs remote ref;
+    10 no-changes; 21 credential-blocked (nonzero, loud, reply
+    preserved); 22 wrong-branch blocked; 23 push-failed error naming
+    the local sha. Any model-claimed sha in the marker is IGNORED.
+    After a verified push the local wrapper calls
+    scripts/pr-create.sh --repo <repo> --base dev --head
+    opencode/<ticket> (never production; never merge; never tag) with
+    the ## Agents & models footer; an existing dev-base PR for the head
+    is reused (--base dev lookup, never a production-base PR) and its
+    URL reported. Stdout and the dispatch log carry the branch SHA +
+    PR URL. Audits/architect never push (read-only plan agent).
+    --no-push suppresses finish+push+PR for any lane (diagnostic runs).
   - review-handoff: prints the final assistant text plus the working diff
     for a session id (a /workspace/... main checkout dir), then the
     local git apply + local review commands. Never applies or merges itself.
@@ -813,7 +831,7 @@ remote_task_prompt_of() {
   [ -z "$vdisplay" ] && vdisplay="-"
   local rules=""
   case "$agent" in
-    build) rules="You may edit files and run shell commands on the branch. Do not commit, push, merge, or tag; leave changes uncommitted for the review handoff. Stop at reviewable result." ;;
+    build) rules="You may edit files and run shell commands on the branch. Do not commit, push, merge, or tag; leave changes uncommitted for the review handoff (the wrapper stages, scans, commits, and pushes post-session; never stage, commit, or push yourself). Stop at reviewable result." ;;
     plan) rules="Read-only: do not edit files, do not run shell commands, do not commit. Answer only." ;;
     *) echo "remote-opencode-exec: agent must be build or plan (got '$agent')" >&2; return 64 ;;
   esac
@@ -849,22 +867,42 @@ push_title_of() {
   printf '%s(%s): %s' "$lane" "$ticket" "$summary"
 }
 
-# Fixed push-session prompt for the same clone (agent build). Stages all,
-# commits with the lane(ticket) title, pushes the explicit branch name.
-# Refuses a wrong branch (not opencode/<ticket>, or dev/main/production) and
-# empty changes (replies no changes, skipped cleanly). Never force-pushes,
-# merges/tags/bases.
-push_prompt_of() {
-  local ticket="${1:-}" lane="${2:-}" summary="${3:-}"
-  local branch title
+# Fixed finish-session prompt for the same clone (agent build, audit-p0
+# G7): the model NEVER stages, commits, or pushes. It leaves changes
+# uncommitted and ends with the done marker (sha optional, ignored if
+# present); the wrapper runs the scripted-commit helper itself. Refuses
+# a wrong branch (not opencode/<ticket>, or dev/main/production) and
+# empty changes (marker blocked reason=no-changes, skipped cleanly).
+# Never merge/tag/base=production.
+finish_prompt_of() {
+  local ticket="${1:-}" lane="${2:-}"
+  local branch
   branch="$(maindir_branch_of "$ticket")" || return 64
   case "$lane" in
     build|build-fallback) ;;
-    *) echo "remote-opencode-exec: push lane must be build/build-fallback (got '$lane')" >&2; return 64 ;;
+    *) echo "remote-opencode-exec: finish lane must be build/build-fallback (got '$lane')" >&2; return 64 ;;
   esac
-  title="$(push_title_of "$lane" "$ticket" "$summary")"
-  printf 'On branch %s: stage all changes (git add -A). If git status --porcelain is empty, do nothing and finish with final line SABO_RESULT status=blocked reason=no-changes (nothing after the final line). After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and finish with final line SABO_RESULT status=blocked reason=secret instead of committing or pushing (nothing after the final line). Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, do not commit or push and finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line). Otherwise commit with message "%s" and run git push origin %s. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Your final line must be exactly SABO_RESULT status=done branch=%s sha=<full 40-character HEAD SHA from git rev-parse HEAD>; nothing after the final line. On refusal the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces> as specified above; nothing after it.' \
-    "$branch" "$branch" "$title" "$branch" "$branch"
+  printf 'On branch %s: leave all changes uncommitted. Do not stage, commit, or push anything; the wrapper stages, credential-scans, commits, and pushes itself after your reply, so never run any git staging, committing, or pushing commands. If git status --porcelain is empty, do nothing and finish with final line SABO_RESULT status=blocked reason=no-changes (nothing after the final line). Check the current branch (git branch --show-current): if it is not %s, or is dev, main, or production, finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line). Otherwise finish with final line exactly SABO_RESULT status=done branch=%s; nothing after the final line. The sha field is optional and ignored if present; do not create any commit to manufacture one. Do not merge, do not tag, never use base production. On refusal the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces> as specified above; nothing after it.' \
+    "$branch" "$branch" "$branch"
+}
+
+# Local clone for the scripted push (audit-p0 G7): OPENCODE_REMOTE_
+# LOCAL_CLONE_DIR wins; otherwise the clone dir path from the runner
+# session (same path when the runner shares this filesystem).
+remote_local_clone_dir_of() {
+  if [ -n "${OPENCODE_REMOTE_LOCAL_CLONE_DIR:-}" ]; then
+    printf '%s' "$OPENCODE_REMOTE_LOCAL_CLONE_DIR"
+    return 0
+  fi
+  printf '%s' "${1:-}"
+}
+
+# Scripted stage/scan/commit/push in the local clone via the shared
+# helper. Prints only the sha on stdout (0 and 23); returns the helper
+# codes (0 pushed, 10 no-changes, 21 credential, 22 wrong-branch,
+# 23 push-failed, 24 other). Seam stubbed by fixture tests.
+scripted_remote_push() {
+  scripted_commit_push "${1:-}" "${2:-}" "${3:-}" "${4:-}"
 }
 
 # PR base guard: never production.
@@ -876,21 +914,23 @@ pr_base_check() {
   esac
 }
 
-# Machine-readable final line (audit-p0 G6 / P0-4, E3/C3): the LAST
-# NON-EMPTY line of a gated reply must be exactly one of
-#   SABO_RESULT status=done branch=<branch> sha=<40hex>
+# Machine-readable final line (audit-p0 G6 / P0-4, E3/C3; sha optional
+# since G7): the LAST NON-EMPTY line of a gated reply must be exactly
+# one of
+#   SABO_RESULT status=done branch=<branch> [sha=<40hex>]
 #   SABO_RESULT status=blocked reason=<single-token-no-spaces>
-# Exact key order, single spaces, nothing else on the line. Trailing
-# blank/CR-only lines after the marker are ignored (trailing CRs are
-# stripped from the candidate line itself, CRLF); a marker on any earlier line —
-# prose after it, or inside a fenced block — is NOT a final line and
-# does not match. Malformed markers (short sha, extra tokens, wrong
-# order, bad branch) on the last non-empty line do not match either.
-# Prose anywhere else in the reply (including any blocked-word mention)
-# is ignored for status. Prints
-# "status=... branch=... sha=..." or "status=blocked reason=..." and
-# returns 0; last non-empty line is not a strict marker -> prints
-# nothing, returns 1.
+# The sha field is OPTIONAL (present only in 40hex shape when given)
+# and is IGNORED at the finish/push site. Exact key order, single
+# spaces, nothing else on the line. Trailing blank/CR-only lines after
+# the marker are ignored (trailing CRs are stripped from the candidate
+# line itself, CRLF); a marker on any earlier line — prose after it, or
+# inside a fenced block — is NOT a final line and does not match.
+# Malformed markers (short sha, extra tokens, wrong order, bad branch)
+# on the last non-empty line do not match either. Prose anywhere else
+# in the reply (including any blocked-word mention) is ignored for
+# status. Prints "status=... branch=... [sha=...]" or
+# "status=blocked reason=..." and returns 0; last non-empty line is
+# not a strict marker -> prints nothing, returns 1.
 parse_final_result() {
   local msg="${1:-}" line="" branch="" sha="" reason=""
   local -a _lines=()
@@ -905,13 +945,17 @@ parse_final_result() {
       line="${line%$'\r'}"
     done
     [ -z "$line" ] && continue
-    if [[ "$line" =~ ^SABO_RESULT\ status=done\ branch=([A-Za-z0-9][A-Za-z0-9._/-]*)\ sha=([0-9a-fA-F]{40})$ ]]; then
+    if [[ "$line" =~ ^SABO_RESULT\ status=done\ branch=([A-Za-z0-9][A-Za-z0-9._/-]*)(\ sha=([0-9a-fA-F]{40}))?$ ]]; then
       branch="${BASH_REMATCH[1]}"
-      sha="${BASH_REMATCH[2]}"
+      sha="${BASH_REMATCH[3]:-}"
       case "$branch" in
         *..*|*//*|*/) return 1 ;;
       esac
-      printf 'status=done branch=%s sha=%s' "$branch" "$sha"
+      if [ -n "$sha" ]; then
+        printf 'status=done branch=%s sha=%s' "$branch" "$sha"
+      else
+        printf 'status=done branch=%s' "$branch"
+      fi
       return 0
     fi
     if [[ "$line" =~ ^SABO_RESULT\ status=blocked\ reason=([A-Za-z0-9][A-Za-z0-9._-]*)$ ]]; then
@@ -968,49 +1012,6 @@ require_final_result() {
   return 1
 }
 
-# Classify a push-session reply from its marker line ONLY:
-# pushed | blocked | no-changes | unknown. Status comes solely from
-# parse_final_result; prose mentioning blocked/branch/sha elsewhere is
-# ignored. done requires branch == opencode/<ticket> (sha format was
-# strict-checked by the parser; equality with the remote ref is still
-# verified by the caller via verify_push_sha). blocked with
-# reason=no-changes maps to the existing no-changes outcome. No marker
-# is 'unknown' here; gated call sites turn that into a hard error via
-# require_final_result before classifying.
-classify_push_reply() {
-  local msg="${1:-}" ticket="${2:-}" parsed="" status="" branch="" want=""
-  parsed="$(parse_final_result "$msg")" || { printf 'unknown'; return 0; }
-  status="$(result_value_of "$parsed" status || true)"
-  if [ "$status" = "blocked" ]; then
-    if [ "$(result_value_of "$parsed" reason || true)" = "no-changes" ]; then
-      printf 'no-changes'
-    else
-      printf 'blocked'
-    fi
-    return 0
-  fi
-  branch="$(result_value_of "$parsed" branch || true)"
-  want="$(maindir_branch_of "$ticket" 2>/dev/null)" || { printf 'blocked'; return 0; }
-  if [ "$branch" = "$want" ]; then
-    printf 'pushed'
-  else
-    printf 'blocked'
-  fi
-  return 0
-}
-
-# SHA from the marker line of a push reply (done only). Short prefixes
-# and prose SHAs are never accepted: verification requires the exact
-# remote ref SHA, still checked by the caller.
-push_sha_of() {
-  local msg="${1:-}" parsed=""
-  parsed="$(parse_final_result "$msg")" || { printf ''; return 0; }
-  if [ "$(result_value_of "$parsed" status || true)" = "done" ]; then
-    result_value_of "$parsed" sha || true
-  fi
-  return 0
-}
-
 # Existing PR URL for a head on the dev base only (empty when none).
 # --base dev is always passed so an open PR to another base (e.g.
 # production) is never reused. Stubbed in offline tests.
@@ -1021,8 +1022,9 @@ pr_url_for_head() {
 }
 
 # Remote SHA of refs/heads/<branch> (opencode/<ticket> includes its slash).
-# Verified after the push session: the reported SHA must equal the remote
-# ref, otherwise the push did not land (stale/old SHA rejected).
+# Verified after the scripted push: the pushed SHA (from the helper,
+# never a model-claimed marker sha) must equal the remote ref,
+# otherwise the push did not land (stale/old SHA rejected).
 remote_sha_of() {
   local repo="$1" branch="$2"
   "$SCRIPT_DIR/gh-agent.sh" api "repos/$repo/git/ref/heads/$branch" \
@@ -1043,13 +1045,16 @@ verify_push_sha() {
   [ "$remote" = "$sha" ]
 }
 
-# Shared commit+push session in the same clone (agent build). Prints the full
-# push reply on stdout; sid in LAST_PUSH_SID. Returns the wait code.
+# Shared finish session in the same clone (agent build, audit-p0 G7):
+# the model leaves changes uncommitted and ends with the done marker;
+# the wrapper scripted-pushes itself afterwards (never prompted to
+# commit/push). Prints the full finish reply on stdout; sid in
+# LAST_PUSH_SID. Returns the wait code. Name kept for the fixture seam.
 do_push_commit() {
   local dir="$1" ticket="${2:-}" lane="${3:-}" model="${4:-}" variant="${5:-}" summary="${6:-}"
   maindir_branch_of "$ticket" >/dev/null || return 64
   local prompt sid msg
-  prompt="$(push_prompt_of "$ticket" "$lane" "$summary")" || return 64
+  prompt="$(finish_prompt_of "$ticket" "$lane")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
   check_prompt_risk "$prompt" || return 64
   sid="$(create_session "$dir")"
@@ -1618,7 +1623,7 @@ cmd_run() {
   local header_ticket="$ticket_flag"
   full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$prompt")" || exit 64
   full_prompt="$full_prompt
-Work only in this main checkout directory. Do not commit; leave changes uncommitted for the review handoff."
+Work only in this main checkout directory. Do not stage, commit, or push; leave changes uncommitted (the wrapper scripted-pushes post-session)."
   check_prompt_for_secrets "$prompt" || exit 64
   check_prompt_risk "$prompt" || exit 64
   check_prompt_for_secrets "$full_prompt" || exit 64
@@ -1674,8 +1679,9 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
     return 0
   fi
-  # Build lanes: commit+push session in the same clone, verify, open dev PR.
-  local summary push_msg push_state push_sha branch parsed_push pstatus_push pr_base pr_head pr_title pr_body pr_url
+  # Build lanes: finish session (model never commits), then the wrapper
+  # scripted-pushes in the local clone, verifies, opens dev PR.
+  local summary push_msg push_sha branch parsed_push pstatus_push pr_base pr_head pr_title pr_body pr_url
   summary="$(push_summary_of "$msg" "$ticket_flag")"
   [ -n "$summary" ] || summary="$ticket_flag"
   push_msg="$(do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
@@ -1687,45 +1693,78 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
     fi
     return "$push_code"
   }
-  printf '\n--- push (session %s) ---\n%s\n' "$LAST_PUSH_SID" "$push_msg"
+  printf '\n--- finish (session %s) ---\n%s\n' "$LAST_PUSH_SID" "$push_msg"
   branch="$(maindir_branch_of "$ticket_flag")"
-  # Marker-gated (G6): no strict final line = hard error with the full
-  # transcript saved; never a push success. Status/branch/sha below come
-  # only from the marker line (prose mentions are ignored).
+  # Marker-gated (G6/G7): no strict final line = hard error with the full
+  # transcript saved; never a push. Status/branch come only from the
+  # marker line (prose ignored); any marker sha is OPTIONAL and IGNORED.
   if ! parsed_push="$(require_final_result "$push_msg" "$ticket_flag" "$LAST_PUSH_SID")"; then
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
     return 1
   fi
-  push_state="$(classify_push_reply "$push_msg" "$ticket_flag")"
+  pstatus_push="$(result_value_of "$parsed_push" status || true)"
+  if [ "$pstatus_push" = "blocked" ] && [ "$(result_value_of "$parsed_push" reason || true)" = "no-changes" ]; then
+    printf 'no changes (nothing to push)\n'
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason no-changes)"
+    write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
+    return 0
+  fi
+  if [ "$pstatus_push" != "done" ]; then
+    printf '%s\n' "$push_msg" >&2
+    echo "remote-opencode-exec: BLOCKED push (session $LAST_PUSH_SID, reason=$(result_value_of "$parsed_push" reason || true))" >&2
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    return 1
+  fi
   # Wrapper branch-name enforcement (not just the prompt text): the
   # marker branch must name opencode/<ticket>. A done marker naming any
   # other branch is blocked here so it can never pass as pushed.
-  case "$push_state" in
-    no-changes)
+  if [ "$(result_value_of "$parsed_push" branch || true)" != "$branch" ]; then
+    printf '%s\n' "$push_msg" >&2
+    echo "remote-opencode-exec: BLOCKED push (wrong branch in finish reply, session $LAST_PUSH_SID)" >&2
+    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    return 1
+  fi
+  # Scripted push in the local clone (audit-p0 G7). The pushed sha comes
+  # from the helper stdout, NEVER from the marker (marker sha ignored).
+  local clone_dir sc_out="" sc_rc=0 sc_err=""
+  clone_dir="$(remote_local_clone_dir_of "$dir")"
+  sc_err="$(mktemp 2>/dev/null || true)"
+  if [ -n "$sc_err" ]; then
+    sc_out="$(scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(scripted_commit_message_of "$lane" "$ticket_flag")" 2>"$sc_err")" || sc_rc=$?
+    cat "$sc_err" >&2 2>/dev/null || true
+    rm -f "$sc_err"
+  else
+    sc_out="$(scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(scripted_commit_message_of "$lane" "$ticket_flag")")" || sc_rc=$?
+  fi
+  push_sha="$sc_out"
+  case "$sc_rc" in
+    0) ;;
+    10)
       printf 'no changes (nothing to push)\n'
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason no-changes)"
       write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
       return 0 ;;
-    pushed) ;;
+    21)
+      printf '%s\n' "$push_msg" >&2
+      echo "remote-opencode-exec: BLOCKED push (credential-blocked, session $LAST_PUSH_SID, clone $clone_dir); session reply preserved above and in log" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      return 1 ;;
+    22)
+      printf '%s\n' "$push_msg" >&2
+      echo "remote-opencode-exec: BLOCKED push (wrong branch, scripted commit refused branch in clone $clone_dir, session $LAST_PUSH_SID)" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      return 1 ;;
+    23)
+      echo "remote-opencode-exec: ERROR push failed (session $LAST_PUSH_SID): local commit ${push_sha:-unknown} on $branch in $clone_dir exists and is not pushed" >&2
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "push-failed ${push_sha:-unknown}")"
+      return 1 ;;
     *)
       printf '%s\n' "$push_msg" >&2
-      pstatus_push="$(result_value_of "$parsed_push" status || true)"
-      if [ "$pstatus_push" = "done" ]; then
-        echo "remote-opencode-exec: BLOCKED push (wrong branch in push reply, session $LAST_PUSH_SID)" >&2
-      else
-        echo "remote-opencode-exec: BLOCKED push (session $LAST_PUSH_SID, reason=$(result_value_of "$parsed_push" reason || true))" >&2
-      fi
+      echo "remote-opencode-exec: ERROR scripted push failed (exit $sc_rc, session $LAST_PUSH_SID, clone $clone_dir)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
       return 1 ;;
   esac
-  push_sha="$(result_value_of "$parsed_push" sha || true)"
-  if [ -z "$push_sha" ]; then
-    printf '%s\n' "$push_msg" >&2
-    echo "remote-opencode-exec: BLOCKED push (no SHA in push reply, session $LAST_PUSH_SID)" >&2
-    log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
-    return 1
-  fi
-  # Remote verification: the reported SHA must equal
+  # Remote verification: the scripted pushed SHA must equal
   # refs/heads/<branch> on origin. A stale/old SHA means the push did not land.
   if ! verify_push_sha "$repo" "$branch" "$push_sha"; then
     printf '%s\n' "$push_msg" >&2
@@ -1737,7 +1776,7 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   pr_base_check "$pr_base" || exit 64
   pr_head="$branch"
   pr_title="$(push_title_of "$lane" "$ticket_flag" "$summary")"
-  pr_body="Remote $lane build for ticket $ticket_flag (session $sid, push session $LAST_PUSH_SID). Branch $branch SHA $push_sha."
+  pr_body="Remote $lane build for ticket $ticket_flag (session $sid, finish session $LAST_PUSH_SID; scripted push by wrapper). Branch $branch SHA $push_sha."
   check_prompt_for_secrets "$pr_title $pr_body" || exit 64
   check_prompt_risk "$pr_title $pr_body" || exit 64
   pr_url="$(pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
