@@ -81,17 +81,23 @@ if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
   die "audit-ref '$AUDIT_REF' does not match an audits/research dispatch row for ticket '$TICKET' in $LOG"
 fi
 
-# Redact this ticket's registered secrets from the note (IDEA-047);
-# missing tool/registry leaves the note unchanged and never blocks the write.
-# Deliberate fail-open: if the redactor fails, warn loudly on stderr and
-# proceed with the unredacted note (verdict write never blocks on it).
+# Redact this ticket's registered secrets from the note (IDEA-047).
+# Missing tool/registry leaves the note unchanged (tool absent = redact
+# identity per secret-registry contract; missing registry = passthrough,
+# exit 0) and never blocks the write.
+# Fail-closed (audit-p0 A1, IDEA-063/P1-2): redactor failure — nonzero exit
+# OR empty output for the (non-empty, checked above) note, same detection
+# as opencode-exec.sh secret_redact_all — dies 64 WITHOUT appending any
+# verdict row. An unredacted note must never land in verdicts.tsv.
 if [ -x "$ROOT/scripts/secret-registry.sh" ]; then
   _rv_tmp="$(mktemp)" || die "cannot create temp file"
-  if printf '%s' "$NOTE" | "$ROOT/scripts/secret-registry.sh" redact --ticket "$TICKET" >"$_rv_tmp"; then
-    NOTE="$(cat "$_rv_tmp")"
-  else
-    echo "record-verdict: WARNING: secret redaction failed for note (ticket $TICKET); writing note unredacted (deliberate fail-open)" >&2
+  _rv_rc=0
+  printf '%s' "$NOTE" | "$ROOT/scripts/secret-registry.sh" redact --ticket "$TICKET" >"$_rv_tmp" || _rv_rc=$?
+  if [ "$_rv_rc" -ne 0 ] || [ ! -s "$_rv_tmp" ]; then
+    rm -f "$_rv_tmp"
+    die "secret redaction failed for note (ticket $TICKET, helper exit $_rv_rc); refusing to write verdict unredacted"
   fi
+  NOTE="$(cat "$_rv_tmp")"
   rm -f "$_rv_tmp"
 fi
 

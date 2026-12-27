@@ -140,6 +140,54 @@ else
   bad "rawsecret-redacted"
 fi
 
+# 11. Redactor failure is fail-closed (audit-p0 A1): selective PATH shim
+# fails awk only for the registry scan (secrets.tsv), so the real redactor
+# exits nonzero. No new OUT, prior OUT preserved, loud FAIL, exit nonzero.
+mkdir -p "$TMP/redact-shim"
+_real_awk="$(command -v awk)"
+{
+  printf '#!/bin/sh\n'
+  printf 'case " $* " in *secrets.tsv*) echo shim-awk-boom >&2; exit 1;; esac\n'
+  printf 'exec "%s" "$@"\n' "$_real_awk"
+} >"$TMP/redact-shim/awk"
+chmod +x "$TMP/redact-shim/awk"
+printf 'prior-digest-sentinel\n' >"$out_md_secret"
+_saved_path="$PATH"
+export OPENCODE_EXEC_STATE="$TMP/exec-secret"
+export PATH="$TMP/redact-shim:$PATH"
+run_digest secret daily
+export PATH="$_saved_path"
+unset OPENCODE_EXEC_STATE
+if [ "$rc" -ne 0 ]; then ok "redact-fail-exit-nonzero"; else bad "redact-fail-exit-nonzero (rc=$rc)"; fi
+has "redact-fail-loud" "$TMP/err" "secret redaction failed for final text"
+eq "redact-fail-prior-out-preserved" "$(cat "$out_md_secret")" "prior-digest-sentinel"
+lacks "redact-fail-no-stdout-body" "$TMP/out" "digest-secret-12345"
+
+# 11b. Redactor failure with no prior OUT: no new OUT file created.
+rm -f "$out_md_secret"
+export OPENCODE_EXEC_STATE="$TMP/exec-secret"
+export PATH="$TMP/redact-shim:$PATH"
+run_digest secret daily
+export PATH="$_saved_path"
+unset OPENCODE_EXEC_STATE
+if [ "$rc" -ne 0 ] && [ -z "$(ls "$STATE_DIR"/digests/*-daily.md 2>/dev/null)" ]; then
+  ok "redact-fail-no-new-out"
+else
+  bad "redact-fail-no-new-out (rc=$rc, a daily .md file exists)"
+fi
+
+# 12. Redactor failure on the raw-copy path: NO raw copy written (the
+# cp-fallback unredacted copy is gone), exit nonzero loud.
+rm -f "$raw_file"
+export OPENCODE_EXEC_STATE="$TMP/exec-secret"
+export PATH="$TMP/redact-shim:$PATH"
+run_digest rawsecret daily
+export PATH="$_saved_path"
+unset OPENCODE_EXEC_STATE
+if [ "$rc" -ne 0 ]; then ok "raw-redact-fail-exit-nonzero"; else bad "raw-redact-fail-exit-nonzero (rc=$rc)"; fi
+has "raw-redact-fail-loud" "$TMP/err" "secret redaction failed"
+if [ ! -e "$raw_file" ]; then ok "raw-redact-fail-no-raw-copy"; else bad "raw-redact-fail-no-raw-copy (raw exists)"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
