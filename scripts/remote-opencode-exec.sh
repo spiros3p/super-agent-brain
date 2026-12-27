@@ -162,8 +162,28 @@ RUNNER_USER="opencode"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
 RUNNER_PASS=""
+# Canonical decimal for a digits-only string: strip leading zeros
+# ("08" -> "8", "010" -> "10", "000" -> "0") so values are safe in
+# $(( )) arithmetic (leading-zero octal trap: 08 errors, 010 becomes 8).
+# Callers validate digits-only first.
+normalize_decimal() {
+  local v="${1:-}"
+  while case "$v" in 0?*) true ;; *) false ;; esac; do
+    v="${v#0}"
+  done
+  [ -n "$v" ] || v=0
+  printf '%s' "$v"
+}
 WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
+case "$WAIT_TIMEOUT" in
+  ''|*[!0-9]*) ;;
+  *) WAIT_TIMEOUT="$(normalize_decimal "$WAIT_TIMEOUT")" ;;
+esac
 POLL_INTERVAL="${OPENCODE_RUNNER_POLL_INTERVAL:-3}"
+case "$POLL_INTERVAL" in
+  ''|*[!0-9]*) ;;
+  *) POLL_INTERVAL="$(normalize_decimal "$POLL_INTERVAL")" ;;
+esac
 LAST_PUSH_SID=""
 
 die() { echo "remote-opencode-exec: $*" >&2; exit "${2:-1}"; }
@@ -314,7 +334,8 @@ notes:
     prints the session id plus request ids (reply manually via the reply
     endpoints; remote never auto-approves).
   - Machine final line (gated sessions only: fetch, main-dir prep, push):
-    the final line of the reply must be exactly
+    the last non-empty line of the reply (trailing blank/CR-only lines
+    ignored) must be exactly
     SABO_RESULT status=done branch=<branch> sha=<40hex> or
     SABO_RESULT status=blocked reason=<single-token-no-spaces>
     (wrapper-appended in those prompts; brief's §5.1 C3/§5.2 E3 shape,
@@ -423,13 +444,18 @@ api_post() {
 # Hard max session age (audit-p0 G6 / P0-4, E2): effective wait deadline is
 # min(caller timeout, OPENCODE_RUNNER_MAX_SESSION_SEC, default 3600), even
 # when the caller timeout is larger. Invalid/non-positive cap falls back
-# to 3600 loudly; invalid timeout falls back to 600 loudly.
+# to 3600 loudly; invalid timeout falls back to 600 loudly. Leading-zero
+# values are canonicalized to decimal ("08" -> 8, "010" -> 10) before any
+# comparison/output, so downstream $(( )) arithmetic never hits the octal
+# trap; a zero cap ("0"/"000") still falls back to 3600 loudly.
 effective_timeout_for() {
   local want="${1:-}" cap="${OPENCODE_RUNNER_MAX_SESSION_SEC:-3600}"
   case "$cap" in
     ''|*[!0-9]*)
       echo "remote-opencode-exec: WARN: invalid OPENCODE_RUNNER_MAX_SESSION_SEC '$cap'; using 3600" >&2
       cap=3600 ;;
+    *)
+      cap="$(normalize_decimal "$cap")" ;;
   esac
   if [ "$cap" -eq 0 ]; then
     echo "remote-opencode-exec: WARN: invalid OPENCODE_RUNNER_MAX_SESSION_SEC '0'; using 3600" >&2
@@ -439,6 +465,8 @@ effective_timeout_for() {
     ''|*[!0-9]*)
       echo "remote-opencode-exec: WARN: invalid wait timeout '${want:-}'; using 600" >&2
       want=600 ;;
+    *)
+      want="$(normalize_decimal "$want")" ;;
   esac
   if [ "$want" -gt "$cap" ]; then printf '%s' "$cap"; else printf '%s' "$want"; fi
 }
@@ -849,16 +877,20 @@ pr_base_check() {
 }
 
 # Machine-readable final line (audit-p0 G6 / P0-4, E3/C3): the LAST
-# relevant line of a gated reply must be exactly one of
+# NON-EMPTY line of a gated reply must be exactly one of
 #   SABO_RESULT status=done branch=<branch> sha=<40hex>
 #   SABO_RESULT status=blocked reason=<single-token-no-spaces>
-# Exact key order, single spaces, nothing else on the line. Prose
-# anywhere else in the reply (including any blocked-word mention) is
-# ignored for status. parse_final_result scans lines from the END and
-# the first line matching a strict form wins; malformed markers (short
-# sha, extra tokens, wrong order) do not match. Prints
+# Exact key order, single spaces, nothing else on the line. Trailing
+# blank/CR-only lines after the marker are ignored (trailing CRs are
+# stripped from the candidate line itself, CRLF); a marker on any earlier line —
+# prose after it, or inside a fenced block — is NOT a final line and
+# does not match. Malformed markers (short sha, extra tokens, wrong
+# order, bad branch) on the last non-empty line do not match either.
+# Prose anywhere else in the reply (including any blocked-word mention)
+# is ignored for status. Prints
 # "status=... branch=... sha=..." or "status=blocked reason=..." and
-# returns 0; no strict marker -> prints nothing, returns 1.
+# returns 0; last non-empty line is not a strict marker -> prints
+# nothing, returns 1.
 parse_final_result() {
   local msg="${1:-}" line="" branch="" sha="" reason=""
   local -a _lines=()
@@ -869,12 +901,15 @@ parse_final_result() {
   while [ "$i" -gt 0 ]; do
     i=$((i - 1))
     line="${_lines[$i]}"
-    line="${line%$'\r'}"
+    while case "$line" in *$'\r') true ;; *) false ;; esac; do
+      line="${line%$'\r'}"
+    done
+    [ -z "$line" ] && continue
     if [[ "$line" =~ ^SABO_RESULT\ status=done\ branch=([A-Za-z0-9][A-Za-z0-9._/-]*)\ sha=([0-9a-fA-F]{40})$ ]]; then
       branch="${BASH_REMATCH[1]}"
       sha="${BASH_REMATCH[2]}"
       case "$branch" in
-        *..*|*//*|*/) continue ;;
+        *..*|*//*|*/) return 1 ;;
       esac
       printf 'status=done branch=%s sha=%s' "$branch" "$sha"
       return 0
@@ -884,6 +919,7 @@ parse_final_result() {
       printf 'status=blocked reason=%s' "$reason"
       return 0
     fi
+    return 1
   done
   return 1
 }
@@ -1024,7 +1060,11 @@ do_push_commit() {
   wait_session "$sid" || return $?
   msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
-    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    local _poll_rc=0
+    poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
+    if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
+      interrupt_session_and_verify "$sid"
+    fi
     msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "push: empty assistant reply (session $sid)" 1
@@ -1236,7 +1276,11 @@ send_prompt() {
 poll_for_reply() {
   local sid="$1" timeout="${2:-$WAIT_TIMEOUT}"
   timeout="$(effective_timeout_for "$timeout")"
-  local start now elapsed msg
+  local start now elapsed msg poll_sleep="$POLL_INTERVAL"
+  case "$poll_sleep" in
+    ''|*[!0-9]*) ;;
+    *) poll_sleep="$(normalize_decimal "$poll_sleep")" ;;
+  esac
   start="$(date +%s)"
   while true; do
     if ! check_blocked_requests "$sid"; then
@@ -1247,7 +1291,7 @@ poll_for_reply() {
     now="$(date +%s)"
     elapsed=$((now - start))
     [ "$elapsed" -ge "$timeout" ] && return 1
-    sleep "$POLL_INTERVAL"
+    sleep "$poll_sleep"
   done
 }
 
@@ -1319,7 +1363,11 @@ do_fetch_repo() {
   wait_session "$sid" || return $?
   msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
-    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    local _poll_rc=0
+    poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
+    if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
+      interrupt_session_and_verify "$sid"
+    fi
     msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "fetch: empty assistant reply (session $sid)" 1
@@ -1359,7 +1407,11 @@ do_prepare_maindir() {
   wait_session "$sid" || return $?
   msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
-    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    local _poll_rc=0
+    poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
+    if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
+      interrupt_session_and_verify "$sid"
+    fi
     msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "maindir: empty assistant reply (session $sid)" 1
@@ -1600,7 +1652,11 @@ Work only in this main checkout directory. Do not commit; leave changes uncommit
   fi
   msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
-    poll_for_reply "$sid" >/dev/null 2>&1 || true
+    local _poll_rc=0
+    poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
+    if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
+      interrupt_session_and_verify "$sid"
+    fi
     msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   if [ -z "$msg" ]; then

@@ -158,12 +158,14 @@ Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
 ## Machine final line, interrupt, max age (audit-p0 G6)
 
 - Gated sessions (fetch, main-dir prep, push) carry a wrapper-appended
-  instruction: the reply's final line must be exactly one of
+  instruction: the reply's last non-empty line (trailing blank/CR-only
+  lines ignored) must be exactly one of
   `SABO_RESULT status=done branch=<branch> sha=<40hex>` or
   `SABO_RESULT status=blocked reason=<single-token-no-spaces>` (exact key
   order, single spaces, nothing after the final line). `parse_final_result`
-  scans from the end; first strict line wins. Malformed markers (short
-  sha, extra tokens, wrong order) do not match. Status comes only from
+  accepts only that last non-empty line; a marker on any earlier line
+  (prose after it, or inside a fenced block) does not match. Malformed
+  markers (short sha, extra tokens, wrong order) do not match. Status comes only from
   the marker — prose mentioning blocked elsewhere is ignored; the old
   substring classification is gone. No marker is a hard error:
   `require_final_result` saves the full reply to

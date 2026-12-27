@@ -2767,5 +2767,145 @@ else
 fi
 rm -rf "$g6_tmp" "$g6_req_state" "$g6_fetch_state" "$g6_run_state" "$g6_blk_state"
 
+# 39b. Reviewer must-fix follow-ups (audit-p0 G6): strict last-non-empty-line
+# marker, decimal-safe timeout envs, interrupt on fallback polls.
+# Marker-not-last (prose after marker): refused + transcript hard error.
+g6b_state="$(mktemp -d)"
+g6b_notlast="$(printf 'prose before\nSABO_RESULT status=done branch=opencode/t1 sha=%s\nprose after marker' "$g6_sha")"
+set +e
+parse_final_result "$g6b_notlast" >/dev/null 2>&1; code=$?
+set -e
+check "g6b-marker-not-last-rejected" "$code" "1"
+set +e
+out="$(OPENCODE_EXEC_STATE="$g6b_state" require_final_result "$g6b_notlast" "t-notch" "sess-notch" 2>&1)"; code=$?
+set -e
+check "g6b-marker-not-last-require-nonzero" "$code" "1"
+case "$out" in
+  *"no machine final line"*"$g6b_state/t-notch-transcript.txt"*) check "g6b-marker-not-last-names-transcript" "yes" "yes" ;;
+  *) check "g6b-marker-not-last-names-transcript" "$out" "*no machine final line*$g6b_state/t-notch-transcript.txt*" ;;
+esac
+check "g6b-marker-not-last-transcript-content" "$(cat "$g6b_state/t-notch-transcript.txt")" "$g6b_notlast"
+
+# Marker inside a fenced block: the fence close is the last non-empty
+# line, so the marker does not count.
+g6b_fenced="$(printf '```\nSABO_RESULT status=done branch=opencode/t1 sha=%s\n```' "$g6_sha")"
+set +e
+parse_final_result "$g6b_fenced" >/dev/null 2>&1; code=$?
+set -e
+check "g6b-marker-in-fence-rejected" "$code" "1"
+
+# Marker last with trailing blank/CR-only lines (and CRLF marker): passes.
+check "g6b-marker-last-trailing-blanks-pass" \
+  "$(parse_final_result "$(printf 'prose\nSABO_RESULT status=blocked reason=dirty\n\n\r')")" \
+  "status=blocked reason=dirty"
+check "g6b-marker-last-crlf-pass" \
+  "$(parse_final_result "$(printf 'prose\nSABO_RESULT status=done branch=opencode/t1 sha=%s\r' "$g6_sha")")" \
+  "status=done branch=opencode/t1 sha=$g6_sha"
+
+# Decimal-safe numeric envs: leading zeros canonicalized (no octal trap);
+# a zero cap still falls back to 3600.
+check "g6b-env-cap-08-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=08 effective_timeout_for 600 2>/dev/null)" "8"
+check "g6b-env-cap-010-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=010 effective_timeout_for 600 2>/dev/null)" "10"
+check "g6b-env-want-08-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 08 2>/dev/null)" "8"
+check "g6b-env-want-010-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 010 2>/dev/null)" "10"
+check "g6b-env-cap-08-want-010-min" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=08 effective_timeout_for 010 2>/dev/null)" "8"
+check "g6b-env-cap-000-fallback-3600" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=000 effective_timeout_for 7200 2>/dev/null)" "3600"
+check "g6b-env-poll-interval-08-normalized" \
+  "$(env OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_POLL_INTERVAL=08 bash -c 'source "$1/remote-opencode-exec.sh" >/dev/null 2>&1; printf "%s" "$POLL_INTERVAL"' _ "$HERE")" \
+  "8"
+check "g6b-env-wait-timeout-010-normalized" \
+  "$(env OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_WAIT_TIMEOUT=010 bash -c 'source "$1/remote-opencode-exec.sh" >/dev/null 2>&1; printf "%s" "$WAIT_TIMEOUT"' _ "$HERE")" \
+  "10"
+
+# Octal poll flow: WAIT_TIMEOUT=08 reaches poll with decimal 8 (no
+# arithmetic blowup in wait_session), poll timeout still interrupts.
+g6b_tmp="$(mktemp -d)"
+g6b_log="$g6b_tmp/octal.log"
+: >"$g6b_log"
+set +e
+out="$(
+  api_post() { printf 'POST %s\n' "$1" >>"$g6b_log"; case "$1" in *"/interrupt") return 0 ;; *) return 1 ;; esac; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6b_log"
+    case "$1" in
+      "/api/session/sess-octal") printf '{"status":"idle"}' ;;
+      *) cat "$FIX/permission-empty.json" ;;
+    esac
+  }
+  poll_for_reply() { printf 'POLL %s\n' "${2:-UNSET}" >>"$g6b_log"; return 1; }
+  WAIT_TIMEOUT=08 POLL_INTERVAL=0 wait_session "sess-octal" 2>&1
+)"; code=$?
+set -e
+check "g6b-octal-wait-timeout-code" "$code" "1"
+case "$(cat "$g6b_log")" in
+  *"POLL 8"*|*"POLL 7"*) check "g6b-octal-poll-receives-decimal-8" "yes" "yes" ;;
+  *) check "g6b-octal-poll-receives-decimal-8" "$(cat "$g6b_log")" "*POLL 8-or-7*" ;;
+esac
+case "$(cat "$g6b_log")" in
+  *"POST /api/session/sess-octal/interrupt"*) check "g6b-octal-poll-interrupt-flow" "yes" "yes" ;;
+  *) check "g6b-octal-poll-interrupt-flow" "$(cat "$g6b_log")" "*POST interrupt*" ;;
+esac
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/desc-order.json" ;;
+    esac
+  }
+  POLL_INTERVAL=0 poll_for_reply "sess-octal-poll" 08 >/dev/null 2>&1
+); code=$?
+set -e
+check "g6b-octal-poll-proceeds" "$code" "0"
+
+# Fallback poll (fetch site, representative; other sites code-uniform):
+# poll timeout (rc 1) interrupts BEFORE the unchanged die fallthrough.
+g6b_fb_log="$g6b_tmp/fallback.log"
+: >"$g6b_fb_log"
+set +e
+out="$(
+  create_session() { printf 'sess-fallback'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  poll_for_reply() { printf 'POLL %s\n' "$1" >>"$g6b_fb_log"; return 1; }
+  api_post() { printf 'POST %s\n' "$1" >>"$g6b_fb_log"; return 0; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6b_fb_log"
+    case "$1" in
+      "/api/session/sess-fallback") printf '{"status":"idle"}' ;;
+      *) printf 'ignored' ;;
+    esac
+  }
+  last_assistant_text() { printf ''; }
+  do_fetch_repo "owner/repo" "" "opencode-go/minimax-m3.1-flash" "" 2>&1
+)"; code=$?
+set -e
+check "g6b-fallback-poll-timeout-still-dies-1" "$code" "1"
+case "$out" in
+  *"fetch: empty assistant reply (session sess-fallback)"*) check "g6b-fallback-poll-die-message-unchanged" "yes" "yes" ;;
+  *) check "g6b-fallback-poll-die-message-unchanged" "$out" "*fetch: empty assistant reply*sess-fallback*" ;;
+esac
+case "$(cat "$g6b_fb_log")" in
+  *"POST /api/session/sess-fallback/interrupt"*) check "g6b-fallback-poll-interrupts" "yes" "yes" ;;
+  *) check "g6b-fallback-poll-interrupts" "$(cat "$g6b_fb_log")" "*POST interrupt*" ;;
+esac
+if grep -q 'poll_for_reply "$sid" >/dev/null 2>&1 || true' "$HERE/remote-opencode-exec.sh"; then
+  check "g6b-no-swallowed-fallback-poll" "present" "absent"
+else
+  check "g6b-no-swallowed-fallback-poll" "absent" "absent"
+fi
+check "g6b-fallback-interrupt-sites-uniform" \
+  "$(grep -c 'interrupt_session_and_verify "$sid"' "$HERE/remote-opencode-exec.sh")" \
+  "6"
+rm -rf "$g6b_state" "$g6b_tmp"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
