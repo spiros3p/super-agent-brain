@@ -38,7 +38,7 @@
 
 ## Verified-minimal profile
 
-Definition: every lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
+Definition: every routing-table lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Smoke lane is the exception — stays free-Zen `opencode/deepseek-v4.1-flash-free`, covered by the network probe, not the minimal profile. Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
 
 | Lane | Minimal model |
 |---|---|

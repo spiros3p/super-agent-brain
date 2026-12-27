@@ -3,7 +3,8 @@
 # illegal lanes, or a same-family default reviewer.
 # Network probe lives here (not doctor): opt-in ALLOW_NETWORK=1 only; unset
 # or !=1 keeps the offline path byte-identical. Probe endpoint overrides
-# (test seam): CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO, CHECK_MODEL_ROUTING_PROBE_NVIDIA.
+# (test seam): CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO, CHECK_MODEL_ROUTING_PROBE_NVIDIA,
+# CHECK_MODEL_ROUTING_PROBE_OPENCODE.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh
@@ -304,16 +305,14 @@ fi
 if [ "${ALLOW_NETWORK:-}" = "1" ]; then
   PROBE_OPENCODE_GO="${CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO:-https://opencode.ai/zen/go/v1/models}"
   PROBE_NVIDIA="${CHECK_MODEL_ROUTING_PROBE_NVIDIA:-https://integrate.api.nvidia.com/v1/models}"
+  PROBE_OPENCODE="${CHECK_MODEL_ROUTING_PROBE_OPENCODE:-https://opencode.ai/zen/v1/models}"
   if ! command -v curl >/dev/null 2>&1; then
     err "probe: curl missing; refusing to fail open"
   else
     probe_err_file="$(mktemp)"
-    # smoke.json (free-Zen setup lane, not a routing-table lane) excluded:
-    # its `opencode` provider has no mandated probe endpoint.
     probe_providers="$(
       for f in opencode/models/*.json; do
         [ -e "$f" ] || continue
-        [ "$f" = "opencode/models/smoke.json" ] && continue
         jq -r '.model // empty' "$f"
       done | cut -d/ -f1 | sort -u
     )"
@@ -321,6 +320,7 @@ if [ "${ALLOW_NETWORK:-}" = "1" ]; then
       case "$probe_provider" in
         opencode-go) probe_endpoint="$PROBE_OPENCODE_GO" ;;
         nvidia) probe_endpoint="$PROBE_NVIDIA" ;;
+        opencode) probe_endpoint="$PROBE_OPENCODE" ;;
         *)
           err "probe: provider $probe_provider: no probe endpoint known"
           continue

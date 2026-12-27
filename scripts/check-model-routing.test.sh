@@ -226,6 +226,17 @@ else
 fi
 reset
 
+# 14b. ALLOW_NETWORK=1 with the opencode (free-Zen smoke lane) probe overridden
+# to a closed local port fails, naming provider opencode.
+probe_rc=0
+probe_out="$(ALLOW_NETWORK=1 CHECK_MODEL_ROUTING_PROBE_OPENCODE=http://127.0.0.1:9 CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO=http://127.0.0.1:9/models CHECK_MODEL_ROUTING_PROBE_NVIDIA=http://127.0.0.1:9/models bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || probe_rc=$?
+if [ "$probe_rc" -ne 0 ] && printf '%s' "$probe_out" | grep -qF "probe: provider opencode endpoint http://127.0.0.1:9 unreachable"; then
+  echo "ok: allow-network-closed-probe-fails-opencode"; PASS=$((PASS+1))
+else
+  echo "NOT OK: allow-network-closed-probe-fails-opencode (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
