@@ -49,6 +49,8 @@
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
 | `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
+| `demo.sh` | Deterministic offline two-repo demo (`examples/demo-platform/`, `--keep-workdir`): REAL init/intake/preflight/critic/site-build steps, STUB-labelled dispatch one-line fix; no network/keys/model calls |
+| `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
 | `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
@@ -90,4 +92,5 @@ bash scripts/pr-notify.test.sh
 bash scripts/digest.test.sh
 bash scripts/doctor.test.sh
 bash scripts/check-brain-version.test.sh
+bash scripts/demo.test.sh
 ```
