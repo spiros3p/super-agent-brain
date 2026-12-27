@@ -182,6 +182,111 @@ check_pin() { # <binary> <pin-key> <check-name>
 check_pin dsh HARNESS_DSH_PIN harness-pin-dsh
 check_pin opencode HARNESS_OPENCODE_PIN harness-pin-opencode
 
+# --- Runner URL scheme (offline, audit-p0 final review F6). ---
+# Only when OPENCODE_RUNNER_URL is set (unset/empty = no check, no noise).
+# Loopback definition kept visibly aligned with the remote gate in
+# scripts/remote-opencode-exec.sh validate_runner_url(): loopback hosts
+# are exactly 127.0.0.1, localhost, ::1 (NOT 0.0.0.0, which counts as
+# non-loopback); non-loopback requires https unless
+# OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 (exact).
+if [ -n "${OPENCODE_RUNNER_URL:-}" ]; then
+  runner_url="$OPENCODE_RUNNER_URL"
+  r_scheme="" r_rest="" r_authority="" r_hostport="" r_host=""
+  r_malformed=0
+  case "$runner_url" in
+    ''|*' '*|*$'\t'*|*$'\n'*|*://) r_malformed=1 ;;
+  esac
+  if [ "$r_malformed" -eq 0 ]; then
+    case "$runner_url" in
+      *://*) ;;
+      *) r_malformed=1 ;;
+    esac
+  fi
+  if [ "$r_malformed" -eq 0 ]; then
+    r_scheme="${runner_url%%://*}"
+    r_rest="${runner_url#*://}"
+    case "$r_scheme" in
+      [A-Za-z]*[!A-Za-z0-9+.-]*|[!A-Za-z]*) r_malformed=1 ;;
+    esac
+    [ -n "$r_rest" ] || r_malformed=1
+  fi
+  if [ "$r_malformed" -eq 0 ]; then
+    r_authority="${r_rest%%/*}"
+    r_authority="${r_authority%%\?*}"
+    r_authority="${r_authority%%#*}"
+    [ -n "$r_authority" ] || r_malformed=1
+  fi
+  if [ "$r_malformed" -eq 0 ]; then
+    case "$r_authority" in
+      *@*) r_hostport="${r_authority##*@}" ;;
+      *) r_hostport="$r_authority" ;;
+    esac
+    [ -n "$r_hostport" ] || r_malformed=1
+  fi
+  if [ "$r_malformed" -eq 0 ]; then
+    case "$r_hostport" in
+      \[*\]*)
+        r_host="${r_hostport#\[}"
+        r_host="${r_host%%\]*}"
+        r_after="${r_hostport#*\]}"
+        case "$r_after" in
+          "") ;;
+          :*)
+            case "${r_after#:}" in
+              ''|*[!0-9]*) r_malformed=1 ;;
+            esac
+            ;;
+          *) r_malformed=1 ;;
+        esac
+        ;;
+      \[*) r_malformed=1 ;;
+      *:*)
+        r_host="${r_hostport%%:*}"
+        case "${r_hostport#*:}" in
+          ''|*[!0-9]*) r_malformed=1 ;;
+        esac
+        ;;
+      *) r_host="$r_hostport" ;;
+    esac
+  fi
+  if [ "$r_malformed" -eq 0 ]; then
+    [ -n "$r_host" ] || r_malformed=1
+    case "$r_host" in
+      *[!A-Za-z0-9.:_-]*) r_malformed=1 ;;
+    esac
+  fi
+  r_scheme_lc="${r_scheme,,}"
+  r_host_lc="${r_host,,}"
+  case "$r_scheme_lc" in
+    http|https) ;;
+    *) [ "$r_malformed" -eq 0 ] && r_malformed=1 ;;
+  esac
+  if [ "$r_malformed" -eq 1 ]; then
+    add_check WARN "runner-url-scheme" "malformed OPENCODE_RUNNER_URL (need scheme://host[:port], e.g. https://runner.example:4096 or http://127.0.0.1:4096)"
+  else
+    case "$r_host_lc" in
+      127.0.0.1|localhost|::1)
+        add_check PASS "runner-url-scheme" "loopback runner URL ($r_scheme_lc)"
+        ;;
+      *)
+        case "$r_scheme_lc" in
+          https)
+            add_check PASS "runner-url-scheme" "https runner URL for non-loopback host"
+            ;;
+          http)
+            r_allow="${OPENCODE_RUNNER_ALLOW_INSECURE_HTTP:-}"
+            if [ "$r_allow" = "1" ]; then
+              add_check PASS "runner-url-scheme" "insecure http runner URL allowed by OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 (credentials may be exposed in cleartext)"
+            else
+              add_check WARN "runner-url-scheme" "non-loopback http runner URL: https required (set OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 to opt in; credentials may be exposed over http)"
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+fi
+
 # --- Opt-in network: executor-preflight lines become checks. ---
 if [ "$NETWORK" -eq 1 ]; then
   preflight="$ROOT/scripts/executor-preflight.sh"

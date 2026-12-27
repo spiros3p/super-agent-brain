@@ -59,7 +59,9 @@
 #   22 wrong branch (not <expected-branch>, or main/dev/production)
 #   23 push failed (local commit exists; sha printed, loud stderr)
 #   24 other failure (bad args, not a git checkout, commit failure;
-#      commit failure unstages back to worktree-dirty)
+#      commit failure unstages back to worktree-dirty; git status /
+#      git diff --cached failure: loud 24, never 10 — a diff failure
+#      happens before scanning and leaves staged changes staged)
 
 SCRIPTED_COMMIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC2015 # A&&B||C intended: empty root disables exemption
@@ -97,7 +99,12 @@ scripted_commit_push() {
   if [ -n "$dir_canon" ] && [ -n "$SCRIPTED_COMMIT_ROOT" ] && [ "$dir_canon" = "$SCRIPTED_COMMIT_ROOT" ]; then
     platform_root=1
   fi
-  porcelain="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
+  local porcelain_rc=0
+  porcelain="$(git -C "$dir" status --porcelain 2>/dev/null)" || porcelain_rc=$?
+  if [ "$porcelain_rc" -ne 0 ]; then
+    echo "scripted-commit: FAIL: git status --porcelain failed (exit $porcelain_rc) in $dir on $expected; refusing to treat as no-changes (ticket ${ticket:-?})" >&2
+    return 24
+  fi
   effective="$porcelain"
   if [ "$platform_root" -eq 1 ]; then
     effective="$(printf '%s\n' "$porcelain" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
@@ -116,15 +123,25 @@ scripted_commit_push() {
     # committing; it stays dirty-unstaged in the tree (G2 semantics).
     # Recompute effective dirt post-exclusion: staged-diff emptiness.
     git -C "$dir" reset -q -- ATTENTION.md RISK-LOG.md >/dev/null 2>&1 || true
-    if ! git -C "$dir" diff --cached --quiet 2>/dev/null; then
-      :
-    else
+    local quiet_rc=0
+    git -C "$dir" diff --cached --quiet 2>/dev/null || quiet_rc=$?
+    if [ "$quiet_rc" -gt 1 ]; then
+      echo "scripted-commit: FAIL: git diff --cached --quiet failed (exit $quiet_rc) in $dir on $expected; leaving staged changes staged, no commit (ticket ${ticket:-?})" >&2
+      return 24
+    fi
+    if [ "$quiet_rc" -eq 0 ]; then
       echo "scripted-commit: no effective changes in $dir on $expected after platform-root exempt exclusion; nothing staged (ticket ${ticket:-?})" >&2
       return 10
     fi
   fi
-  local staged=""
-  staged="$(git -C "$dir" diff --cached --text 2>/dev/null || true)"
+  local staged="" staged_rc=0
+  staged="$(git -C "$dir" diff --cached --text 2>/dev/null)" || staged_rc=$?
+  if [ "$staged_rc" -ne 0 ]; then
+    # Fail closed before scanning: an empty-on-error diff would scan
+    # clean and push a planted credential. Leave staged as-is.
+    echo "scripted-commit: FAIL: git diff --cached --text failed (exit $staged_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+    return 24
+  fi
   # Scanner 1: sibling check-brief-secrets.sh on the staged diff (stdin).
   checker="$SCRIPTED_COMMIT_DIR/check-brief-secrets.sh"
   echo "scripted-commit: credential scan 1/2: check-brief-secrets.sh (staged diff)" >&2

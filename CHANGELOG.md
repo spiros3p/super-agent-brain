@@ -21,7 +21,14 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ## [0.2.0] - 2026-12-27
 
+### Added
+
+- Quota ladder (M1a–c): atomic quota snapshot writer (`scripts/quota-meter.sh`), dispatch-guard enforcement (80% demote / 95% nvidia-only / stale fail-closed for flagship lanes), queue pump parks quota-refused tickets instead of blocking the queue.
+- Clean-room rewrite of the `ideas-intake` skill for AGPL (L2): behaviour preserved from spec/evals, no upstream text carried over.
+
 ### Changed
+
+- MV verification round: `executor-mode.sh stop-local` now refuse-stops on unknown state instead of assuming stopped (M4), plus ripgrep-failure sweep verification (M2: remaining `rg` sites fail closed).
 
 - Light SABO rebrand: product short name SABO (Super Agent Brain Orchestrating Platform) in `README.md` header (title, social banner `ASSETS/sabo-social-image-preview-banner.jpeg`, release/license badges) and front-door docs; copyright holder is now SABO Contributors (`LICENSE`). Repository slug, CLI (`scripts/sabo`), workspace slug, and URLs/paths unchanged.
 - License MITNC-1.0 → AGPL-3.0-only (dual: commercial license by separate agreement, `COMMERCIAL.md`; decision `DECISIONS/ADR-014-license-agpl-commercial.md`). v0.1.0 remains under MITNC-1.0.

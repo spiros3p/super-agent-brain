@@ -54,7 +54,12 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   check, safe-attach to `opencode/<ticket>` from [ref or BASE derived from origin/HEAD]; returns to BASE before attaching when the tree is clean, so a stale ticket branch cannot wedge the next run; blocked marker
   on dirty | wrong-branch (BASE checkout fails) | branch-has-commits), then sessions in the main
   checkout, sets model+variant, sets the lane agent, prompts the lane-header
-  task, waits, prints the final assistant message + session diff. Holds the
+  task, waits, prints the final assistant message + session diff. The run
+  diff is best-effort-with-warning: a `fetch_diff` failure prints a loud
+  `WARN: diff unavailable` naming session + dir on stderr and the run
+  continues — except `--no-push` runs, where the diff is the deliverable
+  and a diff failure exits nonzero. (Contrast `review-handoff` below,
+  which is fail-closed on diff failure.) Holds the
   per-repo lock. Logs one TSV line plus last-run. The build task session
   leaves changes uncommitted; then `build`/`build-fallback` runs a second
   finish session in the same clone (agent `build`) whose prompt NEVER asks
@@ -82,6 +87,8 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   handoff (remote never merges).
 - `review-handoff`: prints final assistant text + raw diff for a session id,
   then local `git apply` + local review commands. Never applies or merges.
+  Fail-closed on diff failure (nonzero, no local-apply hints) — unlike the
+  `run` diff above, which is best-effort-with-warning except for `--no-push`.
 - Merge path: `scripts/pr-merge.sh <owner/repo> <pr>` (stamps Reviewer from
   `opencode/models/review.json`, refuses `production` base and any base outside
   `PR_MERGE_ALLOWED_BASES` (default `dev`), never tags).

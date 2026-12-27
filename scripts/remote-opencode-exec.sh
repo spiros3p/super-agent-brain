@@ -1672,9 +1672,22 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     die "run: empty assistant reply (session $sid)" 1
   fi
   printf '%s\n' "$msg"
-  if diff="$(fetch_diff "$dir" 2>/dev/null)"; then
+  # Run diff is best-effort-with-warning (unlike review-handoff, which
+  # is fail-closed): a fetch_diff failure warns loudly naming session +
+  # dir and the run continues — except --no-push runs, where the diff
+  # IS the deliverable, so failure exits nonzero.
+  local diff_rc=0
+  diff="$(fetch_diff "$dir" 2>/dev/null)" || diff_rc=$?
+  if [ "$diff_rc" -eq 0 ]; then
     printf '\n--- diff (session %s) ---\n' "$sid"
     printf '%s\n' "$diff"
+  else
+    echo "remote-opencode-exec: WARN: diff unavailable for session $sid dir $dir (fetch_diff exit $diff_rc); continuing best-effort" >&2
+    if [ "$no_push" -eq 1 ]; then
+      log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason diff-unavailable)"
+      write_last_run "$header_ticket" "$sid" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
+      return 1
+    fi
   fi
   # Read-only lanes and --no-push stop here (no commit, no push, no PR).
   if [ "$no_push" -eq 1 ] || ! lane_allows_push "$lane"; then
