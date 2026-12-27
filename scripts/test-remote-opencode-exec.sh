@@ -1061,7 +1061,7 @@ check "maindir-ref-passthrough" \
   "release/1.2"
 check "maindir-prompt-exact-ref" \
   "$(maindir_prompt_of abc123 "release/1.2")" \
-  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals release/1.2, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to release/1.2 (git checkout release/1.2) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and finish with final line SABO_RESULT status=blocked reason=dirty (nothing after the final line). If branch opencode/abc123 has commits not on release/1.2 (git log release/1.2..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals release/1.2, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and finish with final line SABO_RESULT status=blocked reason=branch-has-commits (nothing after the final line). If the current branch is not opencode/abc123, switch to release/1.2 (git checkout release/1.2) since the tree is already verified clean and the branch is already verified free of unpushed commits; only finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line) if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from release/1.2 (git checkout -b opencode/abc123 release/1.2) and record it (git config branch.opencode/abc123.opencodeBase release/1.2). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with the absolute main checkout path on one line, then a final line exactly SABO_RESULT status=done branch=opencode/abc123 sha=<full 40-character HEAD SHA from git rev-parse HEAD>; nothing after the final line. On any refusal above, the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces>; nothing after it."
 # auto-derive (empty ref): never silently assume dev on a main repo.
 case "$(maindir_prompt_of abc123 "")" in
   *"Derive BASE"*"refs/remotes/origin/HEAD"*"recorded base"*) check "maindir-prompt-auto-derives-base" "yes" "yes" ;;
@@ -1077,10 +1077,10 @@ case "$(maindir_prompt_of abc123 "")" in
 esac
 check "maindir-prompt-exact-auto" \
   "$(maindir_prompt_of abc123 "")" \
-  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else reply exactly BLOCKED no base. If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and reply exactly BLOCKED wrong base. Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and reply exactly BLOCKED dirty. If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and reply exactly BLOCKED branch has commits. If the current branch is not opencode/abc123, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only reply exactly BLOCKED wrong branch if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with two lines: the absolute main checkout path and the branch."
+  "In the main checkout: fetch origin (git fetch --prune). Derive BASE: refresh origin/HEAD (git remote set-head origin --auto); BASE is the origin/HEAD target (refs/remotes/origin/HEAD) with the refs/remotes/origin/ prefix stripped (short branch name, so git checkout BASE never detaches HEAD); if missing, use the ticket branch recorded base (git config branch.opencode/abc123.opencodeBase); if still missing, use dev if refs/remotes/origin/dev exists else main; verify refs/remotes/origin/BASE exists, else finish with final line SABO_RESULT status=blocked reason=no-base (nothing after the final line). If branch opencode/abc123 has a recorded base (git config branch.opencode/abc123.opencodeBase) that differs from BASE, do not edit anything and finish with final line SABO_RESULT status=blocked reason=wrong-base (nothing after the final line). Require a clean tree (git status --porcelain must be empty); if dirty, do not edit anything and finish with final line SABO_RESULT status=blocked reason=dirty (nothing after the final line). If branch opencode/abc123 has commits not on BASE (git log BASE..opencode/abc123 shows output), allow it only when refs/remotes/origin/opencode/abc123 exists, any recorded base (git config branch.opencode/abc123.opencodeBase) equals BASE, and all branch commits are already on origin (git rev-list --count origin/opencode/abc123..opencode/abc123 outputs 0) (clean re-run on the pushed branch: proceed to safe-attach below); otherwise do not edit anything and finish with final line SABO_RESULT status=blocked reason=branch-has-commits (nothing after the final line). If the current branch is not opencode/abc123, switch to BASE (git checkout BASE) since the tree is already verified clean and the branch is already verified free of unpushed commits; only finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line) if that checkout fails. Otherwise safe-attach without moving any branch (never -B): if on opencode/abc123 proceed; else if opencode/abc123 exists, check it out (git checkout opencode/abc123); else create it from BASE (git checkout -b opencode/abc123 BASE) and record BASE (git config branch.opencode/abc123.opencodeBase BASE). Do not edit other files. Do not commit, push, merge, or tag; leave changes uncommitted. Reply with the absolute main checkout path on one line, then a final line exactly SABO_RESULT status=done branch=opencode/abc123 sha=<full 40-character HEAD SHA from git rev-parse HEAD>; nothing after the final line. On any refusal above, the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces>; nothing after it."
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED wrong base"*) check "maindir-prompt-auto-recorded-refusal" "yes" "yes" ;;
-  *) check "maindir-prompt-auto-recorded-refusal" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong base*" ;;
+  *"status=blocked reason=wrong-base"*) check "maindir-prompt-auto-recorded-refusal" "yes" "yes" ;;
+  *) check "maindir-prompt-auto-recorded-refusal" "$(maindir_prompt_of abc123 "")" "*status=blocked reason=wrong-base*" ;;
 esac
 if grep -q -- "--no-push" "$HERE/remote-opencode-exec.sh" && grep -q "no_push=1" "$HERE/remote-opencode-exec.sh"; then
   check "remote-no-push-flag-wired" "yes" "yes"
@@ -1088,8 +1088,8 @@ else
   check "remote-no-push-flag-wired" "no" "yes"
 fi
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED"*"main checkout"*"branch"*) check "maindir-prompt-blocked-and-branch" "yes" "yes" ;;
-  *) check "maindir-prompt-blocked-and-branch" "$(maindir_prompt_of abc123 "")" "*BLOCKED*main checkout*branch*" ;;
+  *"status=blocked"*"main checkout"*"branch"*) check "maindir-prompt-blocked-and-branch" "yes" "yes" ;;
+  *) check "maindir-prompt-blocked-and-branch" "$(maindir_prompt_of abc123 "")" "*status=blocked*main checkout*branch*" ;;
 esac
 check "maindir-path-parse" \
   "$(printf 'created at /workspace/app-web-9 ok' | maindir_path_of_text)" \
@@ -1221,7 +1221,7 @@ set +e
   set_session_agent() { return 0; }
   send_prompt() { return 0; }
   wait_session() { return 0; }
-  api_get() { printf 'BLOCKED dirty'; }
+  api_get() { printf 'dirty tree seen\nSABO_RESULT status=blocked reason=dirty'; }
   last_assistant_text() { cat; }
   do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
 ); code=$?
@@ -1235,15 +1235,15 @@ set +e
   set_session_agent() { return 0; }
   send_prompt() { return 0; }
   wait_session() { return 0; }
-  api_get() { printf 'BLOCKED wrong branch'; }
+  api_get() { printf 'SABO_RESULT status=blocked reason=wrong-branch'; }
   last_assistant_text() { cat; }
   do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
 ); code=$?
 set -e
 check "prep-blocked-wrong-branch-exit-2" "$code" "2"
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED wrong branch"*) check "maindir-prompt-wrong-branch" "yes" "yes" ;;
-  *) check "maindir-prompt-wrong-branch" "$(maindir_prompt_of abc123 "")" "*BLOCKED wrong branch*" ;;
+  *"status=blocked reason=wrong-branch"*) check "maindir-prompt-wrong-branch" "yes" "yes" ;;
+  *) check "maindir-prompt-wrong-branch" "$(maindir_prompt_of abc123 "")" "*status=blocked reason=wrong-branch*" ;;
 esac
 case "$(maindir_prompt_of abc123 "")" in
   *"switch to BASE (git checkout BASE)"*) check "maindir-prompt-checkout-base-auto" "yes" "yes" ;;
@@ -1276,13 +1276,13 @@ set +e
   send_prompt() { return 0; }
   wait_session() { return 0; }
   api_get() { printf 'x'; }
-  last_assistant_text() { printf 'at /workspace/acme-1 branch opencode/wrong'; }
+  last_assistant_text() { printf 'at /workspace/acme-1\nSABO_RESULT status=done branch=opencode/wrong sha=abcdef0123456789abcdef0123456789abcdef01'; }
   do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
 ); code=$?
 set -e
 check "prep-wrong-branch-aborts" "$code" "1"
 check "prep-right-branch-prints-sid-path" \
-  "$(create_session() { printf 'sess-br-2'; }; set_session_model() { return 0; }; set_session_agent() { return 0; }; send_prompt() { return 0; }; wait_session() { return 0; }; api_get() { printf 'x'; }; last_assistant_text() { printf 'at /workspace/acme-1 branch opencode/t1'; }; do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "")" \
+  "$(create_session() { printf 'sess-br-2'; }; set_session_model() { return 0; }; set_session_agent() { return 0; }; send_prompt() { return 0; }; wait_session() { return 0; }; api_get() { printf 'x'; }; last_assistant_text() { printf 'BLOCKED was avoided, at /workspace/acme-1\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }; do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "")" \
   "sess-br-2 /workspace/acme-1"
 # run with stubbed API: header carries the ticket, the prompt carries the
 # no-commit rule, and prep runs before the build session.
@@ -1344,7 +1344,7 @@ set +e
   send_prompt() { return 0; }
   wait_session() { return 0; }
   api_get() { printf 'x'; }
-  last_assistant_text() { printf 'done at /workspace/acme-1 branch opencode/t1'; }
+  last_assistant_text() { printf 'done at /workspace/acme-1\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }
   do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" 2>/dev/null
 ); code=$?
 set -e
@@ -1357,7 +1357,7 @@ set +e
   send_prompt() { return 0; }
   wait_session() { return 0; }
   api_get() { printf 'x'; }
-  last_assistant_text() { printf 'done at /workspace/acme-1/ branch opencode/t1'; }
+  last_assistant_text() { printf 'done at /workspace/acme-1/\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }
   out="$(do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" 2>/dev/null)"
   code=$?
   [ "$code" -eq 0 ] && [ "$out" = "sess-rel-2 /workspace/acme-1" ]
@@ -1372,7 +1372,7 @@ set +e
   send_prompt() { return 0; }
   wait_session() { return 0; }
   api_get() { printf 'x'; }
-  last_assistant_text() { printf 'at /workspace/other-9 branch opencode/t1'; }
+  last_assistant_text() { printf 'at /workspace/other-9\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }
   do_prepare_maindir "/workspace/acme-1" "t1" "" "opencode-go/minimax-m3.1-flash" "" >/dev/null 2>&1
 ); code=$?
 set -e
@@ -1456,7 +1456,7 @@ check "push-title-format" \
   "build(t1): fix login"
 check "push-prompt-exact" \
   "$(push_prompt_of t1 build "fix login")" \
-  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and reply exactly no changes. After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and reply exactly BLOCKED secret instead of committing or pushing. Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and reply exactly BLOCKED wrong branch. Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Reply with two lines: the branch and the new commit SHA (full 40 characters from git rev-parse HEAD).'
+  'On branch opencode/t1: stage all changes (git add -A). If git status --porcelain is empty, do nothing and finish with final line SABO_RESULT status=blocked reason=no-changes (nothing after the final line). After staging, scan the staged diff (git diff --cached) for secrets: if scripts/check-brief-secrets.sh exists in the repo run it against the staged diff; otherwise check for token-like strings, private keys, and staged .env files; if anything looks like a secret, reset staging and finish with final line SABO_RESULT status=blocked reason=secret instead of committing or pushing (nothing after the final line). Check the current branch (git branch --show-current): if it is not opencode/t1, or is dev, main, or production, do not commit or push and finish with final line SABO_RESULT status=blocked reason=wrong-branch (nothing after the final line). Otherwise commit with message "build(t1): fix login" and run git push origin opencode/t1. Never use --force or --force-with-lease. Do not merge, do not tag, never use base production. Your final line must be exactly SABO_RESULT status=done branch=opencode/t1 sha=<full 40-character HEAD SHA from git rev-parse HEAD>; nothing after the final line. On refusal the final line is instead SABO_RESULT status=blocked reason=<single-token-no-spaces> as specified above; nothing after it.'
 case "$(push_prompt_of t1 build "x")" in
   *git\ push\ origin\ opencode/t1*) check "push-prompt-push-intent" "yes" "yes" ;;
   *) check "push-prompt-push-intent" "$(push_prompt_of t1 build "x")" "*git push origin opencode/t1*" ;;
@@ -1474,7 +1474,7 @@ case "$push_refuse_prompt" in
   *dev*main*production*) has_branches=yes ;; *) has_branches=no ;;
 esac
 case "$push_refuse_prompt" in
-  *no\ changes*) has_nochanges=yes ;; *) has_nochanges=no ;;
+  *reason=no-changes*) has_nochanges=yes ;; *) has_nochanges=no ;;
 esac
 check "push-prompt-refuses-branches-and-empty" "$has_branches+$has_nochanges" "yes+yes"
 set +e
@@ -1504,26 +1504,32 @@ pr_base_check production >/dev/null 2>&1; code=$?
 set -e
 check "pr-base-production-refused" "$code" "64"
 check "push-classify-pushed" \
-  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01')" t1)" \
+  "$(classify_push_reply "$(printf 'pushed it\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
   "pushed"
 check "push-classify-refusal-mentions-branch" \
   "$(classify_push_reply "refusing to push opencode/t1 abcdef0123456789abcdef0123456789abcdef01" t1)" \
   "unknown"
 check "push-classify-short-sha-not-pushed" \
-  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0')" t1)" \
+  "$(classify_push_reply "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0" t1)" \
   "unknown"
 check "push-classify-no-changes" \
-  "$(classify_push_reply "no changes" t1)" \
+  "$(classify_push_reply "SABO_RESULT status=blocked reason=no-changes" t1)" \
   "no-changes"
 check "push-classify-blocked" \
-  "$(classify_push_reply "BLOCKED wrong branch" t1)" \
+  "$(classify_push_reply "SABO_RESULT status=blocked reason=wrong-branch" t1)" \
   "blocked"
+check "push-classify-prose-blocked-word-ignored" \
+  "$(classify_push_reply "BLOCKED wrong branch, the old prose token" t1)" \
+  "unknown"
 check "push-classify-unknown-no-branch" \
   "$(classify_push_reply "all done, nothing here" t1)" \
   "unknown"
 check "push-sha-extract" \
-  "$(push_sha_of "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01")" \
+  "$(push_sha_of "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01")" \
   "abcdef0123456789abcdef0123456789abcdef01"
+check "push-sha-prose-not-extracted" \
+  "$(push_sha_of "branch opencode/t1 sha abcdef0123456789abcdef0123456789abcdef01")" \
+  ""
 # --no-push is accepted at the gate stage (exit 2 = password missing).
 set +e
 out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent bash "$HERE/remote-opencode-exec.sh" run owner/repo --ticket t1 --no-push --model opencode-go/minimax-m3.1-flash -- "do it" 2>&1)"; code=$?
@@ -1613,7 +1619,7 @@ run_push_state="$(mktemp -d)"
   api_get() { printf '{}'; }
   last_assistant_text() {
     if grep -q "stage all changes" "$RUN_WT_STATE/prompts.txt" 2>/dev/null; then
-      printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'
+      printf 'BLOCKED was avoided, push landed\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'
     else
       printf 'did the work'
     fi
@@ -1666,7 +1672,7 @@ run_nc_state="$(mktemp -d)"
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'no changes'; }
+  do_push_commit() { printf 'SABO_RESULT status=blocked reason=no-changes'; }
   pr_url_for_head() { printf 'SHOULD-NOT-CHECK'; return 0; }
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
 ); code=$?
@@ -1696,7 +1702,7 @@ set +e
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'something without the branch token'; }
+  do_push_commit() { printf 'SABO_RESULT status=blocked reason=secret'; }
   out_tmp="$(mktemp)"
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
   code=$?
@@ -1712,10 +1718,13 @@ set +e
 # Round 2: remote-verified push, dev-only PR reuse, wrapper branch
 # enforcement, re-run-safe prep.
 check "push-classify-pushed-then-no-changes" \
-  "$(classify_push_reply "$(printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01\nno changes')" t1)" \
+  "$(classify_push_reply "$(printf 'no changes was considered earlier\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
+  "pushed"
+check "push-classify-marker-wins-over-prose-blocked" \
+  "$(classify_push_reply "$(printf 'BLOCKED was avoided; branch opencode/t1 pushed\nSABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01')" t1)" \
   "pushed"
 check "push-classify-exact-no-changes-trimmed" \
-  "$(classify_push_reply "  No Changes  " t1)" \
+  "$(classify_push_reply "$(printf 'tidy tree\nSABO_RESULT status=blocked reason=no-changes')" t1)" \
   "no-changes"
 check "push-classify-no-changes-period-not-exact" \
   "$(classify_push_reply "no changes." t1)" \
@@ -1767,7 +1776,7 @@ set +e
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'opencode/t1\nabcdef0123456789abcdef0123456789abcdef01'; }
+  do_push_commit() { printf 'SABO_RESULT status=done branch=opencode/t1 sha=abcdef0123456789abcdef0123456789abcdef01'; }
   remote_sha_of() { printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'; }
   out_tmp="$(mktemp)"
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
@@ -1815,7 +1824,7 @@ set +e
   api_get() { printf '{}'; }
   last_assistant_text() { printf 'work done'; }
   fetch_diff() { printf ''; }
-  do_push_commit() { printf 'branch opencode/other\nabcdef0123456789abcdef0123456789abcdef01'; }
+  do_push_commit() { printf 'SABO_RESULT status=done branch=opencode/other sha=abcdef0123456789abcdef0123456789abcdef01'; }
   remote_sha_of() { printf 'abcdef0123456789abcdef0123456789abcdef01'; }
   out_tmp="$(mktemp)"
   cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$out_tmp" 2>&1
@@ -1838,14 +1847,14 @@ case "$(maindir_prompt_of abc123 "release/1.2")" in
   *) check "prep-rerun-allowed-ref" "$(maindir_prompt_of abc123 "release/1.2")" "*refs/remotes/origin/... exists*proceed to safe-attach*" ;;
 esac
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED branch has commits"*) check "prep-rerun-keeps-blocked-commits" "yes" "yes" ;;
-  *) check "prep-rerun-keeps-blocked-commits" "$(maindir_prompt_of abc123 "")" "*BLOCKED branch has commits*" ;;
+  *"status=blocked reason=branch-has-commits"*) check "prep-rerun-keeps-blocked-commits" "yes" "yes" ;;
+  *) check "prep-rerun-keeps-blocked-commits" "$(maindir_prompt_of abc123 "")" "*status=blocked reason=branch-has-commits*" ;;
 esac
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED dirty"*) _dirty=yes ;; *) _dirty=no ;;
+  *"status=blocked reason=dirty"*) _dirty=yes ;; *) _dirty=no ;;
 esac
 case "$(maindir_prompt_of abc123 "")" in
-  *"BLOCKED wrong base"*) _wrongbase=yes ;; *) _wrongbase=no ;;
+  *"status=blocked reason=wrong-base"*) _wrongbase=yes ;; *) _wrongbase=no ;;
 esac
 check "prep-rerun-keeps-protections" "$_dirty+$_wrongbase" "yes+yes"
 
@@ -2461,6 +2470,442 @@ case "$(cat "$risk_state/out.txt" 2>/dev/null)" in
 esac
 rm -rf "$risk_state"
 rm -rf "$risk_gh_dir"
+
+# 39. Interrupt on timeout/abort + SABO_RESULT final-line protocol
+# (audit-p0 G6 / P0-4, E2/E3/C3): strict marker parsing, transcript hard
+# error with no marker, interrupt-then-verify on timeout and on the
+# pending-permission abort path, and the hard max session age cap.
+g6_sha='abcdef0123456789abcdef0123456789abcdef01'
+check "g6-parse-done" \
+  "$(parse_final_result "$(printf 'prose line\nSABO_RESULT status=done branch=opencode/t1 sha=%s' "$g6_sha")")" \
+  "status=done branch=opencode/t1 sha=$g6_sha"
+check "g6-parse-blocked" \
+  "$(parse_final_result "SABO_RESULT status=blocked reason=dirty")" \
+  "status=blocked reason=dirty"
+check "g6-parse-scans-from-end" \
+  "$(parse_final_result "$(printf 'SABO_RESULT status=blocked reason=secret\nSABO_RESULT status=done branch=opencode/t1 sha=%s' "$g6_sha")")" \
+  "status=done branch=opencode/t1 sha=$g6_sha"
+check "g6-parse-last-marker-wins" \
+  "$(parse_final_result "$(printf 'SABO_RESULT status=done branch=opencode/t1 sha=%s\nSABO_RESULT status=blocked reason=secret' "$g6_sha")")" \
+  "status=blocked reason=secret"
+set +e
+parse_final_result "SABO_RESULT status=done branch=opencode/t1 sha=abcdef0" >/dev/null 2>&1; code=$?
+set -e
+check "g6-parse-malformed-short-sha-rejected" "$code" "1"
+set +e
+parse_final_result "SABO_RESULT status=done branch=opencode/t1 sha=$g6_sha extra" >/dev/null 2>&1; code=$?
+set -e
+check "g6-parse-malformed-extra-token-rejected" "$code" "1"
+set +e
+parse_final_result "SABO_RESULT status=done sha=$g6_sha branch=opencode/t1" >/dev/null 2>&1; code=$?
+set -e
+check "g6-parse-malformed-wrong-order-rejected" "$code" "1"
+set +e
+parse_final_result "prose only, BLOCKED mentioned, no marker" >/dev/null 2>&1; code=$?
+set -e
+check "g6-parse-prose-only-rejected" "$code" "1"
+check "g6-max-session-cap-wins" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 7200)" \
+  "3600"
+check "g6-max-session-caller-smaller-wins" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 5)" \
+  "5"
+check "g6-max-session-default-cap" \
+  "$(unset OPENCODE_RUNNER_MAX_SESSION_SEC; effective_timeout_for 7200)" \
+  "3600"
+case "$(usage 2>&1)" in
+  *"OPENCODE_RUNNER_MAX_SESSION_SEC"*) check "g6-usage-documents-max-session-sec" "yes" "yes" ;;
+  *) check "g6-usage-documents-max-session-sec" "missing" "OPENCODE_RUNNER_MAX_SESSION_SEC" ;;
+esac
+if grep -vE '^[[:space:]]*#' "$HERE/remote-opencode-exec.sh" | grep -q '\*BLOCKED\*'; then
+  check "g6-no-blocked-substring-classify" "present" "absent"
+else
+  check "g6-no-blocked-substring-classify" "absent" "absent"
+fi
+
+# Timeout fixture: interrupt POST is sent, then the session state is
+# verified with a GET, and the return stays the timeout code (1).
+set +e
+g6_tmp="$(mktemp -d)"
+g6_log="$g6_tmp/stub.log"
+: >"$g6_log"
+out="$(
+  api_post() { printf 'POST %s\n' "$1" >>"$g6_log"; case "$1" in *"/interrupt") return 0 ;; *) return 1 ;; esac; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6_log"
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      "/api/session/sess-g6-timeout") printf '{"status":"idle"}' ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-g6-timeout" 2>&1
+)"; code=$?
+set -e
+check "g6-timeout-returns-nonzero" "$code" "1"
+case "$(cat "$g6_log")" in
+  *"POST /api/session/sess-g6-timeout/interrupt"*"GET /api/session/sess-g6-timeout"*) check "g6-timeout-interrupts-then-verifies" "yes" "yes" ;;
+  *) check "g6-timeout-interrupts-then-verifies" "$(cat "$g6_log")" "*POST interrupt*GET session*" ;;
+esac
+case "$out" in
+  *"interrupt sent but session still running"*) check "g6-timeout-idle-no-still-running" "printed" "absent" ;;
+  *) check "g6-timeout-idle-no-still-running" "absent" "absent" ;;
+esac
+
+# Interrupt succeeded but the session is still running: loud, still 1.
+set +e
+out="$(
+  api_post() { case "$1" in *"/interrupt") return 0 ;; *) return 1 ;; esac; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      "/api/session/sess-g6-still") printf '{"status":"running"}' ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-g6-still" 2>&1
+)"; code=$?
+set -e
+check "g6-still-running-returns-nonzero" "$code" "1"
+case "$out" in
+  *"interrupt sent but session still running"*"sess-g6-still"*) check "g6-still-running-loud" "yes" "yes" ;;
+  *) check "g6-still-running-loud" "$out" "*interrupt sent but session still running*sess-g6-still*" ;;
+esac
+
+# Interrupt endpoint itself fails: loud, and never converted to success.
+set +e
+out="$(
+  api_post() { return 1; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      "/api/session/sess-g6-intfail") printf '{"status":"running"}' ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 wait_session "sess-g6-intfail" 2>&1
+)"; code=$?
+set -e
+check "g6-interrupt-failure-still-nonzero" "$code" "1"
+case "$out" in
+  *"interrupt call failed"*"sess-g6-intfail"*) check "g6-interrupt-failure-loud" "yes" "yes" ;;
+  *) check "g6-interrupt-failure-loud" "$out" "*interrupt call failed*sess-g6-intfail*" ;;
+esac
+
+# Abort path (pending permission): interrupt-then-verify, return stays 2.
+set +e
+g6_abort_log="$g6_tmp/abort.log"
+: >"$g6_abort_log"
+out="$(
+  api_post() { printf 'POST %s\n' "$1" >>"$g6_abort_log"; case "$1" in *"/interrupt") return 0 ;; *) return 1 ;; esac; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6_abort_log"
+    case "$1" in
+      */permission) cat "$FIX/permission-pending.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      "/api/session/sess-g6-abort") printf '{"status":"idle"}' ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=1 POLL_INTERVAL=0 wait_session "sess-g6-abort" 2>&1
+)"; code=$?
+set -e
+check "g6-abort-returns-2" "$code" "2"
+case "$(cat "$g6_abort_log")" in
+  *"POST /api/session/sess-g6-abort/interrupt"*"GET /api/session/sess-g6-abort"*) check "g6-abort-interrupts-then-verifies" "yes" "yes" ;;
+  *) check "g6-abort-interrupts-then-verifies" "$(cat "$g6_abort_log")" "*POST interrupt*GET session*" ;;
+esac
+
+# Hard max session age caps the wait deadline even with a larger caller
+# timeout (poll receives the capped remaining budget).
+set +e
+captured_eff="$(
+  # shellcheck disable=SC2034 # consumed by effective_timeout_for in the sourced script
+  OPENCODE_RUNNER_MAX_SESSION_SEC=3600
+  api_post() { return 1; }
+  api_get() { printf '{"status":"idle"}'; }
+  poll_for_reply() { printf '%s' "${2:-UNSET}"; return 1; }
+  WAIT_TIMEOUT=7200 POLL_INTERVAL=0 wait_session "sess-g6-cap" 2>/dev/null
+)"; code=$?
+set -e
+case "$captured_eff" in
+  3600|3599) check "g6-wait-caps-deadline-at-max-session" "yes" "yes" ;;
+  *) check "g6-wait-caps-deadline-at-max-session" "$captured_eff" "3600-or-3599" ;;
+esac
+
+# Malformed marker through require_final_result: hard error, distinct
+# message, transcript saved with the full reply text.
+g6_req_state="$(mktemp -d)"
+g6_malformed="$(printf 'words before\nSABO_RESULT status=done branch=opencode/t9 sha=abcdef0')"
+set +e
+out="$(OPENCODE_EXEC_STATE="$g6_req_state" require_final_result "$g6_malformed" "t9" "sess-req" 2>&1)"; code=$?
+set -e
+check "g6-malformed-require-nonzero" "$code" "1"
+case "$out" in
+  *"no machine final line"*"$g6_req_state/t9-transcript.txt"*) check "g6-malformed-require-names-transcript" "yes" "yes" ;;
+  *) check "g6-malformed-require-names-transcript" "$out" "*no machine final line*$g6_req_state/t9-transcript.txt*" ;;
+esac
+check "g6-malformed-transcript-content" "$(cat "$g6_req_state/t9-transcript.txt")" "$g6_malformed"
+
+# Fetch site: marker done yields the path; prose-only is a hard error
+# with a transcript named by session.
+set +e
+out="$(
+  create_session() { printf 'sess-fetch-g6'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'ignored'; }
+  last_assistant_text() { printf 'cloned /workspace/owner_repo-9\nSABO_RESULT status=done branch=main sha=abcdef0123456789abcdef0123456789abcdef01'; }
+  do_fetch_repo "owner/repo" "" "opencode-go/minimax-m3.1-flash" "" 2>/dev/null
+)"; code=$?
+set -e
+check "g6-fetch-marker-done-exit-zero" "$code" "0"
+check "g6-fetch-marker-done-path" "$out" "sess-fetch-g6 /workspace/owner_repo-9"
+g6_fetch_state="$(mktemp -d)"
+g6_fetch_prose='cloned /workspace/x but a BLOCKED word in prose'
+set +e
+out="$(
+  export OPENCODE_EXEC_STATE="$g6_fetch_state"
+  create_session() { printf 'sess-fetch-prose'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf 'ignored'; }
+  last_assistant_text() { printf '%s' "$g6_fetch_prose"; }
+  do_fetch_repo "owner/repo" "" "opencode-go/minimax-m3.1-flash" "" 2>&1
+)"; code=$?
+set -e
+check "g6-fetch-prose-only-nonzero" "$code" "1"
+case "$out" in
+  *"no machine final line"*"$g6_fetch_state/sess-fetch-prose-transcript.txt"*) check "g6-fetch-prose-only-names-transcript" "yes" "yes" ;;
+  *) check "g6-fetch-prose-only-names-transcript" "$out" "*no machine final line*sess-fetch-prose-transcript.txt*" ;;
+esac
+check "g6-fetch-prose-transcript-content" "$(cat "$g6_fetch_state/sess-fetch-prose-transcript.txt")" "$g6_fetch_prose"
+
+# Push site, prose-only reply (mentions the blocked word, branch and a
+# sha but has no marker): hard error, transcript saved, no PR success.
+set +e
+g6_run_state="$(mktemp -d)"
+g6_push_prose='prose only BLOCKED mention with opencode/t1 and abcdef0123456789abcdef0123456789abcdef01 but no marker'
+(
+  export OPENCODE_EXEC_STATE="$g6_run_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { printf '%s' "$7" >"$g6_run_state/reason.txt"; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf '%s' "$g6_push_prose"; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$g6_run_state/out.txt" 2>&1
+  printf '%s' "$?" >"$g6_run_state/code.txt"
+); code="$(cat "$g6_run_state/code.txt")"
+set -e
+check "g6-push-prose-only-nonzero" "$code" "1"
+case "$(cat "$g6_run_state/out.txt")" in
+  *"no machine final line"*"$g6_run_state/t1-transcript.txt"*) check "g6-push-prose-only-names-transcript" "yes" "yes" ;;
+  *) check "g6-push-prose-only-names-transcript" "$(cat "$g6_run_state/out.txt")" "*no machine final line*t1-transcript.txt*" ;;
+esac
+check "g6-push-prose-transcript-content" "$(cat "$g6_run_state/t1-transcript.txt")" "$g6_push_prose"
+check "g6-push-prose-logs-push-blocked" "$(cat "$g6_run_state/reason.txt")" "push-blocked"
+case "$(cat "$g6_run_state/out.txt")" in
+  *"PR https"*) check "g6-push-prose-no-pr-success" "printed" "absent" ;;
+  *) check "g6-push-prose-no-pr-success" "absent" "absent" ;;
+esac
+
+# Push site, marker blocked: blocked outcome, no push success recorded,
+# and no transcript (a strict marker was present).
+set +e
+g6_blk_state="$(mktemp -d)"
+(
+  export OPENCODE_EXEC_STATE="$g6_blk_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { printf '%s' "$7" >"$g6_blk_state/reason.txt"; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'sess-1'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { printf ''; }
+  do_push_commit() { printf 'SABO_RESULT status=blocked reason=secret'; }
+  cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$g6_blk_state/out.txt" 2>&1
+  printf '%s' "$?" >"$g6_blk_state/code.txt"
+); code="$(cat "$g6_blk_state/code.txt")"
+set -e
+check "g6-push-marker-blocked-nonzero" "$code" "1"
+case "$(cat "$g6_blk_state/out.txt")" in
+  *"BLOCKED push"*) check "g6-push-marker-blocked-message" "yes" "yes" ;;
+  *) check "g6-push-marker-blocked-message" "$(cat "$g6_blk_state/out.txt")" "*BLOCKED push*" ;;
+esac
+check "g6-push-marker-blocked-logs-push-blocked" "$(cat "$g6_blk_state/reason.txt")" "push-blocked"
+case "$(cat "$g6_blk_state/out.txt")" in
+  *"PR https"*) check "g6-push-marker-blocked-no-pr-success" "printed" "absent" ;;
+  *) check "g6-push-marker-blocked-no-pr-success" "absent" "absent" ;;
+esac
+if [ -e "$g6_blk_state/t1-transcript.txt" ]; then
+  check "g6-push-marker-blocked-no-transcript" "present" "absent"
+else
+  check "g6-push-marker-blocked-no-transcript" "absent" "absent"
+fi
+rm -rf "$g6_tmp" "$g6_req_state" "$g6_fetch_state" "$g6_run_state" "$g6_blk_state"
+
+# 39b. Reviewer must-fix follow-ups (audit-p0 G6): strict last-non-empty-line
+# marker, decimal-safe timeout envs, interrupt on fallback polls.
+# Marker-not-last (prose after marker): refused + transcript hard error.
+g6b_state="$(mktemp -d)"
+g6b_notlast="$(printf 'prose before\nSABO_RESULT status=done branch=opencode/t1 sha=%s\nprose after marker' "$g6_sha")"
+set +e
+parse_final_result "$g6b_notlast" >/dev/null 2>&1; code=$?
+set -e
+check "g6b-marker-not-last-rejected" "$code" "1"
+set +e
+out="$(OPENCODE_EXEC_STATE="$g6b_state" require_final_result "$g6b_notlast" "t-notch" "sess-notch" 2>&1)"; code=$?
+set -e
+check "g6b-marker-not-last-require-nonzero" "$code" "1"
+case "$out" in
+  *"no machine final line"*"$g6b_state/t-notch-transcript.txt"*) check "g6b-marker-not-last-names-transcript" "yes" "yes" ;;
+  *) check "g6b-marker-not-last-names-transcript" "$out" "*no machine final line*$g6b_state/t-notch-transcript.txt*" ;;
+esac
+check "g6b-marker-not-last-transcript-content" "$(cat "$g6b_state/t-notch-transcript.txt")" "$g6b_notlast"
+
+# Marker inside a fenced block: the fence close is the last non-empty
+# line, so the marker does not count.
+g6b_fenced="$(printf '```\nSABO_RESULT status=done branch=opencode/t1 sha=%s\n```' "$g6_sha")"
+set +e
+parse_final_result "$g6b_fenced" >/dev/null 2>&1; code=$?
+set -e
+check "g6b-marker-in-fence-rejected" "$code" "1"
+
+# Marker last with trailing blank/CR-only lines (and CRLF marker): passes.
+check "g6b-marker-last-trailing-blanks-pass" \
+  "$(parse_final_result "$(printf 'prose\nSABO_RESULT status=blocked reason=dirty\n\n\r')")" \
+  "status=blocked reason=dirty"
+check "g6b-marker-last-crlf-pass" \
+  "$(parse_final_result "$(printf 'prose\nSABO_RESULT status=done branch=opencode/t1 sha=%s\r' "$g6_sha")")" \
+  "status=done branch=opencode/t1 sha=$g6_sha"
+
+# Decimal-safe numeric envs: leading zeros canonicalized (no octal trap);
+# a zero cap still falls back to 3600.
+check "g6b-env-cap-08-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=08 effective_timeout_for 600 2>/dev/null)" "8"
+check "g6b-env-cap-010-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=010 effective_timeout_for 600 2>/dev/null)" "10"
+check "g6b-env-want-08-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 08 2>/dev/null)" "8"
+check "g6b-env-want-010-normalized" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=3600 effective_timeout_for 010 2>/dev/null)" "10"
+check "g6b-env-cap-08-want-010-min" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=08 effective_timeout_for 010 2>/dev/null)" "8"
+check "g6b-env-cap-000-fallback-3600" \
+  "$(OPENCODE_RUNNER_MAX_SESSION_SEC=000 effective_timeout_for 7200 2>/dev/null)" "3600"
+check "g6b-env-poll-interval-08-normalized" \
+  "$(env OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_POLL_INTERVAL=08 bash -c 'source "$1/remote-opencode-exec.sh" >/dev/null 2>&1; printf "%s" "$POLL_INTERVAL"' _ "$HERE")" \
+  "8"
+check "g6b-env-wait-timeout-010-normalized" \
+  "$(env OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_WAIT_TIMEOUT=010 bash -c 'source "$1/remote-opencode-exec.sh" >/dev/null 2>&1; printf "%s" "$WAIT_TIMEOUT"' _ "$HERE")" \
+  "10"
+
+# Octal poll flow: WAIT_TIMEOUT=08 reaches poll with decimal 8 (no
+# arithmetic blowup in wait_session), poll timeout still interrupts.
+g6b_tmp="$(mktemp -d)"
+g6b_log="$g6b_tmp/octal.log"
+: >"$g6b_log"
+set +e
+out="$(
+  api_post() { printf 'POST %s\n' "$1" >>"$g6b_log"; case "$1" in *"/interrupt") return 0 ;; *) return 1 ;; esac; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6b_log"
+    case "$1" in
+      "/api/session/sess-octal") printf '{"status":"idle"}' ;;
+      *) cat "$FIX/permission-empty.json" ;;
+    esac
+  }
+  poll_for_reply() { printf 'POLL %s\n' "${2:-UNSET}" >>"$g6b_log"; return 1; }
+  WAIT_TIMEOUT=08 POLL_INTERVAL=0 wait_session "sess-octal" 2>&1
+)"; code=$?
+set -e
+check "g6b-octal-wait-timeout-code" "$code" "1"
+case "$(cat "$g6b_log")" in
+  *"POLL 8"*|*"POLL 7"*) check "g6b-octal-poll-receives-decimal-8" "yes" "yes" ;;
+  *) check "g6b-octal-poll-receives-decimal-8" "$(cat "$g6b_log")" "*POLL 8-or-7*" ;;
+esac
+case "$(cat "$g6b_log")" in
+  *"POST /api/session/sess-octal/interrupt"*) check "g6b-octal-poll-interrupt-flow" "yes" "yes" ;;
+  *) check "g6b-octal-poll-interrupt-flow" "$(cat "$g6b_log")" "*POST interrupt*" ;;
+esac
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/desc-order.json" ;;
+    esac
+  }
+  POLL_INTERVAL=0 poll_for_reply "sess-octal-poll" 08 >/dev/null 2>&1
+); code=$?
+set -e
+check "g6b-octal-poll-proceeds" "$code" "0"
+
+# Fallback poll (fetch site, representative; other sites code-uniform):
+# poll timeout (rc 1) interrupts BEFORE the unchanged die fallthrough.
+g6b_fb_log="$g6b_tmp/fallback.log"
+: >"$g6b_fb_log"
+set +e
+out="$(
+  create_session() { printf 'sess-fallback'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  poll_for_reply() { printf 'POLL %s\n' "$1" >>"$g6b_fb_log"; return 1; }
+  api_post() { printf 'POST %s\n' "$1" >>"$g6b_fb_log"; return 0; }
+  api_get() {
+    printf 'GET %s\n' "$1" >>"$g6b_fb_log"
+    case "$1" in
+      "/api/session/sess-fallback") printf '{"status":"idle"}' ;;
+      *) printf 'ignored' ;;
+    esac
+  }
+  last_assistant_text() { printf ''; }
+  do_fetch_repo "owner/repo" "" "opencode-go/minimax-m3.1-flash" "" 2>&1
+)"; code=$?
+set -e
+check "g6b-fallback-poll-timeout-still-dies-1" "$code" "1"
+case "$out" in
+  *"fetch: empty assistant reply (session sess-fallback)"*) check "g6b-fallback-poll-die-message-unchanged" "yes" "yes" ;;
+  *) check "g6b-fallback-poll-die-message-unchanged" "$out" "*fetch: empty assistant reply*sess-fallback*" ;;
+esac
+case "$(cat "$g6b_fb_log")" in
+  *"POST /api/session/sess-fallback/interrupt"*) check "g6b-fallback-poll-interrupts" "yes" "yes" ;;
+  *) check "g6b-fallback-poll-interrupts" "$(cat "$g6b_fb_log")" "*POST interrupt*" ;;
+esac
+if grep -q 'poll_for_reply "$sid" >/dev/null 2>&1 || true' "$HERE/remote-opencode-exec.sh"; then
+  check "g6b-no-swallowed-fallback-poll" "present" "absent"
+else
+  check "g6b-no-swallowed-fallback-poll" "absent" "absent"
+fi
+check "g6b-fallback-interrupt-sites-uniform" \
+  "$(grep -c 'interrupt_session_and_verify "$sid"' "$HERE/remote-opencode-exec.sh")" \
+  "6"
+rm -rf "$g6b_state" "$g6b_tmp"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
