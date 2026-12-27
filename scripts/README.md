@@ -4,7 +4,9 @@
 
 | Script | Purpose |
 |---|---|
-| `bootstrap.sh` | Clone/fetch all repos listed in `scripts/workspace.conf` (plain git clones, never submodules) |
+| `bootstrap.sh` | Clone/fetch all repos listed in `scripts/workspace.conf` (plain git clones, never submodules); then warn-only `doctor.sh` if present, informational `init.sh --dry-run` plan, next-step pointers |
+| `init.sh` | Non-interactive workspace init (`--dir`, `--dry-run`): detect child service repos, write `scripts/workspace.conf` (commented-form `# WORKSPACE_SLUG=<slug>` parsed by `conf-lib.sh`, `dir|remote` / `FILL` lines, `.bak` on change) + append child names to `.gitignore`; idempotent, never prompts |
+| `init.test.sh` | Offline tests for `init.sh` + bootstrap upgrade (tmp fixtures, local `file://` bare remote, dry-run/idempotency/`.bak` checks) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
 | `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout, safe-attach `opencode/<ticket>`, run `opencode run` with lane model |
 | `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch |
@@ -26,6 +28,9 @@
 | `stuck-detect.sh` | Zero-token `awk` stuck-loop scan `dispatch-log.tsv`: flag ticket+lane pairs repeated >= threshold (default 3) in last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%) |
 | `release-guard.sh` | Pre-transport release gate: verify `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, platform `dispatch-log.tsv` |
+| `check-brain-version.sh` | Brain-native version gate: `VERSION` matches `X.Y.Z` + first `CHANGELOG.md` version heading is `[Unreleased]` or exactly `VERSION` (`--version-file`/`--changelog` overrides; exit 0 ok / 1 mismatch / 2 usage-io fail-closed); rules in `docs/RELEASING.md` |
+| `check-skills-drift.sh` | Zero-token skills drift gate (CHECKS.md U15): `.agents/SKILL_SOURCES.md` parity vs skill dirs + row completeness (unverified license = WARN) + `.agents/skills/MANIFEST.sha256` hashes + orphan-file scan (`--root`/`CHECK_SKILLS_DRIFT_ROOT`, `--write-manifest` regenerates manifest; exit 0 clean / 1 drift / 2 usage-io fail-closed) |
+| `check-skills-drift.test.sh` | Offline tests for `check-skills-drift.sh` (tmp fixture roots: parity breaks, manifest mismatch/missing, orphan file, empty-license FAIL, unverified-license WARN, `--write-manifest` roundtrip, real-root pass) |
 | `pr-create.sh` | Create GitHub PR w/ fail-closed `## Agents & models` provenance footer incl. `- Role: build|designer|tester` (`--role`); enforce role path scope from `.opencode-scope.json` (path-scoped `--builder-dsh` for brain-only PRs) |
 | `pr-merge.sh` | Merge dev PR after review: enforce role scope, stamp Reviewer, refuse `production` base/bases outside `PR_MERGE_ALLOWED_BASES` (default `dev`), race-guard head SHA |
 | `role-scope.sh` | Shared role scope library: `build|designer|tester` glob matching, fail-closed config checks, verdict-ledger lookup for audit-confirmed test bugs (`role_scope_offenders`) |
@@ -44,9 +49,61 @@
 | `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
+| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
+| `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
+| `demo.sh` | Deterministic offline two-repo demo (`examples/demo-platform/`, `--keep-workdir`): REAL init/intake/preflight/critic/site-build steps, STUB-labelled dispatch one-line fix; no network/keys/model calls |
+| `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
+| `sabo` | SABO (Super Agent Brain Orchestrating) front-door wrapper only — `version` prints `VERSION`, `init`/`doctor`/`demo` exec `scripts/<name>.sh` with verbatim arg passthrough, `help`/`-h`/`--help` usage; no logic, no installer (clone-local `./scripts/sabo`, optional symlink `ln -s <clone>/scripts/sabo ~/bin/sabo`); symlink-safe ROOT via `readlink -f` |
+| `sabo.test.sh` | Offline tests for `sabo` (version == `VERSION`, help strings, no-args/unknown exit 2, `doctor --json` passthrough parse, `init --dry-run` plan markers, symlink `version`) |
 | `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
+| `generate-suite-list.sh` | Emit generated offline-suite table (same discovery as `run-tests.sh`: explicit `check-model-routing.sh` + `scripts/*.test.sh` `scripts/test-*.sh` `scripts/tests/test-*.sh` globs; purpose = first sentence of joined first 3 header comment lines, fallback basename); stdout = section, `--write` replaces between `<!-- BEGIN GENERATED SUITES -->`/`<!-- END GENERATED SUITES -->` in this file |
+| `generate-suite-list.test.sh` | Offline drift guard for `generate-suite-list.sh` (committed section == generator output, `--write` round-trip, unknown-arg/empty-discovery fail loud) |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
+
+## Offline suites (generated)
+
+Generated by `scripts/generate-suite-list.sh` (same discovery as `run-tests.sh`). Do not edit rows by hand — run `bash scripts/generate-suite-list.sh --write`. Drift guard: `scripts/generate-suite-list.test.sh`.
+
+<!-- BEGIN GENERATED SUITES -->
+| Suite | Purpose |
+|---|---|
+| `scripts/check-model-routing.sh` | Validate model routing files for both seats. |
+| `scripts/audit-lane-dispatch.test.sh` | Offline tests for scripts/audit-lane-dispatch.sh. |
+| `scripts/auto-merge-deps.test.sh` | Offline tests for scripts/auto-merge-deps.sh (A3). |
+| `scripts/autoclose-info-tickets.test.sh` | Offline tests for scripts/autoclose-info-tickets.py (A4). |
+| `scripts/check-adr-refs.test.sh` | Offline test: stale ADR-0xx references never come back; zero-worktree ADR is ADR-009 everywhere. |
+| `scripts/check-brain-version.test.sh` | Tests for scripts/check-brain-version.sh. |
+| `scripts/check-brief-risk.test.sh` | Tests for scripts/check-brief-risk.sh. |
+| `scripts/check-brief-secrets.test.sh` | Tests for scripts/check-brief-secrets.sh. |
+| `scripts/check-model-routing.test.sh` | Offline tests for scripts/check-model-routing.sh. |
+| `scripts/check-skills-drift.test.sh` | Offline tests for scripts/check-skills-drift.sh. |
+| `scripts/condense-context.test.sh` | Offline tests for scripts/condense-context.sh: local files only, no network. |
+| `scripts/demo.test.sh` | Offline tests for scripts/demo.sh: run it twice (determinism), assert step markers + honesty labels, fail-then-pass evidence, <60s runtime. |
+| `scripts/digest.test.sh` | Offline tests for scripts/digest.sh: DSH_BIN stub only (no dsh, no network). |
+| `scripts/dispatch-guard.test.sh` | Offline tests for scripts/dispatch-guard.sh. |
+| `scripts/doctor.test.sh` | Offline tests for scripts/doctor.sh: PATH-shim fake binaries only (no real dsh/opencode, no network). |
+| `scripts/executor-preflight.test.sh` | Tests for scripts/executor-preflight.sh. |
+| `scripts/generate-suite-list.test.sh` | Offline tests for scripts/generate-suite-list.sh. |
+| `scripts/init.test.sh` | Offline tests for scripts/init.sh + bootstrap.sh upgrade: local tmp fixtures only, no network (fake remotes never contacted; bootstrap uses a local file:// bare remote). |
+| `scripts/opencode-exec.test.sh` | Offline tests for scripts/opencode-exec.sh using a stub OPENCODE_BIN. |
+| `scripts/pr-notify.test.sh` | Offline tests for scripts/pr-notify.sh: GH_AGENT stub + ticket.py stub. |
+| `scripts/queue-pump.test.sh` | Offline tests for scripts/queue-pump.sh. |
+| `scripts/quota-meter.test.sh` | Offline tests for scripts/quota-meter.sh: stub curl only (no network). |
+| `scripts/release-guard.test.sh` | Fixture matrix for scripts/release-guard.sh. |
+| `scripts/repo-queue.test.sh` | Offline tests for scripts/repo-queue.sh. |
+| `scripts/role-scope.test.sh` | Offline tests for scripts/role-scope.sh (path-scope gate library). |
+| `scripts/sabo.test.sh` | Offline tests for scripts/sabo: version/help/exit codes, init/doctor passthrough, and ROOT resolution through a symlink. |
+| `scripts/secret-registry.test.sh` | Offline tests for scripts/secret-registry.sh. |
+| `scripts/stuck-detect.test.sh` | Offline tests for scripts/stuck-detect.sh. |
+| `scripts/test-executor-mode.sh` | Offline tests for executor-mode.sh. |
+| `scripts/test-pr-provenance.sh` | Offline tests for pr-create.sh gate, pr-merge.sh, check-pr-provenance.sh. |
+| `scripts/test-remote-opencode-exec.sh` | Offline fixture tests for remote-opencode-exec.sh. |
+| `scripts/tests/test-opencode-exec-lock.sh` | Tests for the single-local OS lock in scripts/opencode-exec.sh. |
+| `scripts/tests/test-orchestrator-guard.sh` | Tests for scripts/orchestrator-governor.sh and scripts/orchestrator-jobs.sh. |
+| `scripts/ticket-lib.test.sh` | Offline tests for scripts/ticket_lib.py notify-token handling. |
+| `scripts/tickets-remind.test.sh` | Offline tests for scripts/tickets_remind.py: unsent->open transition, one 24h reminder (idempotent), 72h stale transition, answered/closed tickets get nothing. |
+<!-- END GENERATED SUITES -->
 
 ## Running the offline test suite
 
@@ -83,4 +140,8 @@ bash scripts/audit-lane-dispatch.test.sh
 bash scripts/quota-meter.test.sh
 bash scripts/pr-notify.test.sh
 bash scripts/digest.test.sh
+bash scripts/doctor.test.sh
+bash scripts/check-brain-version.test.sh
+bash scripts/demo.test.sh
+bash scripts/sabo.test.sh
 ```

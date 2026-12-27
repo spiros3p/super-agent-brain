@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Create a PR and append the agents/models provenance footer.
 # Usage: pr-create.sh --repo owner/repo --base dev --head opencode/x \
 #   --title "..." --body "..." [--reviewer "..."] [--role build|designer|tester]
@@ -13,7 +13,8 @@
 # non-regular modes fail closed).
 # Anything else fails closed. File lists use -z/NUL output with CR/newline
 # refused before newline-splitting (fail closed).
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/brain-builder-scope.sh"

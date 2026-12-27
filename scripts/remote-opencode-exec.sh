@@ -709,6 +709,14 @@ check_blocked_requests() {
     echo "remote-opencode-exec: session $sid form check failed (endpoint error)" >&2
     return 1
   fi
+  if [ -z "$(printf '%s' "$perm_raw" | tr -d '[:space:]')" ]; then
+    echo "remote-opencode-exec: session $sid permission check failed (empty response)" >&2
+    return 1
+  fi
+  if [ -z "$(printf '%s' "$form_raw" | tr -d '[:space:]')" ]; then
+    echo "remote-opencode-exec: session $sid form check failed (empty response)" >&2
+    return 1
+  fi
   if ! printf '%s' "$perm_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
     echo "remote-opencode-exec: session $sid permission check failed (invalid response)" >&2
     return 1
@@ -1335,7 +1343,12 @@ cmd_review_handoff() {
   if raw="$(fetch_diff "$dir" 2>/dev/null)"; then
     printf '\n=== diff (session %s) ===\n%s\n' "$sid" "$raw"
   else
+    # Fail closed (productize review fix4): the final reply above is
+    # printed first for diagnosis, but a handoff without its diff is not
+    # a success - exit nonzero naming session+dir and do NOT print the
+    # local-apply template as if handing off a usable diff.
     echo "remote-opencode-exec: diff unavailable for $dir (session $sid)" >&2
+    return 1
   fi
   cat <<EOF
 

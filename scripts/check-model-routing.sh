@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Validate model routing files for both seats. Fails on stale effort values,
 # illegal lanes, or a same-family default reviewer.
+# Network probe lives here (not doctor): opt-in ALLOW_NETWORK=1 only; unset
+# or !=1 keeps the offline path byte-identical. Probe endpoint overrides
+# (test seam): CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO, CHECK_MODEL_ROUTING_PROBE_NVIDIA,
+# CHECK_MODEL_ROUTING_PROBE_OPENCODE.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh
@@ -197,11 +201,17 @@ else:
             col[name] = rows[hrow].index(name)
         else:
             bad.append("table/lane mismatch: ROUTING.md routing table column missing: " + name)
+rslugs = set()
 if len(col) == len(COLS):
     for c in rows[hrow + 1:]:
         role = c[col["Role"]] if col["Role"] < len(c) else ""
         if role == "Role":
             continue
+        for _name in ("Default", "Fallback 1"):
+            _idx = col[_name]
+            _want = seat(c[_idx]) if _idx < len(c) else None
+            if _want is not None:
+                rslugs.add(_want[0])
         # dsh-seat rows have no opencode lane files; nothing to compare.
         if col["Seat / agent"] < len(c) and c[col["Seat / agent"]] == "dsh":
             continue
@@ -229,6 +239,94 @@ for role, files in LANES.items():
     if role not in seen:
         bad.append("table/lane mismatch: %s: no row in ROUTING.md routing table" % role)
 
+# Verified-minimal profile invariant: section exists, covers exactly the
+# routing-table lanes (non-dsh rows in `seen`), every row's minimal model is
+# the dsh orchestrator model. Missing section/row or mismatch = fail.
+PROFILE_MODEL = "opencode-go/deepseek-v4.1-flash"
+phead = next((n for n, l in enumerate(lines) if l.strip() == "## Verified-minimal profile"), None)
+if phead is None:
+    bad.append("verified-minimal profile: ROUTING.md section '## Verified-minimal profile' not found")
+else:
+    prows = []
+    for line in lines[phead + 1:]:
+        if line.startswith("## "):
+            break
+        if line.startswith("|"):
+            c = cells(line)
+            if any(c) and set("".join(c)) - set("-: "):
+                prows.append(c)
+    phrow = next((n for n, c in enumerate(prows) if c and c[0] == "Lane"), None)
+    pcol = {}
+    if phrow is None:
+        bad.append("verified-minimal profile: table header row (column Lane) not found")
+    else:
+        for name in ("Lane", "Minimal model"):
+            if name in prows[phrow]:
+                pcol[name] = prows[phrow].index(name)
+            else:
+                bad.append("verified-minimal profile: table column missing: " + name)
+    if len(pcol) == 2:
+        pseen = set()
+        for c in prows[phrow + 1:]:
+            lane_name = c[pcol["Lane"]] if pcol["Lane"] < len(c) else ""
+            if lane_name == "Lane":
+                continue
+            if lane_name == "Model slug":
+                break
+            if lane_name in pseen:
+                bad.append("verified-minimal profile: duplicate lane row: " + lane_name)
+                continue
+            pseen.add(lane_name)
+            cell = c[pcol["Minimal model"]] if pcol["Minimal model"] < len(c) else ""
+            m = re.match(r"^`([^`]+)`$", cell)
+            if m is None:
+                bad.append("verified-minimal profile: %s: Minimal model cell not backtick-quoted slug: %s" % (lane_name, cell))
+            elif m.group(1) != PROFILE_MODEL:
+                bad.append("verified-minimal profile: %s: Minimal model must be %s (got %s)" % (lane_name, PROFILE_MODEL, m.group(1)))
+        for lane_name in sorted(seen - pseen):
+            bad.append("verified-minimal profile: missing lane row: " + lane_name)
+        for lane_name in sorted(pseen - seen):
+            bad.append("verified-minimal profile: lane not in routing table: " + lane_name)
+
+    # Per-slug verification table (same section): header row Model slug,
+    # covers every distinct routing-table slug exactly once, status restricted.
+    vrow = next((n for n, c in enumerate(prows) if c and c[0] == "Model slug"), None)
+    if vrow is None:
+        bad.append("profile-verification: ROUTING.md verification table header row (column Model slug) not found")
+    else:
+        vcol = {}
+        for name in ("Model slug", "Status"):
+            if name in prows[vrow]:
+                vcol[name] = prows[vrow].index(name)
+            else:
+                bad.append("profile-verification: table column missing: " + name)
+        if len(vcol) == 2:
+            vseen = set()
+            vverified = set()
+            for c in prows[vrow + 1:]:
+                slug_cell = c[vcol["Model slug"]] if vcol["Model slug"] < len(c) else ""
+                if slug_cell == "Model slug":
+                    continue
+                m = re.match(r"^`([^`]+)`$", slug_cell)
+                slug = m.group(1) if m else slug_cell
+                if slug in vseen:
+                    bad.append("profile-verification: duplicate slug row: " + slug)
+                    continue
+                vseen.add(slug)
+                status = c[vcol["Status"]] if vcol["Status"] < len(c) else ""
+                if status not in ("verified", "unverified"):
+                    bad.append("profile-verification: %s: status must be verified|unverified (got %s)" % (slug, status))
+                elif status == "verified":
+                    vverified.add(slug)
+                    if slug != PROFILE_MODEL:
+                        bad.append("profile-verification: %s: status verified allowed only for minimal-profile slug %s" % (slug, PROFILE_MODEL))
+            for slug in sorted(rslugs - vseen):
+                bad.append("profile-verification: missing slug row: " + slug)
+            for slug in sorted(vseen - rslugs):
+                bad.append("profile-verification: slug not in routing table: " + slug)
+            if PROFILE_MODEL in rslugs and PROFILE_MODEL not in vverified:
+                bad.append("profile-verification: %s: status must be verified (minimal-profile slug)" % PROFILE_MODEL)
+
 for path in sorted(glob("opencode/models/*.json")):
     got = lane(path)
     if not isinstance(got, dict):
@@ -246,4 +344,47 @@ then
 fi
 
 [ "$bad" -eq 0 ] || exit 1
+
+# Opt-in network probe: only when ALLOW_NETWORK is exactly '1'. Unset/!=1
+# prints nothing and keeps behavior byte-identical to the offline path.
+# Any HTTP status = reachable; transport error = fail. Endpoints are
+# unauthenticated; overrides are the test seam.
+if [ "${ALLOW_NETWORK:-}" = "1" ]; then
+  PROBE_OPENCODE_GO="${CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO:-https://opencode.ai/zen/go/v1/models}"
+  PROBE_NVIDIA="${CHECK_MODEL_ROUTING_PROBE_NVIDIA:-https://integrate.api.nvidia.com/v1/models}"
+  PROBE_OPENCODE="${CHECK_MODEL_ROUTING_PROBE_OPENCODE:-https://opencode.ai/zen/v1/models}"
+  if ! command -v curl >/dev/null 2>&1; then
+    err "probe: curl missing; refusing to fail open"
+  else
+    probe_err_file="$(mktemp)"
+    probe_providers="$(
+      for f in opencode/models/*.json; do
+        [ -e "$f" ] || continue
+        jq -r '.model // empty' "$f"
+      done | cut -d/ -f1 | sort -u
+    )"
+    for probe_provider in $probe_providers; do
+      case "$probe_provider" in
+        opencode-go) probe_endpoint="$PROBE_OPENCODE_GO" ;;
+        nvidia) probe_endpoint="$PROBE_NVIDIA" ;;
+        opencode) probe_endpoint="$PROBE_OPENCODE" ;;
+        *)
+          err "probe: provider $probe_provider: no probe endpoint known"
+          continue
+          ;;
+      esac
+      probe_rc=0
+      probe_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$probe_endpoint" 2>"$probe_err_file")" || probe_rc=$?
+      if [ "$probe_rc" -ne 0 ] || [ -z "$probe_code" ] || [ "$probe_code" = "000" ]; then
+        probe_err_msg="$(tr '\n' ' ' <"$probe_err_file" | sed 's/[[:space:]]*$//')"
+        err "probe: provider $probe_provider endpoint $probe_endpoint unreachable (curl exit $probe_rc, http_code ${probe_code:-000}): $probe_err_msg"
+      else
+        echo "probe: provider $probe_provider reachable (http $probe_code $probe_endpoint)"
+      fi
+    done
+    rm -f "$probe_err_file"
+  fi
+  [ "$bad" -eq 0 ] || exit 1
+fi
+
 echo "model routing OK"

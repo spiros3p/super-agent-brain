@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# Operator readiness check: verifies local harness binaries, git identity,
+# workspace.conf, lane model files, core script executable bits, and harness
+# version pins (HARNESS_DSH_PIN / HARNESS_OPENCODE_PIN in workspace.conf).
+# Usage: doctor.sh [--json] [--network]
+#   --json     emit {"checks":[{name,status,detail}...],
+#              "summary":{pass,fail,warn}} (+ jq must be on PATH, else exit 2)
+#   --network  opt-in: also run scripts/executor-preflight.sh --dir <root>
+#              and report its lines as checks. Endpoint probing proper
+#              lives in scripts/check-model-routing.sh (ALLOW_NETWORK=1,
+#              landed S4); doctor fabricates no probes of its own.
+#   Default is offline: no network calls.
+# Env: DOCTOR_ROOT overrides repo root (default: parent of scripts/).
+# Prints check names, versions, and statuses only; never config values
+# (git identity values, slugs) or secrets.
+# Routing parity is delegated: run scripts/check-model-routing.sh
+# (doctor does not duplicate its logic; see routing-parity WARN below).
+# Exit: 0 all checks pass/warn, 1 any FAIL, 2 usage/io error.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${DOCTOR_ROOT:-$(dirname "$SCRIPT_DIR")}"
+
+JSON=0
+NETWORK=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift ;;
+    --network) NETWORK=1; shift ;;
+    -h|--help)
+      echo "usage: doctor.sh [--json] [--network]"
+      echo "  --json     machine-readable object on stdout"
+      echo "  --network  opt-in: also run executor-preflight.sh --dir <root>"
+      exit 0 ;;
+    --*) echo "doctor: unknown flag: $1" >&2; exit 2 ;;
+    *) echo "doctor: unexpected argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$JSON" -eq 1 ] && ! command -v jq >/dev/null 2>&1; then
+  echo "doctor: --json requires jq on PATH" >&2
+  exit 2
+fi
+if [ ! -d "$ROOT" ]; then
+  echo "doctor: no such root directory: $ROOT" >&2
+  exit 2
+fi
+
+# conf_value from house lib (side-effect free function definitions only).
+if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
+  # shellcheck source=conf-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/conf-lib.sh"
+fi
+
+NAMES=()
+STATUSES=()
+DETAILS=()
+PASS_N=0
+FAIL_N=0
+WARN_N=0
+
+add_check() { # <status PASS|FAIL|WARN> <name> <detail>
+  STATUSES+=("$1")
+  NAMES+=("$2")
+  DETAILS+=("$3")
+  case "$1" in
+    PASS) PASS_N=$((PASS_N + 1)) ;;
+    FAIL) FAIL_N=$((FAIL_N + 1)) ;;
+    WARN) WARN_N=$((WARN_N + 1)) ;;
+  esac
+}
+
+# --- Binaries on PATH; prefer first version-like (digit) line. ---
+declare -A BINVER=()
+for bin in dsh opencode git jq rg shellcheck python3 gh; do
+  if command -v "$bin" >/dev/null 2>&1; then
+    ver=""
+    first_line=""
+    while IFS= read -r vline || [ -n "$vline" ]; do
+      [ -n "$first_line" ] || first_line="$vline"
+      case "$vline" in
+        *[0-9]*) ver="$vline"; break ;;
+      esac
+    done < <("$bin" --version 2>&1 || true)
+    [ -n "$ver" ] || ver="$first_line"
+    [ -n "$ver" ] || ver="(no version output)"
+    BINVER["$bin"]="$ver"
+    add_check PASS "binary-$bin" "$ver"
+  else
+    BINVER["$bin"]=""
+    add_check FAIL "binary-$bin" "not found on PATH"
+  fi
+done
+
+# --- Git identity configured (values never printed). ---
+for key in user.name user.email; do
+  if ! command -v git >/dev/null 2>&1; then
+    add_check FAIL "git-$key" "git missing; cannot read $key"
+  else
+    val="$(git -C "$ROOT" config --get "$key" 2>/dev/null || true)"
+    if [ -n "$val" ]; then
+      add_check PASS "git-$key" "configured"
+    else
+      add_check FAIL "git-$key" "not configured: git config $key"
+    fi
+  fi
+done
+
+# --- workspace.conf exists and parses (WORKSPACE_SLUG via conf_value). ---
+CONF_FILE="$ROOT/scripts/workspace.conf"
+if [ ! -f "$CONF_FILE" ]; then
+  add_check FAIL "workspace-conf" "missing: scripts/workspace.conf"
+elif ! command -v conf_value >/dev/null 2>&1; then
+  add_check FAIL "workspace-conf" "conf-lib.sh conf_value unavailable"
+else
+  slug="$(conf_value "$CONF_FILE" WORKSPACE_SLUG || true)"
+  if [ -n "$slug" ]; then
+    add_check PASS "workspace-conf" "exists; WORKSPACE_SLUG configured"
+  else
+    add_check FAIL "workspace-conf" "WORKSPACE_SLUG empty/missing in scripts/workspace.conf"
+  fi
+fi
+
+# --- Lane model files exist. ---
+lane_count=0
+for f in "$ROOT"/opencode/models/*.json; do
+  [ -e "$f" ] || continue
+  lane_count=$((lane_count + 1))
+done
+if [ "$lane_count" -gt 0 ]; then
+  add_check PASS "opencode-models" "$lane_count lane file(s) in opencode/models/*.json"
+else
+  add_check FAIL "opencode-models" "no lane files: opencode/models/*.json"
+fi
+
+# --- Core entry scripts executable. ---
+for s in run-tests.sh dispatch-guard.sh opencode-exec.sh doctor.sh; do
+  if [ -x "$ROOT/scripts/$s" ]; then
+    add_check PASS "exec-scripts/$s" "executable"
+  elif [ -e "$ROOT/scripts/$s" ]; then
+    add_check FAIL "exec-scripts/$s" "not executable: scripts/$s"
+  else
+    add_check FAIL "exec-scripts/$s" "missing: scripts/$s"
+  fi
+done
+
+# --- Routing parity delegated (not duplicated here). ---
+add_check WARN "routing-parity" "delegated: run scripts/check-model-routing.sh"
+
+# --- Harness version pins: set+match PASS, set+mismatch FAIL, unset WARN. ---
+check_pin() { # <binary> <pin-key> <check-name>
+  local bin="$1" key="$2" name="$3" pin="" ver=""
+  if [ -f "$CONF_FILE" ] && command -v conf_value >/dev/null 2>&1; then
+    pin="$(conf_value "$CONF_FILE" "$key" || true)"
+  fi
+  if [ -z "$pin" ]; then
+    add_check WARN "$name" "$key unset/empty (template clone expected)"
+    return 0
+  fi
+  ver="${BINVER[$bin]:-}"
+  if [ -z "$ver" ]; then
+    add_check FAIL "$name" "$key=$pin set but $bin missing on PATH"
+  else
+    case "$ver" in
+      *"$pin"*) add_check PASS "$name" "$bin --version contains pin $pin: $ver" ;;
+      *) add_check FAIL "$name" "$bin --version '$ver' does not contain pin $pin ($key)" ;;
+    esac
+  fi
+}
+check_pin dsh HARNESS_DSH_PIN harness-pin-dsh
+check_pin opencode HARNESS_OPENCODE_PIN harness-pin-opencode
+
+# --- Opt-in network: executor-preflight lines become checks. ---
+if [ "$NETWORK" -eq 1 ]; then
+  preflight="$ROOT/scripts/executor-preflight.sh"
+  if [ -f "$preflight" ]; then
+    pf_rc=0
+    pf_out="$(bash "$preflight" --dir "$ROOT" 2>&1)" || pf_rc=$?
+    pf_seen=0
+    while IFS= read -r line; do
+      case "$line" in
+        *": PASS: "*)
+          pf_seen=1
+          add_check PASS "preflight:${line#*": PASS: "}" "via executor-preflight.sh"
+          ;;
+        *": FAIL: "*)
+          pf_seen=1
+          add_check FAIL "preflight:${line#*": FAIL: "}" "via executor-preflight.sh"
+          ;;
+      esac
+    done <<EOF
+$pf_out
+EOF
+    if [ "$pf_rc" -ne 0 ]; then
+      add_check FAIL "network-preflight" "executor-preflight.sh failed (exit $pf_rc)"
+    elif [ "$pf_seen" -eq 0 ]; then
+      add_check PASS "network-preflight" "executor-preflight.sh passed (no parseable lines)"
+    fi
+  else
+    add_check FAIL "network-preflight" "missing: scripts/executor-preflight.sh"
+  fi
+fi
+
+# --- Emit: human table (default) or JSON object. ---
+json_escape() {
+  local s="$1"
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/ }
+  s=${s//$'\t'/ }
+  s=${s//$'\r'/ }
+  printf '%s' "$s"
+}
+
+if [ "$JSON" -eq 1 ]; then
+  printf '{"checks":['
+  sep=""
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    printf '%s{"name":"%s","status":"%s","detail":"%s"}' \
+      "$sep" "$(json_escape "${NAMES[$i]}")" \
+      "$(json_escape "${STATUSES[$i]}")" "$(json_escape "${DETAILS[$i]}")"
+    sep=","
+    i=$((i + 1))
+  done
+  printf '],"summary":{"pass":%s,"fail":%s,"warn":%s}}\n' "$PASS_N" "$FAIL_N" "$WARN_N"
+else
+  printf '%-6s %-36s %s\n' "STATUS" "CHECK" "DETAIL"
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    printf '%-6s %-36s %s\n' "${STATUSES[$i]}" "${NAMES[$i]}" "${DETAILS[$i]}"
+    i=$((i + 1))
+  done
+  printf 'doctor: %s pass, %s fail, %s warn\n' "$PASS_N" "$FAIL_N" "$WARN_N"
+fi
+
+if [ "$FAIL_N" -gt 0 ]; then
+  exit 1
+fi
+exit 0

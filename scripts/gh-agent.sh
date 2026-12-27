@@ -1,8 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Run gh as the dedicated agent machine user when gh-agent.env is configured,
 # or fall back to the active gh auth session during initial setup.
 # Token lives in gh-agent.env (0600); never printed.
-set -eu
+set -Eeuo pipefail
+trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh

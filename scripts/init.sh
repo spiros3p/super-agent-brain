@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# init.sh - non-interactive workspace init: detect service repos under a
+# workspace dir and write scripts/workspace.conf + .gitignore entries.
+# Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]
+#        (default --dir = cwd; --non-interactive is a documented no-op:
+#        this script never prompts, PLAN/README promise the flag)
+# Never prompts (stdin ignored). Children only: the workspace dir itself
+# is not listed even if it is a git repo. Exit: 0 ok, 1 detection/write
+# failure, 2 usage.
+set -euo pipefail
+
+usage() {
+  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]" >&2
+}
+
+DIR=""
+DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dir)
+      [ "$#" -ge 2 ] || { echo "init.sh: --dir needs a value" >&2; usage; exit 2; }
+      DIR="$2"; shift 2 ;;
+    --dry-run)
+      DRY_RUN=1; shift ;;
+    --non-interactive)
+      shift ;;  # documented no-op: init.sh never prompts (stdin ignored)
+    *)
+      echo "init.sh: unknown arg $1" >&2; usage; exit 2 ;;
+  esac
+done
+[ -n "$DIR" ] || DIR="$(pwd)"
+
+if [ ! -d "$DIR" ]; then
+  echo "init.sh: ERROR: workspace dir not found: $DIR" >&2
+  exit 1
+fi
+# Resolve to an absolute, normalized path without requiring realpath.
+DIR="$(cd "$DIR" && pwd)" || { echo "init.sh: ERROR: cannot enter dir: $DIR" >&2; exit 1; }
+SLUG="$(basename "$DIR")"
+
+CONF_DIR="$DIR/scripts"
+CONF="$CONF_DIR/workspace.conf"
+GITIGNORE="$DIR/.gitignore"
+
+detect_stack() { # <child-dir>: node|python|go|rust|unknown (first match wins)
+  if [ -f "$1/package.json" ]; then echo node
+  elif [ -f "$1/pyproject.toml" ] || [ -f "$1/setup.py" ] || [ -f "$1/requirements.txt" ]; then echo python
+  elif [ -f "$1/go.mod" ]; then echo go
+  elif [ -f "$1/Cargo.toml" ]; then echo rust
+  else echo unknown
+  fi
+}
+
+# Detection (read-only): immediate child dirs with a .git dir/file.
+# Hidden children skipped; contents of the workspace's own scripts/ dir
+# are never scanned (immediate children only, and "scripts" excluded).
+NAMES=(); REMOTES=(); STACKS=()
+shopt -s nullglob
+for child in "$DIR"/*; do
+  [ -d "$child" ] || continue
+  case "$(basename "$child")" in
+    .*) continue ;;
+    scripts) continue ;;
+  esac
+  { [ -d "$child/.git" ] || [ -f "$child/.git" ]; } || continue
+  name="$(basename "$child")"
+  remote="$(git -C "$child" remote get-url origin 2>/dev/null || true)"
+  NAMES+=("$name"); REMOTES+=("$remote"); STACKS+=("$(detect_stack "$child")")
+done
+shopt -u nullglob
+
+echo "Workspace: $DIR"
+echo "Detected service repos:"
+if [ "${#NAMES[@]}" -eq 0 ]; then
+  echo "  (none)"
+else
+  printf '  %-20s %-40s %s\n' "NAME" "REMOTE" "STACK"
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    remote_disp="${REMOTES[$i]:-MISSING}"
+    printf '  %-20s %-40s %s\n' "${NAMES[$i]}" "$remote_disp" "${STACKS[$i]}"
+    i=$((i + 1))
+  done
+fi
+
+# Preserved keys: uncommented KEY=VALUE lines from any prior conf survive a
+# rewrite verbatim (pins, ALLOWED_PROVIDERS, custom keys), EXCLUDING
+# WORKSPACE_SLUG (regenerated above in commented form) and service
+# dir|remote lines (regenerated from detection; they carry no '=' before
+# any '|' and their names fail the KEY shape anyway). Duplicate keys: last
+# value wins, re-emitted once, so a second run is byte-identical. The new
+# generated block wins for its own keys (slug + service lines + the
+# commented pin templates below, which stay empty/commented).
+# Also preserved: commented-form "# KEY=value" lines with a non-empty value
+# (the only form conf-lib.sh conf_value reads), EXCLUDING WORKSPACE_SLUG
+# (regenerated) and empty-value template lines; a key already preserved
+# uncommented wins over its commented form (no duplicates). Commented
+# lines are re-emitted canonically ("# KEY=value") after the generated and
+# uncommented-preserved blocks, so conf_value sees them.
+PRES_KEYS=(); PRES_LINES=()
+CPRES_KEYS=(); CPRES_LINES=()
+declare -A PRES_SEEN=()
+declare -A CPRES_SEEN=()
+if [ -f "$CONF" ]; then
+  while IFS= read -r pline || [ -n "$pline" ]; do
+    if [[ "$pline" =~ ^[[:space:]]*#[[:space:]]*([A-Z_][A-Z0-9_]*)=[[:space:]]*(.*)$ ]]; then
+      ckey="${BASH_REMATCH[1]}"; cval="${BASH_REMATCH[2]}"
+      [ -n "$cval" ] || continue
+      [ "$ckey" = "WORKSPACE_SLUG" ] && continue
+      cline="# $ckey=$cval"
+      if [ -n "${CPRES_SEEN[$ckey]:-}" ]; then
+        ci=0
+        while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+          if [ "${CPRES_KEYS[$ci]}" = "$ckey" ]; then CPRES_LINES[ci]="$cline"; break; fi
+          ci=$((ci + 1))
+        done
+      else
+        CPRES_SEEN["$ckey"]=1; CPRES_KEYS+=("$ckey"); CPRES_LINES+=("$cline")
+      fi
+      continue
+    fi
+    case "$pline" in '#'*) continue ;; '') continue ;; esac
+    case "$pline" in *=*) ;; *) continue ;; esac
+    pkey="${pline%%=*}"
+    [[ "$pkey" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [ "$pkey" = "WORKSPACE_SLUG" ] && continue
+    if [ -n "${PRES_SEEN[$pkey]:-}" ]; then
+      # Replace the earlier occurrence in place (last value, first position).
+      pi=0
+      while [ "$pi" -lt "${#PRES_KEYS[@]}" ]; do
+        if [ "${PRES_KEYS[$pi]}" = "$pkey" ]; then PRES_LINES[pi]="$pline"; break; fi
+        pi=$((pi + 1))
+      done
+    else
+      PRES_SEEN["$pkey"]=1; PRES_KEYS+=("$pkey"); PRES_LINES+=("$pline")
+    fi
+  done <"$CONF"
+fi
+# Uncommented wins: drop commented duplicates of uncommented-preserved keys.
+if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
+  CPRES_KEYS2=(); CPRES_LINES2=()
+  ci=0
+  while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+    if [ -z "${PRES_SEEN[${CPRES_KEYS[$ci]}]:-}" ]; then
+      CPRES_KEYS2+=("${CPRES_KEYS[$ci]}"); CPRES_LINES2+=("${CPRES_LINES[$ci]}")
+    fi
+    ci=$((ci + 1))
+  done
+  if [ "${#CPRES_KEYS2[@]}" -gt 0 ]; then
+    CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
+  else
+    CPRES_KEYS=(); CPRES_LINES=()
+  fi
+fi
+
+# Build the would-be workspace.conf in a temp file (outside the target tree).
+NEWCONF="$(mktemp /tmp/init-conf.XXXXXX)" || { echo "init.sh: ERROR: mktemp failed" >&2; exit 1; }
+trap 'rm -f "$NEWCONF"' EXIT
+{
+  printf '# WORKSPACE_SLUG=%s\n' "$SLUG"
+  # Pin template comments mirror scripts/workspace.conf verbatim style so
+  # a rewritten conf still documents the doctor.sh harness pins (S3).
+  printf '# Harness version pins checked by scripts/doctor.sh: set a pin to the\n'
+  printf '# expected version substring; doctor PASSes when the binary --version\n'
+  printf '# output contains it, FAILs on mismatch, WARNs when unset/empty\n'
+  printf '# (template clones expected unset).\n'
+  printf '# HARNESS_DSH_PIN=\n'
+  printf '# HARNESS_OPENCODE_PIN=\n'
+  printf '# One line per platform service repository: <dir>|<git-remote>\n'
+  printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
+  printf '# Blank lines and # comments are ignored.\n'
+  printf '# Example:\n'
+  printf '# web-app|git@github.com:your-org/web-app.git\n'
+  printf '# api-service|git@github.com:your-org/api-service.git\n'
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    # Empty remote -> FILL placeholder, mirroring bootstrap.sh skip logic
+    # (remote == FILL* or empty is skipped).
+    printf '%s|%s\n' "${NAMES[$i]}" "${REMOTES[$i]:-FILL}"
+    i=$((i + 1))
+  done
+  if [ "${#PRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved from previous config\n'
+    printf '%s\n' "${PRES_LINES[@]}"
+  fi
+  if [ "${#CPRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved commented-form config from previous config\n'
+    printf '%s\n' "${CPRES_LINES[@]}"
+  fi
+} >"$NEWCONF" || { echo "init.sh: ERROR: cannot build workspace.conf content" >&2; exit 1; }
+
+# .gitignore additions: names not already present (exact line or name/).
+gitignore_missing() { # prints names to append; reads $GITIGNORE if present
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    name="${NAMES[$i]}"
+    if [ -f "$GITIGNORE" ] && { grep -qxF -- "$name" "$GITIGNORE" 2>/dev/null || grep -qxF -- "$name/" "$GITIGNORE" 2>/dev/null; }; then
+      :
+    else
+      printf '%s\n' "$name"
+    fi
+    i=$((i + 1))
+  done
+}
+ADDITIONS="$(gitignore_missing)"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "Dry run: would write $CONF:"
+  echo "--- workspace.conf ---"
+  cat "$NEWCONF"
+  echo "--- end workspace.conf ---"
+  if [ -f "$CONF" ] && cmp -s "$CONF" "$NEWCONF"; then
+    echo "workspace.conf unchanged (would not rewrite; no .bak refresh)"
+  elif [ -f "$CONF" ]; then
+    echo "would preserve existing workspace.conf as workspace.conf.bak, then rewrite"
+  else
+    echo "would create workspace.conf (no existing file, no .bak)"
+  fi
+  echo "would update $GITIGNORE:"
+  if [ -n "$ADDITIONS" ]; then
+    printf 'would append:\n%s\n' "$ADDITIONS"
+  else
+    echo "would append: (nothing)"
+  fi
+  echo "Dry run: nothing written."
+  exit 0
+fi
+
+# Write workspace.conf: .bak FIRST when content changes; identical file
+# is left untouched and gets no new .bak (idempotent re-runs).
+if ! mkdir -p "$CONF_DIR"; then
+  echo "init.sh: ERROR: cannot create $CONF_DIR" >&2; exit 1
+fi
+if [ -f "$CONF" ] && cmp -s "$CONF" "$NEWCONF"; then
+  echo "workspace.conf unchanged: $CONF"
+else
+  if [ -f "$CONF" ]; then
+    if ! cp -p "$CONF" "$CONF.bak"; then
+      echo "init.sh: ERROR: cannot backup $CONF to $CONF.bak" >&2; exit 1
+    fi
+  fi
+  if ! cat "$NEWCONF" >"$CONF"; then
+    echo "init.sh: ERROR: cannot write $CONF" >&2; exit 1
+  fi
+  echo "wrote $CONF"
+fi
+
+# Write .gitignore: append missing child names only, preserve the rest.
+if [ -n "$ADDITIONS" ]; then
+  if [ -f "$GITIGNORE" ] && [ -s "$GITIGNORE" ] && [ -n "$(tail -c 1 "$GITIGNORE" 2>/dev/null)" ]; then
+    printf '\n' >>"$GITIGNORE" || { echo "init.sh: ERROR: cannot write $GITIGNORE" >&2; exit 1; }
+  fi
+  if ! printf '%s\n' "$ADDITIONS" >>"$GITIGNORE"; then
+    echo "init.sh: ERROR: cannot write $GITIGNORE" >&2; exit 1
+  fi
+  echo "updated $GITIGNORE"
+else
+  echo ".gitignore unchanged: $GITIGNORE"
+fi
+
+echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
+exit 0

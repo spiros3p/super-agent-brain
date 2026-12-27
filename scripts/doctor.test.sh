@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/doctor.sh: PATH-shim fake binaries only
+# (no real dsh/opencode, no network). Fixture roots + workspace.conf variants.
+# Run: bash scripts/doctor.test.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOCTOR="$HERE/doctor.sh"
+REAL_BASH="$(type -P bash)"
+REAL_PYTHON="$(type -P python3)"
+
+TMP="$(mktemp -d /tmp/doctor-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+PASS=0; FAIL_COUNT=0
+ok() { echo "ok: $1"; PASS=$((PASS + 1)); }
+bad() { echo "NOT OK: $1"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2' want '$3')"; fi; }
+has() { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1 (missing: $3)"; fi; }
+lacks() { if grep -qF -- "$3" "$2"; then bad "$1 (unexpected: $3)"; else ok "$1"; fi; }
+
+# --- Minimal bin dir: coreutils symlinks + fake harness binaries. ---
+# Restricted PATH (no /usr/bin) makes binary absence controllable.
+make_bin() { # <dir> [omit-binary ...]
+  local dir="$1"; shift
+  mkdir -p "$dir"
+  local tool src skip b
+  for tool in bash env awk basename cat chmod cp dirname grep head ls mkdir rm sed sort tail tr wc; do
+    src="$(type -P "$tool" || true)"
+    if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
+  done
+  for b in dsh opencode git jq rg shellcheck python3 gh; do
+    skip=0
+    for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
+    [ "$skip" -eq 1 ] && continue
+    case "$b" in
+      git)
+        cat >"$dir/git" <<'EOF'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    --version) echo "git version 2.40.0"; exit 0 ;;
+    user.name)
+      if [ "${FAKE_GIT_NAME+x}" = x ]; then printf '%s\n' "$FAKE_GIT_NAME"; else echo "Test User"; fi
+      exit 0 ;;
+    user.email)
+      if [ "${FAKE_GIT_EMAIL+x}" = x ]; then printf '%s\n' "$FAKE_GIT_EMAIL"; else echo "test@example.invalid"; fi
+      exit 0 ;;
+  esac
+done
+exit 0
+EOF
+        ;;
+      dsh) printf '#!/usr/bin/env bash\necho "dsh 1.2.3"\n' >"$dir/dsh" ;;
+      opencode) printf '#!/usr/bin/env bash\necho "opencode 4.5.6"\n' >"$dir/opencode" ;;
+      jq) printf '#!/usr/bin/env bash\necho "jq-1.7.1"\n' >"$dir/jq" ;;
+      rg) printf '#!/usr/bin/env bash\necho "ripgrep 14.0.0"\n' >"$dir/rg" ;;
+      shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
+      python3) printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3" ;;
+      gh) printf '#!/usr/bin/env bash\necho "gh version 2.0.0"\n' >"$dir/gh" ;;
+    esac
+    chmod +x "$dir/$b"
+  done
+}
+
+# --- Fixture root: scripts/, lane files, core executables, preflight stub. ---
+make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
+  local dir="$1" mode="$2" s
+  mkdir -p "$dir/scripts" "$dir/opencode/models"
+  cp "$HERE/conf-lib.sh" "$dir/scripts/conf-lib.sh"
+  for s in run-tests dispatch-guard opencode-exec doctor; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$dir/scripts/$s.sh"
+    chmod +x "$dir/scripts/$s.sh"
+  done
+  printf '#!/usr/bin/env bash\necho "executor-preflight: PASS: gh auth stub"\nexit 0\n' \
+    >"$dir/scripts/executor-preflight.sh"
+  chmod +x "$dir/scripts/executor-preflight.sh"
+  printf '{}\n' >"$dir/opencode/models/build.json"
+  case "$mode" in
+    match)
+      printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=1.2.3' \
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+    mismatch)
+      printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=9.9.9' \
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+    unset)
+      printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=' \
+        '# HARNESS_OPENCODE_PIN=' >"$dir/scripts/workspace.conf" ;;
+    noslug)
+      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' >"$dir/scripts/workspace.conf" ;;
+    missing) : ;; # no workspace.conf at all
+  esac
+}
+
+rc=0
+run_doctor() { # <bindir> <fixture> [doctor args...] ; env FAKE_GIT_* honored if set
+  local bin="$1" root="$2"; shift 2
+  rc=0
+  PATH="$bin" DOCTOR_ROOT="$root" "$REAL_BASH" "$DOCTOR" "$@" \
+    >"$TMP/out" 2>"$TMP/err" || rc=$?
+}
+
+BIN_OK="$TMP/bin-ok"
+make_bin "$BIN_OK"
+
+# 1. Clean fixture, pins match: exit 0, pin PASS, routing delegated note.
+FIX="$TMP/fix-match"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+eq "clean-exit" "$rc" "0"
+has "clean-pin-dsh-pass" "$TMP/out" "harness-pin-dsh"
+if grep -qF "PASS" "$TMP/out"; then ok "clean-has-pass"; else bad "clean-has-pass"; fi
+has "clean-routing-delegated" "$TMP/out" "run scripts/check-model-routing.sh"
+has "clean-binary-dsh" "$TMP/out" "binary-dsh"
+has "clean-binary-dsh-version" "$TMP/out" "dsh 1.2.3"
+has "clean-binary-shellcheck-version" "$TMP/out" "ShellCheck version: 0.9.0"
+lacks "clean-no-fail" "$TMP/out" "FAIL"
+
+# 2. Pin mismatch: exit 1, FAIL naming pin.
+FIX="$TMP/fix-mismatch"; make_fixture "$FIX" mismatch
+run_doctor "$BIN_OK" "$FIX"
+eq "mismatch-exit" "$rc" "1"
+has "mismatch-names-pin" "$TMP/out" "HARNESS_DSH_PIN"
+has "mismatch-fail" "$TMP/out" "FAIL"
+
+# 3. Pins unset/empty: WARN, not FAIL; exit still 0.
+FIX="$TMP/fix-unset"; make_fixture "$FIX" unset
+run_doctor "$BIN_OK" "$FIX"
+eq "unset-pins-exit" "$rc" "0"
+has "unset-pin-warn" "$TMP/out" "WARN"
+has "unset-pin-dsh-warn" "$TMP/out" "harness-pin-dsh"
+
+# 4. Missing workspace.conf: exit 1, FAIL workspace-conf.
+FIX="$TMP/fix-missing"; make_fixture "$FIX" missing
+run_doctor "$BIN_OK" "$FIX"
+eq "missing-conf-exit" "$rc" "1"
+has "missing-conf-fail" "$TMP/out" "workspace-conf"
+
+# 5. Conf present but WORKSPACE_SLUG missing: exit 1.
+FIX="$TMP/fix-noslug"; make_fixture "$FIX" noslug
+run_doctor "$BIN_OK" "$FIX"
+eq "noslug-exit" "$rc" "1"
+has "noslug-fail" "$TMP/out" "WORKSPACE_SLUG"
+
+# 6. Missing binary (rg omitted from shim): exit 1, FAIL names rg.
+BIN_NORG="$TMP/bin-norg"; make_bin "$BIN_NORG" rg
+FIX="$TMP/fix-match2"; make_fixture "$FIX" match
+run_doctor "$BIN_NORG" "$FIX"
+eq "missing-rg-exit" "$rc" "1"
+has "missing-rg-names" "$TMP/out" "binary-rg"
+has "missing-rg-notfound" "$TMP/out" "not found on PATH"
+
+# 7. --json on clean fixture: exit 0 and valid JSON (real python3 passes).
+FIX="$TMP/fix-json"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX" --json
+eq "json-exit" "$rc" "0"
+if "$REAL_PYTHON" -m json.tool "$TMP/out" >/dev/null 2>&1; then
+  ok "json-parses"
+else
+  bad "json-parses"
+fi
+has "json-summary" "$TMP/out" '"summary"'
+has "json-pin-pass" "$TMP/out" '"name":"harness-pin-dsh","status":"PASS"'
+has "json-fail-zero" "$TMP/out" '"fail":0'
+
+# 8. --json without jq on PATH: exit 2.
+BIN_NOJQ="$TMP/bin-nojq"; make_bin "$BIN_NOJQ" jq
+FIX="$TMP/fix-nojq"; make_fixture "$FIX" match
+run_doctor "$BIN_NOJQ" "$FIX" --json
+eq "json-nojq-exit" "$rc" "2"
+has "json-nojq-err" "$TMP/err" "jq"
+
+# 8b. Without --json, missing jq is a named FAIL (exit 1), not exit 2.
+run_doctor "$BIN_NOJQ" "$FIX"
+eq "human-nojq-exit" "$rc" "1"
+has "human-nojq-fail" "$TMP/out" "binary-jq"
+
+# 9. Unknown flag: exit 2.
+FIX="$TMP/fix-match3"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX" --bogus
+eq "unknown-flag-exit" "$rc" "2"
+
+# 10. --help exits 0.
+run_doctor "$BIN_OK" "$FIX" --help
+eq "help-exit" "$rc" "0"
+has "help-usage" "$TMP/out" "usage: doctor.sh"
+
+# 11. --network reports executor-preflight stub lines as checks.
+FIX="$TMP/fix-net"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX" --network
+eq "network-exit" "$rc" "0"
+has "network-preflight-check" "$TMP/out" "preflight:gh auth stub"
+
+# 12. Git identity missing (empty name): exit 1, FAIL git-user.name.
+FIX="$TMP/fix-git"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" FAKE_GIT_NAME="" FAKE_GIT_EMAIL="test@example.invalid" \
+  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "git-identity-exit" "$rc" "1"
+has "git-identity-fail" "$TMP/out" "git-user.name"
+
+# 13. Core script not executable: FAIL naming it.
+FIX="$TMP/fix-noexec"; make_fixture "$FIX" match
+chmod -x "$FIX/scripts/doctor.sh"
+run_doctor "$BIN_OK" "$FIX"
+eq "noexec-exit" "$rc" "1"
+has "noexec-fail" "$TMP/out" "exec-scripts/doctor.sh"
+
+# 14. No lane files: FAIL opencode-models.
+FIX="$TMP/fix-nolanes"; make_fixture "$FIX" match
+rm -f "$FIX/opencode/models/build.json"
+run_doctor "$BIN_OK" "$FIX"
+eq "nolanes-exit" "$rc" "1"
+has "nolanes-fail" "$TMP/out" "opencode-models"
+
+# 15. Pin set but binary missing (dsh omitted): harness-pin FAILs naming pin.
+BIN_NODSH="$TMP/bin-nodsh"; make_bin "$BIN_NODSH" dsh
+FIX="$TMP/fix-pin-missing"; make_fixture "$FIX" match
+run_doctor "$BIN_NODSH" "$FIX"
+eq "pin-missing-exit" "$rc" "1"
+has "pin-missing-check" "$TMP/out" "harness-pin-dsh"
+has "pin-missing-names-pin" "$TMP/out" "HARNESS_DSH_PIN=1.2.3 set but dsh missing on PATH"
+
+# 16. --network preflight exits nonzero after PASS line: rc FAILs too (exit 1).
+FIX="$TMP/fix-net-rc"; make_fixture "$FIX" match
+printf '#!/usr/bin/env bash\necho "executor-preflight: PASS: gh auth stub"\nexit 9\n' \
+  >"$FIX/scripts/executor-preflight.sh"
+chmod +x "$FIX/scripts/executor-preflight.sh"
+run_doctor "$BIN_OK" "$FIX" --network
+eq "network-rc-exit" "$rc" "1"
+has "network-rc-pass-line-kept" "$TMP/out" "preflight:gh auth stub"
+has "network-rc-fail" "$TMP/out" "network-preflight"
+has "network-rc-detail" "$TMP/out" "executor-preflight.sh failed (exit 9)"
+lacks "network-no-network-claim" "$TMP/out" "executor-preflight.sh --network"
+
+echo "---"
+echo "passed: $PASS, failed: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]
