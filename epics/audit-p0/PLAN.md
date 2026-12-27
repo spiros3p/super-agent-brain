@@ -122,3 +122,24 @@ admin/org-scoped token; fallback reviewer certified vs executed model +
 deleting the duplicated family functions keeps tests green;
 free-text confirmation refused + remote HIGH classified; non-loopback
 http refused without opt-in).
+
+## Extension 2: Batch A small wins (2026-12-28)
+
+Owner directive: start with Batch A (small-effort wins woven from glm5.4 P1
++ older INDEX rows) before the P1 core. Same workflow: feature PRs into
+`epic/audit-p0`, standing reviewer (ponytail-review format) per step,
+final PR left for owner merge.
+
+| # | Step | Size | INDEX |
+|---|---|---|---|
+| A1 | P1-2 fail-closed redaction (digest produces nothing on redactor failure; verdict-note likewise) + session storage moved under 0600 state dir and transcripts redacted at rest | S | 063 |
+| A2 | P1-8 residue lint in offline suite (internal hostnames/placeholder leftovers fail) + doctor refuses workspace with placeholders | S | 067 |
+| A3 | State-dir self-audit U14 (orphan locks, stale queue rows, unknown dispatch lanes; zero-token) as CHECKS row default-disabled + checker script/test | S | 007 |
+| A4 | Runtime-facts block injected at dispatch (queue depth/age, quota snapshot, lane models) into brief context; queue depth+age digest facts (IDEA-008) only if naturally same block, else separate follow-up | S | 038 (+008?) |
+| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG `[Unreleased]`→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
+
+Deferred after Batch A (P1 core, separate decision): P1-1 hooks, P1-3
+env-as-data, P1-4 scope matcher, P1-5 ledger rotation (after A3),
+P1-6 runner split, P1-7 routing config, P1-9 per-repo verify, P1-11
+python parity + failed-send exits, P1-12 concurrency cap. Skipped:
+P1-10/IDEA-050 (owner-gated conflict, recorded), P1-13 (speculative).
