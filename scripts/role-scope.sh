@@ -71,9 +71,6 @@ pr_files_of() { # <repo> <pr>: changed paths (filename + previous_filename for r
 pr_head_sha_of() { # <repo> <pr>: head commit SHA (race guard for --match-head-commit)
   "$GH_AGENT_BIN" api "repos/$1/pulls/$2" --jq .head.sha
 }
-pr_base_oid_of() { # <repo> <pr>: base commit SHA (config pinned to reviewed base)
-  "$GH_AGENT_BIN" pr view "$2" --repo "$1" --json baseRefOid --jq .baseRefOid
-}
 pr_tree_of() { # <repo> <sha>: "<mode> <path>" per head-tree entry (recursive)
   "$GH_AGENT_BIN" api "repos/$1/git/trees/$2?recursive=1" --paginate --jq '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end'
 }

@@ -43,6 +43,12 @@ if [ -z "$GH_BIN" ]; then
     GH_BIN="gh"
   fi
 fi
+# Shared merge-gate lib (scripts/pr-gate.sh, also used by pr-merge.sh — one
+# detail fetch + one rollup definition for both paths). The lib resolves its
+# gh binary from GH_AGENT_BIN; pin it to this script's GH_BIN seam.
+GH_AGENT_BIN="$GH_BIN"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/pr-gate.sh"
 
 REPO=""
 BASE="dev"
@@ -130,8 +136,60 @@ while IFS= read -r PR_NUM; do
   esac
 
   DETAIL_FILE="$TMPDIR/pr-$PR_NUM.json"
-  if ! "$GH_BIN" pr view "$PR_NUM" --json number,title,body,headRefName,headRefOid,baseRefName,additions,deletions,reviewDecision,statusCheckRollup,files,url "${REPO_ARGS[@]}" >"$DETAIL_FILE" 2>/dev/null; then
+  # Shared-lib detail fetch (one gh call; extra fields are auto-merge's own).
+  if ! prgate_fetch_detail "$REPO" "$PR_NUM" "$DETAIL_FILE" "additions,deletions,reviewDecision,files,url" 2>/dev/null; then
     echo "auto-merge-deps: SKIP #$PR_NUM gh-pr-view-failed"
+    SKIPPED=$((SKIPPED+1))
+    continue
+  fi
+  # Base check first, preserving the former python precedence (base, then CI).
+  _pbase="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("baseRefName") or "?")' "$DETAIL_FILE" 2>/dev/null || printf '?')"
+  if [ "$_pbase" != "$BASE" ]; then
+    echo "auto-merge-deps: SKIP #$PR_NUM base-not-dev (${_pbase:-?})"
+    SKIPPED=$((SKIPPED+1))
+    continue
+  fi
+  # Shared-lib rollup gate: READY still requires a green rollup, exactly as
+  # the former inline python parsed it (empty = missing-ci, else red-ci).
+  if ! prgate_ci_green "$DETAIL_FILE"; then
+    _roll_tok="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    roll = d.get("statusCheckRollup")
+except Exception:
+    print("missing")
+    raise SystemExit(0)
+if not isinstance(roll, list) or len(roll) == 0:
+    print("missing")
+else:
+    tok = "UNKNOWN"
+    for c in roll:
+        if not isinstance(c, dict):
+            tok = "UNKNOWN"
+            break
+        concl = c.get("conclusion")
+        state = c.get("state")
+        status = c.get("status")
+        if concl is not None and str(concl).upper() in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            continue
+        if concl is not None:
+            tok = str(concl).upper()
+        elif state is not None and str(state).upper() == "SUCCESS":
+            continue
+        elif state is not None:
+            tok = str(state).upper()
+        elif status is not None:
+            tok = str(status).upper()
+        break
+    print(tok)
+PY
+)"
+    if [ "$_roll_tok" = "missing" ]; then
+      echo "auto-merge-deps: SKIP #$PR_NUM missing-ci (no-checks-reported)"
+    else
+      echo "auto-merge-deps: SKIP #$PR_NUM red-ci (check:${_roll_tok:-UNKNOWN})"
+    fi
     SKIPPED=$((SKIPPED+1))
     continue
   fi
@@ -166,33 +224,8 @@ if pbase != base:
     print(f"SKIP base-not-dev ({pbase or '?'})")
     raise SystemExit(0)
 
-# Checks: empty rollup is missing-ci, never green.
-roll = d.get("statusCheckRollup")
-if not isinstance(roll, list) or len(roll) == 0:
-    print("SKIP missing-ci (no-checks-reported)")
-    raise SystemExit(0)
-for c in roll:
-    if not isinstance(c, dict):
-        print("SKIP red-ci (malformed-check)")
-        raise SystemExit(0)
-    concl = str(c.get("conclusion", "") or "").upper()
-    state = str(c.get("state", "") or "").upper()
-    status = str(c.get("status", "") or "").upper()
-    if concl:
-        if concl not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-            print(f"SKIP red-ci (check:{concl})")
-            raise SystemExit(0)
-    elif state:
-        if state not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-            print(f"SKIP red-ci (check:{state})")
-            raise SystemExit(0)
-    elif status:
-        if status not in ("COMPLETED", "SUCCESS"):
-            print(f"SKIP red-ci (check:{status})")
-            raise SystemExit(0)
-    else:
-        print("SKIP red-ci (check:UNKNOWN)")
-        raise SystemExit(0)
+# Checks: gated before this verdict via prgate_ci_green (scripts/pr-gate.sh,
+# shared with pr-merge.sh); green rollup already proven on DETAIL_FILE.
 
 rev = s(d.get("reviewDecision", ""))
 if rev != "APPROVED":
