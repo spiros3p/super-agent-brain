@@ -4,7 +4,7 @@ Status: v0.1.0 Community, self-hosted.
 
 ## Positioning
 
-Self-hosted workspace that lets one orchestrator agent run governed work across many repos at once: markdown brain holds platform knowledge, deterministic shell scripts guard dispatch/review/merge, swappable harness seats (`dsh` orchestrator, `opencode` executors) do the model work. Clone, run `./scripts/sabo doctor|demo|init`, talk to agent at workspace root. No service to sign up for, no UI to host.
+SABO (Super Agent Brain Orchestrating Platform) is a self-hosted workspace that lets one orchestrator agent run governed work across many repos at once: markdown brain holds platform knowledge, deterministic shell scripts guard dispatch/review/merge, swappable harness seats (`dsh` orchestrator, `opencode` executors) do the model work. Clone, run `./scripts/sabo doctor|demo|init`, talk to agent at workspace root. No service to sign up for, no UI to host.
 
 ## ICP
 

@@ -6,7 +6,7 @@ Format: markdown table with columns Origin, Skill, Description, Locator — one 
 
 | Origin | Skill | Description | Locator |
 | --- | --- | --- | --- |
-| local | workspace-setup | Interactive user-agent setup wizard for Super Agent Workspace | .agents/skills/workspace-setup |
+| local | workspace-setup | Interactive user-agent setup wizard for SABO | .agents/skills/workspace-setup |
 | local | task-intake | Deduplicate incoming triggers classify autonomy strength open one ticket and assemble the brief | .agents/skills/task-intake |
 | local | executor-dispatch | Enqueue ticket attach branch in main dir write mandate brief launch executor and enforce review | .agents/skills/executor-dispatch |
 | local | check-catalog-review | Review CHECKS.md evidence costs and cadences and propose catalog changes as PRs | .agents/skills/check-catalog-review |
