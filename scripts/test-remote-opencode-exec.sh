@@ -2168,5 +2168,107 @@ set -e
 check "hostile-oversized-poll-timeout" "$code" "1"
 rm -f "$tmp_big_msg"
 
+# 37. Runner URL gate (audit-p0 G3 / P0-8, S7): https required for
+# non-loopback hosts; loopback http unchanged; malformed and non-http(s)
+# schemes refused before any session/API call. CLI health spawns run with a
+# curl shim on PATH logging argv: a refused URL must never reach curl, a
+# passed URL reaches the stubbed health probe (/api/session).
+urltest_dir="$(mktemp -d)"
+mkdir -p "$urltest_dir/bin"
+cat >"$urltest_dir/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${URLTEST_LOG:?}"
+EOF
+chmod +x "$urltest_dir/bin/curl"
+urltest_log="$urltest_dir/curl.log"
+
+# Non-loopback http refused: exit 64, msg names URL + https rule + opt-in
+# var, and no curl/session call in the stub log.
+set +e
+: >"$urltest_log"
+out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL='http://192.168.1.50:4096' bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+set -e
+check "url-nonloopback-http-refused-64" "$code" "64"
+case "$out" in
+  *"http://192.168.1.50:4096"*"https required"*OPENCODE_RUNNER_ALLOW_INSECURE_HTTP*) check "url-nonloopback-http-msg" "yes" "yes" ;;
+  *) check "url-nonloopback-http-msg" "$out" "*URL*https required*OPENCODE_RUNNER_ALLOW_INSECURE_HTTP*" ;;
+esac
+check "url-nonloopback-http-no-api-call" "$(cat "$urltest_log")" ""
+
+# Same URL + exact opt-in passes validation (stubbed health succeeds) + WARN.
+set +e
+: >"$urltest_log"
+out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL='http://192.168.1.50:4096' OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+set -e
+check "url-nonloopback-http-optin-passes" "$code" "0"
+case "$out" in
+  *WARN*"http://192.168.1.50:4096"*"credentials may be exposed"*) check "url-optin-warn-msg" "yes" "yes" ;;
+  *) check "url-optin-warn-msg" "$out" "*WARN*URL*credentials may be exposed*" ;;
+esac
+case "$(cat "$urltest_log")" in
+  *"/api/session"*) check "url-optin-reaches-api" "yes" "yes" ;;
+  *) check "url-optin-reaches-api" "$(cat "$urltest_log")" "*/api/session*" ;;
+esac
+
+# Non-loopback https passes without opt-in (no WARN).
+set +e
+: >"$urltest_log"
+out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL='https://192.168.1.50:4096' bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+set -e
+check "url-nonloopback-https-passes" "$code" "0"
+case "$out" in
+  *WARN*) check "url-https-no-warn" "$out" "no-warn" ;;
+  *) check "url-https-no-warn" "yes" "yes" ;;
+esac
+
+# Loopback http passes (localhost name + numeric default shape).
+for lb_url in 'http://localhost:4096' 'http://127.0.0.1:4096'; do
+  set +e
+  : >"$urltest_log"
+  out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL="$lb_url" bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+  set -e
+  check "url-loopback-passes-$lb_url" "$code" "0"
+done
+
+# Malformed (no scheme) refused before any API call.
+set +e
+: >"$urltest_log"
+out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL='127.0.0.1:4096' bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+set -e
+check "url-malformed-no-scheme-refused-64" "$code" "64"
+case "$out" in
+  *"malformed runner URL"*"127.0.0.1:4096"*) check "url-malformed-msg" "yes" "yes" ;;
+  *) check "url-malformed-msg" "$out" "*malformed runner URL*127.0.0.1:4096*" ;;
+esac
+check "url-malformed-no-api-call" "$(cat "$urltest_log")" ""
+
+# Non-http(s) scheme refused always, even on a loopback host.
+set +e
+: >"$urltest_log"
+out="$(env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$urltest_dir/bin:$PATH" URLTEST_LOG="$urltest_log" OPENCODE_RUNNER_PASSWORD=dummy OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_URL='ftp://127.0.0.1:4096' bash "$HERE/remote-opencode-exec.sh" health 2>&1)"; code=$?
+set -e
+check "url-ftp-loopback-refused-64" "$code" "64"
+case "$out" in
+  *"ftp://127.0.0.1:4096"*) check "url-ftp-msg" "yes" "yes" ;;
+  *) check "url-ftp-msg" "$out" "*ftp://127.0.0.1:4096*" ;;
+esac
+check "url-ftp-no-api-call" "$(cat "$urltest_log")" ""
+
+# Direct validator: bracketed ::1 is loopback; 0.0.0.0 is NOT loopback-safe;
+# opt-in requires the exact value 1.
+set +e
+( validate_runner_url 'http://[::1]:4096' >/dev/null 2>&1 ); code=$?
+set -e
+check "url-ipv6-loopback-passes" "$code" "0"
+set +e
+( validate_runner_url 'http://0.0.0.0:4096' >/dev/null 2>&1 ); code=$?
+set -e
+check "url-zero-host-not-loopback-refused" "$code" "64"
+set +e
+( OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=yes validate_runner_url 'http://192.168.1.50:4096' >/dev/null 2>&1 ); code=$?
+set -e
+check "url-optin-requires-exact-1" "$code" "64"
+rm -rf "$urltest_dir"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -54,6 +54,108 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/dispatch-rules.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
+
+# Runner URL gate (audit-p0 G3 / P0-8, S7): Basic-auth credentials must not
+# travel in cleartext to a non-loopback host. Parse scheme://[user[:pass]@]
+# host[:port][/path] (IPv6 hosts bracketed). Malformed (no scheme/host, bad
+# port) refused; non-http(s) schemes refused always; loopback hosts
+# (127.0.0.1, localhost, ::1; NOT 0.0.0.0) allow any http(s) scheme;
+# non-loopback requires https unless OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1
+# (exact), which warns loudly on stderr. Returns 64 on refusal.
+validate_runner_url() {
+  local url="${1:-$BASE}" scheme="" rest="" authority="" hostport="" host="" port="" after=""
+  local scheme_lc="" host_lc="" malformed=1
+  case "$url" in
+    ''|*' '*|*$'\t'*|*$'\n'*|*://) malformed=1 ;;
+    *) malformed=0 ;;
+  esac
+  if [ "${malformed:-0}" = "0" ]; then
+    case "$url" in
+      *://*) ;;
+      *) malformed=1 ;;
+    esac
+  fi
+  if [ "${malformed:-0}" = "0" ]; then
+    scheme="${url%%://*}"
+    rest="${url#*://}"
+    case "$scheme" in
+      [A-Za-z]*[!A-Za-z0-9+.-]*|[!A-Za-z]*) malformed=1 ;;
+    esac
+    [ -n "$rest" ] || malformed=1
+  fi
+  if [ "${malformed:-0}" = "0" ]; then
+    authority="${rest%%/*}"
+    authority="${authority%%\?*}"
+    authority="${authority%%#*}"
+    [ -n "$authority" ] || malformed=1
+  fi
+  if [ "${malformed:-0}" = "0" ]; then
+    case "$authority" in
+      *@*) hostport="${authority##*@}" ;;
+      *) hostport="$authority" ;;
+    esac
+    [ -n "$hostport" ] || malformed=1
+  fi
+  if [ "${malformed:-0}" = "0" ]; then
+    case "$hostport" in
+      \[*\]*)
+        host="${hostport#\[}"
+        host="${host%%\]*}"
+        after="${hostport#*\]}"
+        case "$after" in
+          "") ;;
+          :*)
+            port="${after#:}"
+            [ -n "$port" ] || malformed=1
+            ;;
+          *) malformed=1 ;;
+        esac
+        ;;
+      \[*) malformed=1 ;;
+      *:*)
+        host="${hostport%%:*}"
+        port="${hostport#*:}"
+        [ -n "$port" ] || malformed=1
+        ;;
+      *) host="$hostport" ;;
+    esac
+  fi
+  if [ "${malformed:-0}" = "0" ]; then
+    [ -n "$host" ] || malformed=1
+    case "$host" in
+      *[!A-Za-z0-9.:_-]*) malformed=1 ;;
+    esac
+    case "$port" in
+      *[!0-9]*) malformed=1 ;;
+    esac
+  fi
+  if [ "${malformed:-0}" = "1" ]; then
+    echo "remote-opencode-exec: refusing malformed runner URL '$url' (need scheme://host[:port], e.g. https://runner.example:4096 or http://127.0.0.1:4096)" >&2
+    return 64
+  fi
+  scheme_lc="$(printf '%s' "$scheme" | tr '[:upper:]' '[:lower:]')"
+  host_lc="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$scheme_lc" in
+    http|https) ;;
+    *)
+      echo "remote-opencode-exec: refusing runner URL '$url': scheme '$scheme_lc' not allowed (only http/https runner URLs are allowed)" >&2
+      return 64
+      ;;
+  esac
+  case "$host_lc" in
+    127.0.0.1|localhost|::1) return 0 ;;
+  esac
+  case "$scheme_lc" in
+    https) return 0 ;;
+  esac
+  if [ "${OPENCODE_RUNNER_ALLOW_INSECURE_HTTP:-}" = "1" ]; then
+    echo "remote-opencode-exec: WARN: allowing insecure http runner URL '$url' because OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1; credentials may be exposed in cleartext" >&2
+    return 0
+  fi
+  echo "remote-opencode-exec: refusing non-loopback http runner URL '$url': https required for non-loopback runner URLs (use https:// or set OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 to opt in; credentials may be exposed over http)" >&2
+  return 64
+}
+validate_runner_url "$BASE"
 RUNNER_USER="opencode"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
@@ -94,7 +196,8 @@ examples:
 
 env:
   OPENCODE_RUNNER_PASSWORD  runner basic-auth password (preferred)
-  OPENCODE_RUNNER_URL       override base URL (default http://127.0.0.1:4096)
+  OPENCODE_RUNNER_URL       override base URL (default http://127.0.0.1:4096); non-loopback must be https
+  OPENCODE_RUNNER_ALLOW_INSECURE_HTTP  exact 1 permits http to a non-loopback host (WARN; credentials in cleartext)
   OPENCODE_RUNNER_ENV       env file path (default ~/.config/<workspace-slug>/opencode-runner.env)
   OPENCODE_RUNNER_WAIT_TIMEOUT  single deadline secs for wait+poll (default 600)
   OPENCODE_RUNNER_MODEL     required model providerID/id (flag --model wins)

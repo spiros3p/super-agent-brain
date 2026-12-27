@@ -1,6 +1,8 @@
 # Remote opencode runner
 
 Runner at `http://127.0.0.1:4096` (override with `OPENCODE_RUNNER_URL`).
+Non-loopback runner URLs must use `https` (loopback `127.0.0.1`/`localhost`/`[::1]` may use `http`; `0.0.0.0` counts as non-loopback); malformed URLs and non-http(s) schemes are refused before any session/API call.
+Trusted non-loopback `http` opt-in: `OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1` (exact `1`; script prints a WARN naming the URL — credentials may be exposed in cleartext).
 Auth: Basic `opencode` + password from `OPENCODE_RUNNER_PASSWORD` or
 `~/.config/<workspace-slug>/opencode-runner.env` (0600). Never print the password.
 Password travels only in a curl stdin config (`curl -K -`); never in argv, so
