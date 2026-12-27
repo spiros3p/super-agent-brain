@@ -157,6 +157,39 @@ run_init --dir "$FIX"
 eq "preserve-idem-exit" "$rc" "0"
 eq "preserve-idem-identical" "$(sha256sum "$CONF" | cut -d' ' -f1)" "$CONF_HASH2"
 
+# 4d. Preserved commented-form keys (productize review fix5 residual):
+#     "# KEY=value" lines with a non-empty value survive a rewrite (the
+#     only form conf-lib.sh conf_value reads); WORKSPACE_SLUG stays the
+#     regenerated commented line; uncommented CUSTOM wins over a commented
+#     CUSTOM dup; empty-value commented template lines are not duplicated;
+#     second run byte-identical.
+cat >"$CONF" <<'EOF'
+# WORKSPACE_SLUG=ws
+# HARNESS_DSH_PIN=1.2.3
+# ALLOWED_PROVIDERS=acme
+# HARNESS_OPENCODE_PIN=
+  # EXTRA_KEY=spaced
+CUSTOM=1
+# CUSTOM=comment-dup
+EOF
+run_init --dir "$FIX"
+eq "preserve-commented-exit" "$rc" "0"
+eq "preserve-commented-dsh-confvalue" "$(conf_value "$CONF" HARNESS_DSH_PIN)" "1.2.3"
+eq "preserve-commented-allowed-confvalue" "$(conf_value "$CONF" ALLOWED_PROVIDERS)" "acme"
+eq "preserve-commented-extra-confvalue" "$(conf_value "$CONF" EXTRA_KEY)" "spaced"
+eq "preserve-commented-slug-confvalue" "$(conf_value "$CONF" WORKSPACE_SLUG)" "ws"
+has_line "preserve-commented-dsh-line" "$CONF" "# HARNESS_DSH_PIN=1.2.3"
+has_line "preserve-commented-allowed-line" "$CONF" "# ALLOWED_PROVIDERS=acme"
+has_line "preserve-commented-custom-uncommented" "$CONF" "CUSTOM=1"
+eq "preserve-commented-slug-once" "$(count_line "$CONF" "# WORKSPACE_SLUG=ws")" "1"
+eq "preserve-commented-dsh-once" "$(count_line "$CONF" "# HARNESS_DSH_PIN=1.2.3")" "1"
+eq "preserve-commented-empty-template-once" "$(count_line "$CONF" "# HARNESS_OPENCODE_PIN=")" "1"
+eq "preserve-commented-custom-dup-skipped" "$(count_line "$CONF" "# CUSTOM=comment-dup")" "0"
+CONF_HASH3="$(sha256sum "$CONF" | cut -d' ' -f1)"
+run_init --dir "$FIX"
+eq "preserve-commented-idem-exit" "$rc" "0"
+eq "preserve-commented-idem-identical" "$(sha256sum "$CONF" | cut -d' ' -f1)" "$CONF_HASH3"
+
 # 5. Usage -> 2, detection failure (missing dir) -> 1.
 run_init --bogus
 eq "usage-unknown-exit" "$rc" "2"

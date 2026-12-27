@@ -91,10 +91,34 @@ fi
 # value wins, re-emitted once, so a second run is byte-identical. The new
 # generated block wins for its own keys (slug + service lines + the
 # commented pin templates below, which stay empty/commented).
+# Also preserved: commented-form "# KEY=value" lines with a non-empty value
+# (the only form conf-lib.sh conf_value reads), EXCLUDING WORKSPACE_SLUG
+# (regenerated) and empty-value template lines; a key already preserved
+# uncommented wins over its commented form (no duplicates). Commented
+# lines are re-emitted canonically ("# KEY=value") after the generated and
+# uncommented-preserved blocks, so conf_value sees them.
 PRES_KEYS=(); PRES_LINES=()
+CPRES_KEYS=(); CPRES_LINES=()
 declare -A PRES_SEEN=()
+declare -A CPRES_SEEN=()
 if [ -f "$CONF" ]; then
   while IFS= read -r pline || [ -n "$pline" ]; do
+    if [[ "$pline" =~ ^[[:space:]]*#[[:space:]]*([A-Z_][A-Z0-9_]*)=[[:space:]]*(.*)$ ]]; then
+      ckey="${BASH_REMATCH[1]}"; cval="${BASH_REMATCH[2]}"
+      [ -n "$cval" ] || continue
+      [ "$ckey" = "WORKSPACE_SLUG" ] && continue
+      cline="# $ckey=$cval"
+      if [ -n "${CPRES_SEEN[$ckey]:-}" ]; then
+        ci=0
+        while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+          if [ "${CPRES_KEYS[$ci]}" = "$ckey" ]; then CPRES_LINES[ci]="$cline"; break; fi
+          ci=$((ci + 1))
+        done
+      else
+        CPRES_SEEN["$ckey"]=1; CPRES_KEYS+=("$ckey"); CPRES_LINES+=("$cline")
+      fi
+      continue
+    fi
     case "$pline" in '#'*) continue ;; '') continue ;; esac
     case "$pline" in *=*) ;; *) continue ;; esac
     pkey="${pline%%=*}"
@@ -111,6 +135,22 @@ if [ -f "$CONF" ]; then
       PRES_SEEN["$pkey"]=1; PRES_KEYS+=("$pkey"); PRES_LINES+=("$pline")
     fi
   done <"$CONF"
+fi
+# Uncommented wins: drop commented duplicates of uncommented-preserved keys.
+if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
+  CPRES_KEYS2=(); CPRES_LINES2=()
+  ci=0
+  while [ "$ci" -lt "${#CPRES_KEYS[@]}" ]; do
+    if [ -z "${PRES_SEEN[${CPRES_KEYS[$ci]}]:-}" ]; then
+      CPRES_KEYS2+=("${CPRES_KEYS[$ci]}"); CPRES_LINES2+=("${CPRES_LINES[$ci]}")
+    fi
+    ci=$((ci + 1))
+  done
+  if [ "${#CPRES_KEYS2[@]}" -gt 0 ]; then
+    CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
+  else
+    CPRES_KEYS=(); CPRES_LINES=()
+  fi
 fi
 
 # Build the would-be workspace.conf in a temp file (outside the target tree).
@@ -142,6 +182,10 @@ trap 'rm -f "$NEWCONF"' EXIT
   if [ "${#PRES_LINES[@]}" -gt 0 ]; then
     printf '# preserved from previous config\n'
     printf '%s\n' "${PRES_LINES[@]}"
+  fi
+  if [ "${#CPRES_LINES[@]}" -gt 0 ]; then
+    printf '# preserved commented-form config from previous config\n'
+    printf '%s\n' "${CPRES_LINES[@]}"
   fi
 } >"$NEWCONF" || { echo "init.sh: ERROR: cannot build workspace.conf content" >&2; exit 1; }
 
