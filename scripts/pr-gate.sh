@@ -7,7 +7,7 @@
 #
 # prgate_fetch_detail <repo> <pr> <outfile-json> [extra-fields-csv]
 #   ONE gh call fetching number,title,body,headRefName,headRefOid,
-#   baseRefName,statusCheckRollup (plus caller-requested extra fields,
+#   baseRefName,baseRefOid,statusCheckRollup (plus caller-requested extra fields,
 #   comma-separated, e.g. auto-merge-deps.sh additions/deletions/
 #   reviewDecision/files/url). Empty <repo> omits --repo. Binary resolution:
 #   $GH_AGENT_BIN, else $GH_BIN, else $GH_AGENT, else gh-agent.sh beside
@@ -35,7 +35,7 @@ _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prgate_fetch_detail() { # <repo> <pr> <outfile-json> [extra-fields-csv]
   local _repo="${1:-}" _pr="${2:-}" _out="${3:-}" _extra="${4:-}"
   local _bin="${GH_AGENT_BIN:-${GH_BIN:-${GH_AGENT:-$_PRGATE_DIR/gh-agent.sh}}}"
-  local _fields="number,title,body,headRefName,headRefOid,baseRefName,statusCheckRollup"
+  local _fields="number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,statusCheckRollup"
   [ -n "$_pr" ] && [ -n "$_out" ] || return 1
   [ -z "$_extra" ] || _fields="$_fields,$_extra"
   if [ -n "$_repo" ]; then

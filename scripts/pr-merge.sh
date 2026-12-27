@@ -188,6 +188,16 @@ merge_log_file() {
   printf '%s/dispatch-log.tsv' "$(role_state_dir "$ROOT_REPO/.opencode-exec")"
 }
 
+merge_outcomes_state_dir() {
+  # review-outcomes.tsv aligns with its writer (opencode-exec.sh), which
+  # honors OPENCODE_EXEC_STATE unconditionally:
+  # ${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}. role_state_dir is NOT
+  # used here (it sees the env only under ROLE_SCOPE_ALLOW_TESTS, so in
+  # production it read the default dir while the writer wrote to the alt
+  # dir). Dispatch-log resolution above stays on role_state_dir unchanged.
+  printf '%s' "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}"
+}
+
 log_has_review_ticket() { # <ticket>: true when dispatch-log has a review-lane row
   # for the ticket (lane "review" or its "review-fallback" chain rung).
   LOG="$(merge_log_file)"
@@ -224,18 +234,44 @@ main_pr_merge() {
     *[!0-9]*|"") echo "pr-merge: pr-number must be numeric (got: $PR)" >&2; return 64 ;;
   esac
 
-  BODY="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json body --jq .body)" || return $?
-  BASE="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json baseRefName --jq .baseRefName)" || return $?
-  BASEOID="$(pr_base_oid_of "$REPO" "$PR")" || return $?
-  if [ -z "$BASEOID" ]; then
-    echo "pr-merge: $REPO#$PR cannot resolve baseRefOid, refusing (fail closed)" >&2
-    return 1
-  fi
-  # One detail fetch via the shared lib (scripts/pr-gate.sh): head SHA +
-  # statusCheckRollup come from this single call; body/base stay targeted.
+  # One detail fetch via the shared lib (scripts/pr-gate.sh): BODY, BASE,
+  # BASEOID, head SHA and statusCheckRollup ALL come from this single call
+  # (the only pre-merge `pr view`). Post-merge mergeCommit fetch stays.
   DETAIL_FILE="$(mktemp)" || return $?
   if ! prgate_fetch_detail "$REPO" "$PR" "$DETAIL_FILE"; then
     echo "pr-merge: $REPO#$PR cannot fetch PR detail, refusing (fail closed)" >&2
+    rm -f "$DETAIL_FILE"
+    return 1
+  fi
+  BODY="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print(json.load(fh).get("body") or "")
+except Exception:
+    print("")
+PY
+)" || BODY=""
+  BASE="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print(json.load(fh).get("baseRefName") or "")
+except Exception:
+    print("")
+PY
+)" || BASE=""
+  BASEOID="$(python3 - "$DETAIL_FILE" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print(json.load(fh).get("baseRefOid") or "")
+except Exception:
+    print("")
+PY
+)" || BASEOID=""
+  if [ -z "$BASEOID" ]; then
+    echo "pr-merge: $REPO#$PR cannot resolve baseRefOid, refusing (fail closed)" >&2
     rm -f "$DETAIL_FILE"
     return 1
   fi
@@ -366,7 +402,7 @@ PY
   # the ok review-outcomes.tsv row for ticket + head SHA (written by
   # opencode-exec.sh after a successful review-lane run), never from a flag
   # or the default lane file. Legacy reviews without an outcome row refuse.
-  MERGE_STATE_DIR="$(role_state_dir "$ROOT_REPO/.opencode-exec")"
+  MERGE_STATE_DIR="$(merge_outcomes_state_dir)"
   if ! R_MODEL="$(prgate_review_outcome "$MERGE_STATE_DIR" "$TICKET" "$HEAD_SHA")"; then
     echo "pr-merge: $REPO#$PR refusing to stamp reviewer without review evidence: no ok review outcome for ticket '$TICKET' at head $HEAD_SHA in review-outcomes.tsv (legacy pre-G1 reviews without an outcome row are refused)" >&2
     return 1

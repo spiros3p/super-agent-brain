@@ -552,6 +552,34 @@ if grep -qF "t-build-nooutcome" "$TMP/state/review-outcomes.tsv" 2>/dev/null; th
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-build-nooutcome >/dev/null 2>&1 || true
 
+# (r2) G1 residual: ticket branch HEAD ahead of base at review completion ->
+# outcome head_sha is the branch tip (captured pre-restore), not the base tip.
+cat >"$TMP/stub-commit.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'ahead\n' >>file.txt
+git add file.txt
+git commit -qm "review ahead commit"
+exit 0
+EOF
+chmod +x "$TMP/stub-commit.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-ahead >/dev/null 2>&1 || true
+ahead_rc=0
+OPENCODE_BIN="$TMP/stub-commit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-rev-ahead --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+review ahead check" >/dev/null 2>"$TMP/rev-ahead.err" || ahead_rc=$?
+_branch_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-rev-ahead 2>/dev/null || true)"
+_base_tip="$(git -C "$SVC" rev-parse refs/heads/main 2>/dev/null || true)"
+_outcome_sha="$(awk -F'\t' -v t="t-rev-ahead" '$3==t {print $4}' "$TMP/state/review-outcomes.tsv" 2>/dev/null || true)"
+if [ "$ahead_rc" -eq 0 ] && [ -n "$_branch_tip" ] && [ "$_branch_tip" != "$_base_tip" ] \
+    && [ "$_outcome_sha" = "$_branch_tip" ] && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: review-outcome-head-is-branch-tip-ahead-of-base"; PASS=$((PASS+1))
+else
+  echo "NOT OK: review-ahead rc=$ahead_rc outcome_sha=[$_outcome_sha] branch_tip=[$_branch_tip] base_tip=[$_base_tip] branch=[$(cur "$SVC")] stderr:"; cat "$TMP/rev-ahead.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-ahead >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -9,6 +9,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/dispatch-rules.sh"
 cd "$(dirname "$0")/.."
 
 bad=0
@@ -114,23 +116,9 @@ for f in opencode/models/*.json; do
   esac
 done
 
-family() {
-  case "$1" in
-    *muse*) echo muse ;;
-    *gemini*) echo google ;;
-    *claude*) echo anthropic ;;
-    *step-5*) echo stepfun ;;
-    *minimax*) echo minimax ;;
-    *deepseek*) echo deepseek ;;
-    *glm*) echo glm ;;
-    *kimi*) echo moonshot ;;
-    *) echo "$1" ;;
-  esac
-}
-
 if [ -f opencode/models/build.json ] && [ -f opencode/models/review.json ]; then
-  b=$(family "$(jq -r '.model' opencode/models/build.json)")
-  r=$(family "$(jq -r '.model' opencode/models/review.json)")
+  b=$(dr_model_family "$(jq -r '.model' opencode/models/build.json)")
+  r=$(dr_model_family "$(jq -r '.model' opencode/models/review.json)")
   [ "$b" != "$r" ] || err "default reviewer is the same family as the builder ($b); pick another rung"
 fi
 

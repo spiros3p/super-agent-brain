@@ -35,7 +35,10 @@ case "$op1 $op2" in
         if [ -f "$FAKE_DIR/rollup-$pr" ]; then droll="$(cat "$FAKE_DIR/rollup-$pr")"; else droll='[{"conclusion":"SUCCESS"}]'; fi
         dbody=""; if [ -f "$FAKE_DIR/body-$pr" ]; then dbody="$(cat "$FAKE_DIR/body-$pr")"; fi
         dbase="dev"; if [ -f "$FAKE_DIR/base-$pr" ]; then dbase="$(cat "$FAKE_DIR/base-$pr")"; fi
-        HEADV="$dhead" ROLLV="$droll" BODYV="$dbody" BASEV="$dbase" python3 -c 'import json,os,sys; print(json.dumps({"number":int(sys.argv[1]),"title":"x","body":os.environ["BODYV"],"headRefName":"opencode/t1","headRefOid":os.environ["HEADV"],"baseRefName":os.environ["BASEV"],"statusCheckRollup":json.loads(os.environ["ROLLV"])}))' "$pr"
+        # baseRefOid mirrors the standalone baseRefOid clause below (oidempty
+        # -> "", basefail -> exit 9, oid-<pr>, else base-<pr>, else devsha).
+        if [ -f "$FAKE_DIR/oidempty-$pr" ]; then doid=""; elif [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; elif [ -f "$FAKE_DIR/oid-$pr" ]; then doid="$(cat "$FAKE_DIR/oid-$pr")"; elif [ -f "$FAKE_DIR/base-$pr" ]; then doid="$(cat "$FAKE_DIR/base-$pr")"; else doid="devsha"; fi
+        HEADV="$dhead" ROLLV="$droll" BODYV="$dbody" BASEV="$dbase" OIDV="$doid" python3 -c 'import json,os,sys; print(json.dumps({"number":int(sys.argv[1]),"title":"x","body":os.environ["BODYV"],"headRefName":"opencode/t1","headRefOid":os.environ["HEADV"],"baseRefName":os.environ["BASEV"],"baseRefOid":os.environ["OIDV"],"statusCheckRollup":json.loads(os.environ["ROLLV"])}))' "$pr"
         ;;
       body) cat "$FAKE_DIR/body-$pr" ;;
       baseRefName) if [ -f "$FAKE_DIR/basefail-$pr" ]; then exit 9; fi; if [ -f "$FAKE_DIR/base-$pr" ]; then cat "$FAKE_DIR/base-$pr"; else printf 'dev\n'; fi ;;
@@ -555,6 +558,10 @@ case "$(cat "$FAKE_DIR/edited-body-14")" in
   *) check "merge-reviewer-none-gone" "yes" "yes" ;;
 esac
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-called" "yes" "yes"; else check "merge-called" "missing" "pr merge"; fi
+# G1 fix: exactly ONE `pr view` before the merge (the shared detail fetch);
+# the post-merge mergeCommit `pr view` is after the `pr merge` log line.
+_pre_merge_views="$(awk '/^pr merge /{exit} /^pr view /{c++} END{print c+0}' "$FAKE_LOG")"
+check "merge-one-pr-view-before-merge" "$_pre_merge_views" "1"
 
 # 9b. PR_MERGE_ALLOWED_BASES allows a configured non-dev base.
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-16"
@@ -2234,13 +2241,20 @@ out="$(main_check_provenance o/r 202 2>&1)"; code=$?
 set -e
 check "provenance-diff-family-with-row-pass" "$code" "0"
 
-# 23. G1 taxonomy: exactly one model-family definition (dispatch-rules.sh).
-_fam_defs="$(grep -hE '^(dr_)?model_family\(\)' "$HERE/dispatch-rules.sh" "$HERE/pr-merge.sh" "$HERE/check-pr-provenance.sh" | wc -l | tr -d ' ')"
+# 23. G1 taxonomy: exactly one model-family definition across scripts/*.sh
+# (dispatch-rules.sh dr_model_family; keyword table unified there, so the
+# former prefix-only expectation claude -> "claude" becomes anthropic per
+# the check-model-routing keyword ("*claude*" -> anthropic); gemini/kimi
+# likewise map to google/moonshot).
+_fam_defs="$(grep -hE '^(dr_model_family|model_family|family)\(\)' "$HERE"/*.sh | wc -l | tr -d ' ')"
 check "taxonomy-single-definition" "$_fam_defs" "1"
 check "taxonomy-dr-def-in-dispatch-rules" "$(grep -c '^dr_model_family()' "$HERE/dispatch-rules.sh" | tr -d ' ')" "1"
-check "taxonomy-fam-claude" "$(dr_model_family opencode-go/Claude-X)" "claude"
+check "taxonomy-fam-claude" "$(dr_model_family opencode-go/Claude-X)" "anthropic"
+check "taxonomy-fam-gemini" "$(dr_model_family opencode-go/gemini-2.5-flash)" "google"
+check "taxonomy-fam-kimi" "$(dr_model_family nvidia/moonshotai/kimi-k3.1-pro)" "moonshot"
 check "taxonomy-fam-minimax" "$(dr_model_family nvidia/minimaxai/minimax-m3.1-flash)" "minimax"
 check "taxonomy-fam-plain" "$(dr_model_family plainmodel)" "plainmodel"
+check "taxonomy-fam-prefix-fallback" "$(dr_model_family acme/quux-9-pro)" "quux"
 
 # 23b. G1 lib units: outcome lookup prints the row model; CI predicate edges.
 check "prgate-outcome-model" "$(prgate_review_outcome "$Tstate" trevf1 deadbeef)" "nvidia/minimaxai/minimax-m3.1-flash"
@@ -2349,6 +2363,56 @@ out="$(main_pr_merge o/r 311 2>&1)"; code=$?
 set -e
 check "merge-g1-skipped-neutral-green" "$code" "0"
 rm -f "$FAKE_DIR/rollup-311"
+
+# 23i. G1 fix, production-path outcomes state-dir: WITHOUT
+# ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is found
+# (writer-aligned: opencode-exec.sh honors the env unconditionally), and a
+# default-dir outcome does NOT satisfy when alt is set. Dispatch-log
+# resolution stays role_state_dir (here: the default dir), so the real
+# default state files are backed up and restored around both runs.
+_prod_default_state="$(cd "$HERE/.." && pwd -P)/.opencode-exec"
+_prod_bak="$Tworking/prod-default-backup"
+mkdir -p "$_prod_bak" "$_prod_default_state"
+_prod_had_dispatch=0; _prod_had_outcomes=0
+if [ -f "$_prod_default_state/dispatch-log.tsv" ]; then cp "$_prod_default_state/dispatch-log.tsv" "$_prod_bak/dispatch-log.tsv"; _prod_had_dispatch=1; fi
+if [ -f "$_prod_default_state/review-outcomes.tsv" ]; then cp "$_prod_default_state/review-outcomes.tsv" "$_prod_bak/review-outcomes.tsv"; _prod_had_outcomes=1; fi
+_prod_restore() {
+  if [ "$_prod_had_dispatch" = "1" ]; then cp "$_prod_bak/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"; else rm -f "$_prod_default_state/dispatch-log.tsv"; fi
+  if [ "$_prod_had_outcomes" = "1" ]; then cp "$_prod_bak/review-outcomes.tsv" "$_prod_default_state/review-outcomes.tsv"; else rm -f "$_prod_default_state/review-outcomes.tsv"; fi
+}
+cp "$Tstate/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_prod_default_state/review-outcomes.tsv"
+printf '1700000040\t2026-01-01T00:00:40Z\tt1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview\n' >>"$_prod_default_state/review-outcomes.tsv"
+_alt_outcomes="$Tworking/alt-outcomes"; mkdir -p "$_alt_outcomes"
+printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_alt_outcomes/review-outcomes.tsv"
+printf '1700000041\t2026-01-01T00:00:41Z\tt1\tdeadbeef\tok\topencode-go/claude-haiku-5-5\treview\n' >>"$_alt_outcomes/review-outcomes.tsv"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-312"
+printf 'dev' >"$FAKE_DIR/base-312"
+: >"$FAKE_LOG"
+set +e
+out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_alt_outcomes"; main_pr_merge o/r 312 2>&1)"; code=$?
+set -e
+check "merge-prod-outcomes-alt-found" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-312")" in
+  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-prod-outcomes-alt-model-stamped" "yes" "yes" ;;
+  *) check "merge-prod-outcomes-alt-model-stamped" "$(cat "$FAKE_DIR/edited-body-312")" "*claude-haiku-5-5*" ;;
+esac
+case "$(cat "$FAKE_DIR/edited-body-312")" in
+  *"minimax-m3.1-flash"*) check "merge-prod-outcomes-default-model-ignored" "leaked" "ignored" ;;
+  *) check "merge-prod-outcomes-default-model-ignored" "yes" "yes" ;;
+esac
+_empty_alt="$Tworking/alt-empty"; mkdir -p "$_empty_alt"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-313"
+printf 'dev' >"$FAKE_DIR/base-313"
+: >"$FAKE_LOG"
+set +e
+out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_empty_alt"; main_pr_merge o/r 313 2>&1)"; code=$?
+set -e
+check "merge-prod-outcomes-default-no-satisfy" "$code" "1"
+case "$out" in *"no ok review outcome"*) check "merge-prod-outcomes-default-no-satisfy-msg" "yes" "yes" ;; *) check "merge-prod-outcomes-default-no-satisfy-msg" "$out" "*no ok review outcome*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-prod-outcomes-default-no-merge" "merged" "not-merged"; else check "merge-prod-outcomes-default-no-merge" "yes" "yes"; fi
+_prod_restore
+rm -rf "$_alt_outcomes" "$_empty_alt" "$_prod_bak"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"
