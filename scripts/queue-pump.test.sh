@@ -604,6 +604,28 @@ grep -q -- "--ticket quota-1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub neve
 [ ! -e "$TMP/state/queue/svc-a__quota-1.blocked" ] || { echo "NOT OK: quota-1 .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: pump-quota-second-drain-outcome"; PASS=$((PASS+1))
 
+# 14b. Same-repo drain after park (M1c residual): two svc-a tickets in one
+# pump drain under the crit snapshot — A (build lane) is guard-refused on
+# quota and parked (queued+.parked, exec never runs), B (build-fallback
+# nvidia lane) dispatches in the SAME invocation and finishes done. A park
+# must not block the rest of its own repo's queue.
+cat >"$TMP/opencode/models/build-fallback.json" <<'EOF'
+{"agent": "build", "model": "nvidia/stepfun-ai/step-5-preview", "variant": "high"}
+EOF
+bash "$Q" enqueue --repo svc-a --ticket quota-samerepo-a --lane build --task-class build --dir "$TMP/svc-a" --brief "parked build work" >/dev/null
+bash "$Q" enqueue --repo svc-a --ticket quota-samerepo-b --lane build-fallback --task-class build --dir "$TMP/svc-a" --brief "nvidia fallback work" >/dev/null
+expect_pass "pump-quota-same-repo-drain" env QUOTA_SNAPSHOT_FILE="$TMP/quota-crit.tsv" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a quota-samerepo-a)" = "queued" ] || { echo "NOT OK: quota-samerepo-a should stay queued after quota park (got [$(row_status svc-a quota-samerepo-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__quota-samerepo-a.parked" ] || { echo "NOT OK: quota-samerepo-a .parked missing after quota refusal"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "quota" "$TMP/state/queue/svc-a__quota-samerepo-a.parked" 2>/dev/null || { echo "NOT OK: quota-samerepo-a .parked reason lacks quota ([$(cat "$TMP/state/queue/svc-a__quota-samerepo-a.parked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__quota-samerepo-a.blocked" ] || { echo "NOT OK: quota-samerepo-a wrote .blocked (must park, not block)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -q -- "--ticket quota-samerepo-a" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran quota-samerepo-a under crit quota"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+[ "$(row_status svc-a quota-samerepo-b)" = "done" ] || { echo "NOT OK: quota-samerepo-b (build-fallback nvidia) should drain done in same pump invocation (got [$(row_status svc-a quota-samerepo-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -q -- "--ticket quota-samerepo-b" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran quota-samerepo-b"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__quota-samerepo-b.parked" ] || { echo "NOT OK: quota-samerepo-b .parked exists after nvidia dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__quota-samerepo-b.blocked" ] || { echo "NOT OK: quota-samerepo-b .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: pump-quota-same-repo-drain-outcome"; PASS=$((PASS+1))
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
