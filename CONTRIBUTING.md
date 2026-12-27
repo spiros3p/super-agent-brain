@@ -2,7 +2,7 @@
 
 ## Branch
 
-- Epic work: branch from `epic/productize`. Everything else: branch from `main`.
+- Branch from `main` (or the active epic branch when an epic is in flight).
 - One ticket per branch/PR. Brain changes land via reviewed PR only (`REVIEW.md`).
 
 ## Before opening a PR
