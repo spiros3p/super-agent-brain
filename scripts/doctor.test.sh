@@ -284,6 +284,20 @@ else
   ok "token-network-transport-not-fail"
 fi
 
+# 19b. Token-scope (G4 residual): TOKEN_SCOPE_SNAPSHOT_FILE override is
+# honoured by doctor identically to dispatch-guard (custom path written +
+# read back; default state path untouched).
+FIX="$TMP/fix-token-override"; make_fixture "$FIX" match
+CUSTOM_SNAP="$TMP/custom-scope.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-fail.sh" \
+  TOKEN_SCOPE_SNAPSHOT_FILE="$CUSTOM_SNAP" OPENCODE_EXEC_STATE="$FIX/state" \
+  "$REAL_BASH" "$DOCTOR" --network >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "token-override-exit" "$rc" "1"
+if [ -f "$CUSTOM_SNAP" ]; then ok "token-override-written"; else bad "token-override-written (missing $CUSTOM_SNAP)"; fi
+if [ ! -e "$FIX/state/token-scope.tsv" ]; then ok "token-override-default-untouched"; else bad "token-override-default-untouched ($FIX/state/token-scope.tsv exists)"; fi
+has "token-override-detail" "$TMP/out" "admin:org"
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

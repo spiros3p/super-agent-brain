@@ -9,7 +9,9 @@
 #              and report its lines as checks, plus the token-scope check
 #              (scripts/token-scope-check.sh --snapshot
 #              ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/token-scope.tsv;
-#              TOKEN_SCOPE_CHECK_BIN overrides the writer binary). Minimum
+#              TOKEN_SCOPE_CHECK_BIN overrides the writer binary;
+#              TOKEN_SCOPE_SNAPSHOT_FILE overrides the snapshot path,
+#              honoured identically by dispatch-guard.sh). Minimum
 #              token set is {repo} (+workflow only if pushing
 #              .github/workflows changes); fine-grained/App tokens have no
 #              X-OAuth-Scopes header and are unverifiable -> WARN. Writer
@@ -218,11 +220,12 @@ EOF
   # never FAIL on transport.
   token_bin="${TOKEN_SCOPE_CHECK_BIN:-$ROOT/scripts/token-scope-check.sh}"
   token_state="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
-  token_snap="$token_state/token-scope.tsv"
+  token_snap="${TOKEN_SCOPE_SNAPSHOT_FILE:-$token_state/token-scope.tsv}"
+  token_snap_dir="$(dirname "$token_snap")"
   if [ ! -f "$token_bin" ]; then
     add_check WARN "token-scope" "token-scope check unavailable: missing writer $token_bin"
-  elif ! mkdir -p "$token_state" 2>/dev/null; then
-    add_check WARN "token-scope" "token-scope check unavailable: cannot create state dir $token_state"
+  elif ! mkdir -p "$token_snap_dir" 2>/dev/null; then
+    add_check WARN "token-scope" "token-scope check unavailable: cannot create state dir $token_snap_dir"
   else
     ts_rc=0
     ts_out="$(bash "$token_bin" --snapshot "$token_snap" 2>&1)" || ts_rc=$?
