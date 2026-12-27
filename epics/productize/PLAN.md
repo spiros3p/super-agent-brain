@@ -1,6 +1,6 @@
 # Epic: Productize super-agent-brain (v0.1.0)
 
-Status: roundtable synthesized; grilling round 1 decided (2026-12-27); round 2 pending.
+Status: frozen after grilling rounds 1-2 (2026-12-27); reviewer alignment check pending, then S1.
 Branch: `epic/productize`. Feature branches PR into this branch; one final
 epic→main PR for owner review + merge. Agent never merges epic→main, never tags.
 
@@ -22,6 +22,25 @@ epic→main PR for owner review + merge. Agent never merges epic→main, never t
    no pricing numbers in public docs. Revisit only on owner say-so.
 7. **Tag authority**: owner merges epic→main and creates annotated
    `v0.1.0` tag + GitHub Release. Agents never tag, never push main.
+
+## Owner decisions (grilling round 2, 2026-12-27)
+
+1. **Install**: clone-local `./scripts/sabo` + optional documented
+   `~/bin` symlink. No installer script.
+2. **Demo fixtures**: two tiny repos (markdown site + Python CLI with
+   planted bug); scripted loop intake → preflight → dispatch (stubbed)
+   → review → release guard; offline CI. Live mode opt-in docs only.
+3. **Merge mechanics**: agent merges feature PRs into `epic/productize`
+   after reviewer PASS (`gh`, verdict on PR). Owner merges epic→main only.
+4. **Tag shape**: single stable annotated `v0.1.0`, owner-created after
+   epic merge. No rc tags. `VERSION` = `0.1.0` from S1; CHANGELOG
+   carries Unreleased section until final.
+5. **`sabo init` safety**: writes only `workspace.conf` + `.gitignore`
+   in target, `.bak` backup before overwrite, idempotent, `--dry-run`
+   prints plan only. No prompts non-interactive.
+6. **Positioning doc**: public `docs/PRODUCT.md` (ICP/non-goals/
+   differentiation, zero pricing) rides S8. Pricing docs stay deferred.
+7. **Pricing**: none this epic (owner: stick to no pricing).
 
 ## Goal
 
@@ -55,8 +74,8 @@ out of scope entirely.
 | # | Step | Size | INDEX | Depends |
 |---|---|---|---|---|
 | S0 | Owner decisions (grilling, no PR): license, pricing publish, version source, CLI/install, demo scope, tag authority | — | 028, 029 | — |
-| S1 | Versioning baseline: `VERSION`, `CHANGELOG.md` v0.1.0, `docs/RELEASING.md`, `CONTRIBUTING.md`, `SECURITY.md`, brain-native version check (release-guard needs package.json — does not fit this repo), issue/PR templates, README badge | M | 017 (+gap) | S0 |
-| S2 | Provenance + lineage: missing vendored-skill rows, orphan `productivity-LICENSE` fix, ADR-012 lineage | S/M | 005 | S0 |
+| S1 | Versioning baseline: `VERSION`, `CHANGELOG.md` v0.1.0, `docs/RELEASING.md`, `CONTRIBUTING.md`, `SECURITY.md`, brain-native version check (release-guard needs package.json — does not fit this repo), issue/PR templates, README badge, license-keep ADR-012 + INDEX IDEA-028 close | M | 017 (+gap) | S0 |
+| S2 | Provenance + lineage: missing vendored-skill rows, orphan `productivity-LICENSE` fix, ADR-013 lineage | S/M | 005 | S0 |
 | S3 | Doctor + harness version pins in `workspace.conf` | M | 018 (doctor), 052 | S0 |
 | S4 | Verified-minimal profile (every lane = dsh model + fallback chains) + `ALLOW_NETWORK=1` probe in check-model-routing | M | 036, 018 §5.2 | S3 |
 | S5 | Non-interactive init + bootstrap upgrade (clone/fetch → doctor → config → next prompt) | M | 018 (rest) | S3 |
