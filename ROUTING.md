@@ -36,6 +36,22 @@
 
 **Lane files**: each opencode row maps to `opencode/models/<lane>.json` (default) and `<lane>-fallback.json` (fallback 1). Lane file declares `agent`, `model`, `variant`. `scripts/check-model-routing.sh` fails if table and lane files disagree.
 
+## Verified-minimal profile
+
+Definition: every lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
+
+| Lane | Minimal model |
+|---|---|
+| Hard planning | `opencode-go/deepseek-v4.1-flash` |
+| Structured decisions | `opencode-go/deepseek-v4.1-flash` |
+| Audits | `opencode-go/deepseek-v4.1-flash` |
+| Build | `opencode-go/deepseek-v4.1-flash` |
+| Designer | `opencode-go/deepseek-v4.1-flash` |
+| Tester | `opencode-go/deepseek-v4.1-flash` |
+| Architect | `opencode-go/deepseek-v4.1-flash` |
+| Review | `opencode-go/deepseek-v4.1-flash` |
+| SEO / business | `opencode-go/deepseek-v4.1-flash` |
+
 ## Lane resolution
 
 Task-class decides lane; lane file decides agent and model. Pass `--task-class` on every dispatch (code defaults `unknown`; not enforced without it):
