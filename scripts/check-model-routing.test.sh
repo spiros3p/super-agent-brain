@@ -184,6 +184,59 @@ printf '# WORKSPACE_SLUG=test\n' >"$TMP/scripts/workspace.conf"
 printf '{"agent":"build","model":"acme/m1","variant":"high"}\n' >"$TMP/opencode/models/extra-custom.json"
 expect_fail "custom-provider-unlisted" "extra-custom.json" "model provider not allowed"
 
+# 10. verified-minimal profile section removed entirely.
+python3 - "$TMP/ROUTING.md" <<'PY'
+import sys
+
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().splitlines()
+head = next(n for n, l in enumerate(lines) if l.strip() == "## Verified-minimal profile")
+end = next((n for n in range(head + 1, len(lines)) if lines[n].startswith("## ")), len(lines))
+del lines[head:end]
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+expect_fail "profile-section-missing" "verified-minimal profile" "not found"
+
+# 11. profile row with wrong minimal model.
+sed -i 's#^| Build | `opencode-go/deepseek-v4.1-flash` |$#| Build | `opencode-go/kimi-k3.2-flash` |#' "$TMP/ROUTING.md"
+expect_fail "profile-row-wrong-model" "verified-minimal profile: Build: Minimal model must be opencode-go/deepseek-v4.1-flash"
+
+# 12. profile row missing a lane.
+sed -i '/^| Build | `opencode-go\/deepseek-v4.1-flash` |$/d' "$TMP/ROUTING.md"
+expect_fail "profile-row-missing-lane" "verified-minimal profile: missing lane row: Build"
+
+# 13. ALLOW_NETWORK unset passes on fixtures (offline default unchanged).
+probe_rc=0
+probe_out="$(env -u ALLOW_NETWORK bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || probe_rc=$?
+if [ "$probe_rc" -eq 0 ] && printf '%s' "$probe_out" | grep -qF "model routing OK" && ! printf '%s' "$probe_out" | grep -qF "probe:"; then
+  echo "ok: allow-network-unset-offline"; PASS=$((PASS+1))
+else
+  echo "NOT OK: allow-network-unset-offline (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 14. ALLOW_NETWORK=1 with probe bases overridden to a closed local port fails,
+# naming the provider and endpoint.
+probe_rc=0
+probe_out="$(ALLOW_NETWORK=1 CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO=http://127.0.0.1:9/models CHECK_MODEL_ROUTING_PROBE_NVIDIA=http://127.0.0.1:9/models bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || probe_rc=$?
+if [ "$probe_rc" -ne 0 ] && printf '%s' "$probe_out" | grep -qF "probe: provider opencode-go endpoint http://127.0.0.1:9/models unreachable" && printf '%s' "$probe_out" | grep -qF "probe: provider nvidia endpoint http://127.0.0.1:9/models unreachable"; then
+  echo "ok: allow-network-closed-probe-fails"; PASS=$((PASS+1))
+else
+  echo "NOT OK: allow-network-closed-probe-fails (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 14b. ALLOW_NETWORK=1 with the opencode (free-Zen smoke lane) probe overridden
+# to a closed local port fails, naming provider opencode.
+probe_rc=0
+probe_out="$(ALLOW_NETWORK=1 CHECK_MODEL_ROUTING_PROBE_OPENCODE=http://127.0.0.1:9 CHECK_MODEL_ROUTING_PROBE_OPENCODE_GO=http://127.0.0.1:9/models CHECK_MODEL_ROUTING_PROBE_NVIDIA=http://127.0.0.1:9/models bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || probe_rc=$?
+if [ "$probe_rc" -ne 0 ] && printf '%s' "$probe_out" | grep -qF "probe: provider opencode endpoint http://127.0.0.1:9 unreachable"; then
+  echo "ok: allow-network-closed-probe-fails-opencode"; PASS=$((PASS+1))
+else
+  echo "NOT OK: allow-network-closed-probe-fails-opencode (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
