@@ -568,12 +568,12 @@ if grep -qF "env-land1" "$ALT/dispatch-log.tsv" 2>/dev/null; then echo "ok: pump
 if [ -f "$TMP/.opencode-exec/dispatch-log.tsv" ] && grep -qF "env-land1" "$TMP/.opencode-exec/dispatch-log.tsv"; then echo "NOT OK: executor evidence split to default state (preset env ignored)"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-preset-no-split-to-default"; PASS=$((PASS+1)); fi
 
 # 12h. Finding 9: queued --owner-confirmation reaches the executor argv.
-bash "$Q" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk work" --owner-confirmation "owner approved in chat" >/dev/null
+bash "$Q" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk work" --owner-confirmation "org/svc-a#1" >/dev/null
 expect_pass "pump-owner-confirmation" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a hc-1)" = "done" ] || { echo "NOT OK: hc-1 should finish (got [$(row_status svc-a hc-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation flag"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qxF -- "<owner approved in chat>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation value"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" && grep -qxF -- "<owner approved in chat>" "$PUMP_EXEC_ARGS_LOG"; then echo "ok: pump-owner-confirmation-argv"; PASS=$((PASS+1)); fi
+grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation value"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" && grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG"; then echo "ok: pump-owner-confirmation-argv"; PASS=$((PASS+1)); fi
 
 # 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
