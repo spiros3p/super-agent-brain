@@ -58,12 +58,27 @@ eq "dryrun-fs-untouched" "$(snapshot "$FIX")" "$BEFORE"
 if [ ! -e "$FIX/scripts" ]; then ok "dryrun-no-scripts-dir"; else bad "dryrun-no-scripts-dir"; fi
 if [ ! -e "$FIX/scripts/workspace.conf.bak" ]; then ok "dryrun-no-bak"; else bad "dryrun-no-bak"; fi
 
-# 2. Real run (stdin </dev/null works): conf slug active, dir|remote lines,
-#    FILL for missing remote; plain/hidden children excluded.
+# 2. Real run (stdin </dev/null works): conf slug in commented form
+#    (# WORKSPACE_SLUG=..., the only form conf-lib.sh parses), dir|remote
+#    lines, FILL for missing remote; plain/hidden children excluded.
 run_init --dir "$FIX"
 eq "run-exit" "$rc" "0"
 CONF="$FIX/scripts/workspace.conf"
-has_line "conf-slug-active" "$CONF" "WORKSPACE_SLUG=ws"
+has_line "conf-slug-commented" "$CONF" "# WORKSPACE_SLUG=ws"
+# Contract tests: doctor's workspace-conf cross-check cannot run here
+# (doctor.sh lands via epic S3), so conf_value is the contract proxy:
+# (a) conf-lib.sh parses the generated slug exactly; (b) every
+# non-comment, non-blank line matches '<dir>|<remote|FILL>' shape
+# (bootstrap-consumable; the commented slug line must not leak in).
+# shellcheck disable=SC1091
+. "$HERE/conf-lib.sh"
+eq "confvalue-slug" "$(conf_value "$CONF" WORKSPACE_SLUG)" "ws"
+bad_lines=0
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in ''|'#'*) continue ;; esac
+  if [[ "$line" =~ ^[^|[:space:]]+\|[^|[:space:]][^|]*$ ]]; then :; else bad_lines=$((bad_lines+1)); echo "  bad conf line: $line"; fi
+done <"$CONF"
+eq "conf-bootstrap-shape" "$bad_lines" "0"
 has_line "conf-web-line" "$CONF" "web-app|https://example.invalid/web-app.git"
 has_line "conf-api-fill" "$CONF" "api-service|FILL"
 if grep -qF 'plain|' "$CONF"; then bad "conf-excludes-plain"; else ok "conf-excludes-plain"; fi

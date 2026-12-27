@@ -83,7 +83,7 @@ fi
 NEWCONF="$(mktemp /tmp/init-conf.XXXXXX)" || { echo "init.sh: ERROR: mktemp failed" >&2; exit 1; }
 trap 'rm -f "$NEWCONF"' EXIT
 {
-  printf 'WORKSPACE_SLUG=%s\n' "$SLUG"
+  printf '# WORKSPACE_SLUG=%s\n' "$SLUG"
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
   printf '# Blank lines and # comments are ignored.\n'

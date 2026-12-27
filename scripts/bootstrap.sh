@@ -19,7 +19,7 @@ while IFS='|' read -r dir remote; do
     continue
   fi
   target="$HERE/$dir"
-  if [[ -d "$target/.git" ]]; then
+  if [[ -e "$target/.git" ]]; then
     echo "FETCH $dir"
     git -C "$target" fetch --prune --quiet
   else
