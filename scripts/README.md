@@ -9,12 +9,12 @@
 | `init.test.sh` | Offline tests for `init.sh` + bootstrap upgrade (tmp fixtures, local `file://` bare remote, dry-run/idempotency/`.bak` checks) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
 | `opencode-exec.sh` | Isolate executor state per ticket, verify clean main-dir checkout (fail-closed git status), safe-attach `opencode/<ticket>`, run `opencode run` with lane model; append `review-outcomes.tsv` ok row after a successful review-lane run; dirty finish stashed (`sabo dirty-finish ticket=<t>`), ledgered in `dirty-finishes.tsv`, ACTION-ticketed |
-| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch; fail-closed on git status failure |
+| `dispatch-guard.sh` | Pre-dispatch gate: validate lane, ticket, task-class, dir/repo, reviewer discipline, flagship reason, smoke-then-batch, fresh token-scope FAIL (read-only snapshot; stale/WARN warn-only); fail-closed on git status failure |
 | `orchestrator-governor.sh` | Classify intended orchestrator action (`read-only|merge|transport` allowed w/ dispatch-log evidence for merge/transport; `task|owner-only` denied, exit 64) |
 | `orchestrator-jobs.sh` | Single-local executor job ledger (`record`, `list`, `clear`) |
 | `main-dir.sh` | Validate dispatch path registered service main checkout (`scripts/workspace.conf`) or workspace root (`platform`) |
 | `repo-queue.sh` | Per-repo dispatch queue (`flock`-guarded TSV + brief/args files, reviews first; `park` verb + `.parked` marker) |
-| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor (quota-refusal park-not-block); post-run critic blocks on git-status failure |
+| `queue-pump.sh` | Cron entrypoint draining `repo-queue.tsv` one ticket/time, 500MB free-memory floor (quota/token-scope-refusal park-not-block); post-run critic blocks on git-status failure |
 | `queue-lib.sh` | Shared queue helpers sourced by `repo-queue.sh` + `queue-pump.sh` (`queue_slug` payload-path rule, single definition) |
 | `conf-lib.sh` | Shared `workspace.conf` readers sourced by executor scripts (`conf_value`/`workspace_slug`/`custom_providers`, commented-form keys, single definition) |
 | `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |
@@ -28,6 +28,7 @@
 | `audit-lane-dispatch.sh` | Zero-token `awk` audit `.opencode-exec/dispatch-log.tsv` flagship overuse/missing reasons; optional PR provenance check `--repos`/`PROVENANCE_REPOS` |
 | `stuck-detect.sh` | Zero-token `awk` stuck-loop scan `dispatch-log.tsv`: flag ticket+lane pairs repeated >= threshold (default 3) in last window rows (default 20); exit 1 + `STUCK` lines, 0 clean/missing log |
 | `quota-meter.sh` | Query rolling 5h/weekly/monthly usage windows (warn at 80%, critical at 95%); `--snapshot FILE` atomically writes TSV cache (`# quota-snapshot<TAB>1` + `ts_epoch/ts_iso/window/percent/resets_at/status`, floored percent) for guard preflight — write failure exits 4, meter failure leaves prior snapshot untouched |
+| `token-scope-check.sh` | Agent-token scope verdict writer (one `gh api -i repos/<owner>/<repo>` call, token from env/`gh-agent.env` only, never ambient session); `--snapshot FILE` atomically writes TSV cache (`# token-scope<TAB>1` + `ts_epoch/verdict/kind/bad_scopes`) for guard preflight — exit 0 PASS/WARN, 1 FAIL, 4 no-write (prior snapshot preserved); `TOKEN_SCOPE_GH_BIN` overrides gh |
 | `release-guard.sh` | Pre-transport release gate: verify `CHANGELOG.md`, `package.json`, `package-lock.json`, `docs/RELEASE_RUNBOOK.md`, platform `dispatch-log.tsv` |
 | `check-brain-version.sh` | Brain-native version gate: `VERSION` matches `X.Y.Z` + first `CHANGELOG.md` version heading is `[Unreleased]` or exactly `VERSION` (`--version-file`/`--changelog` overrides; exit 0 ok / 1 mismatch / 2 usage-io fail-closed); rules in `docs/RELEASING.md` |
 | `check-skills-drift.sh` | Zero-token skills drift gate (CHECKS.md U15): `.agents/SKILL_SOURCES.md` parity vs skill dirs + row completeness (unverified license = WARN) + `.agents/skills/MANIFEST.sha256` hashes + orphan-file scan (`--root`/`CHECK_SKILLS_DRIFT_ROOT`, `--write-manifest` regenerates manifest; exit 0 clean / 1 drift / 2 usage-io fail-closed) |
@@ -51,7 +52,7 @@
 | `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build commit+push `opencode/<ticket>`, open dev PR, read-only `audits`/`architect` allowed, `--no-push` suppress push+PR (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
-| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
+| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight + token-scope verdict via `token-scope-check.sh`; offline token-scope=WARN skipped); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
 | `demo.sh` | Deterministic offline two-repo demo (`examples/demo-platform/`, `--keep-workdir`): REAL init/intake/preflight/critic/site-build steps, STUB-labelled dispatch one-line fix; no network/keys/model calls |
 | `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
@@ -106,6 +107,7 @@ Generated by `scripts/generate-suite-list.sh` (same discovery as `run-tests.sh`)
 | `scripts/tests/test-orchestrator-guard.sh` | Tests for scripts/orchestrator-governor.sh and scripts/orchestrator-jobs.sh. |
 | `scripts/ticket-lib.test.sh` | Offline tests for scripts/ticket_lib.py notify-token handling. |
 | `scripts/tickets-remind.test.sh` | Offline tests for scripts/tickets_remind.py: unsent->open transition, one 24h reminder (idempotent), 72h stale transition, answered/closed tickets get nothing. |
+| `scripts/token-scope-check.test.sh` | Offline tests for scripts/token-scope-check.sh: stub gh via TOKEN_SCOPE_GH_BIN only (no network, no real gh). |
 <!-- END GENERATED SUITES -->
 
 ## Running the offline test suite

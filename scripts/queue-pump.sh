@@ -8,8 +8,9 @@
 # orchestrator-jobs clear + queue finish + executor-mode stop-local.
 # Fail closed at every step (guard/exec failure blocks the ticket; infra
 # failure requeues and stops the pump). Post-run critics stop exit-0 runs claiming done with no landed work.
-# A guard re-run quota refusal (M1c) parks the ticket back to queued instead
-# of blocking it, and this drain skips it thereafter (see run_one).
+# A guard re-run quota (M1c) or token-scope (G4) refusal parks the ticket
+# back to queued instead of blocking it, and this drain skips it thereafter
+# (see run_one).
 # The queue lock is held for mark
 # transitions only, never across exec. Pickup-only: the pump never invents
 # scope, it only runs what enqueue stored.
@@ -203,26 +204,32 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   fi
 
   # Guard re-run with the recorded args. Dirty tree or policy drift blocks.
-  # Pairing (M1c): dispatch-guard.sh quota refusals exit 64 with a FAIL line
-  # starting 'dispatch-guard: FAIL: quota ' (stale snapshot, warn-flagship
-  # and crit demote hints — all M1b fail() calls). Only that token together
-  # with exit 64 parks; every other guard failure keeps the block path below.
-  local guard_err_file guard_rc=0 guard_quota_line=""
+  # Pairing (M1c, extended G4): dispatch-guard.sh quota refusals exit 64
+  # with a FAIL line starting 'dispatch-guard: FAIL: quota ' (stale
+  # snapshot, warn-flagship and crit demote hints — all M1b fail() calls),
+  # and token-scope refusals exit 64 with a FAIL line starting
+  # 'dispatch-guard: FAIL: token-scope ' (fresh FAIL verdict, G4 fail()
+  # call). Only those tokens together with exit 64 park; every other guard
+  # failure keeps the block path below.
+  local guard_err_file guard_rc=0 guard_quota_line="" guard_park_label="quota"
   guard_err_file="$(mktemp "${TMPDIR:-/tmp}/queue-pump-guard.XXXXXX")"
   bash "$GUARD_BIN" "${ARGS[@]}" 2>"$guard_err_file" || guard_rc=$?
   if [ -s "$guard_err_file" ]; then cat "$guard_err_file" >&2; fi
   if [ "$guard_rc" -ne 0 ]; then
-    guard_quota_line="$(grep -E '^dispatch-guard: FAIL: quota ' "$guard_err_file" | head -n 1 || true)"
+    guard_quota_line="$(grep -E '^dispatch-guard: FAIL: (quota|token-scope) ' "$guard_err_file" | head -n 1 || true)"
+    case "$guard_quota_line" in
+      *": FAIL: token-scope "*) guard_park_label="token-scope" ;;
+    esac
   fi
   rm -f "$guard_err_file"
   if [ "$guard_rc" -ne 0 ]; then
     if [ "$guard_rc" -eq 64 ] && [ -n "$guard_quota_line" ]; then
       if bash "$QUEUE_BIN" park --repo "$repo" --ticket "$ticket" --reason "$guard_quota_line" >/dev/null; then
         QP_PARKED_SKIP["$repo"$'\t'"$ticket"]=1
-        echo "queue-pump: parked $ticket (quota): $guard_quota_line; continuing" >&2
+        echo "queue-pump: parked $ticket ($guard_park_label): $guard_quota_line; continuing" >&2
         return 2
       fi
-      echo "queue-pump: WARN park failed for $ticket (quota refusal): $guard_quota_line; blocking" >&2
+      echo "queue-pump: WARN park failed for $ticket ($guard_park_label refusal): $guard_quota_line; blocking" >&2
     fi
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: dispatch-guard re-run failed" >/dev/null
     return 2
