@@ -115,7 +115,14 @@ rc=0; bash "$CHECK" --root "$TMP/no-such-dir" >/dev/null 2>"$TMP/noroot.err" || 
 if [ "$rc" -eq 2 ]; then echo "ok: missing-root (exit 2)"; PASS=$((PASS + 1));
 else echo "NOT OK: missing-root want exit 2, got $rc:"; cat "$TMP/noroot.err"; FAIL_COUNT=$((FAIL_COUNT + 1)); fi
 
-# 12. Real repo root passes.
+# 12. Local-row detection is exact-match: a 'https://localhost/fake' URL
+# with '—' upstream path + pulled commit + a real license fails completeness.
+R="$(make_root localhost-row)"
+# shellcheck disable=SC2016 # literal backticks are the markdown cell syntax
+sed -i 's|https://example.com/upstream|https://localhost/fake|; s|`skills/alpha/`|`—`|; s|`abc123`|`—`|' "$R/.agents/SKILL_SOURCES.md"
+expect "localhost-not-local" "$R" 1 "alpha"
+
+# 13. Real repo root passes.
 rc=0; bash "$CHECK" --root "$REPO" >"$TMP/real.out" 2>&1 || rc=$?
 if [ "$rc" -eq 0 ] && grep -qF "PASS" "$TMP/real.out"; then
   echo "ok: real-repo-passes (exit 0)"; PASS=$((PASS + 1))

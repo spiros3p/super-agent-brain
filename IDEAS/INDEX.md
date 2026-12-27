@@ -6,7 +6,7 @@ Files registry + deduplicated Tasks). Open the raw file behind a row
 only when detail or implementation is requested. Statuses verified
 against `main` at index time; merged ≠ done.
 
-Start next (small effort, medium/big win): `IDEA-012` skills drift check, `IDEA-034` incident-triage skill, `IDEA-007` state self-audit, `IDEA-030` decide skill, `IDEA-008` queue depth digest. Effort/Win: S/M/L judgement per row; implemented items excluded (verified 2026-12-27).
+Start next (small effort, medium/big win): `IDEA-038` runtime-facts block, `IDEA-034` incident-triage skill, `IDEA-007` state self-audit, `IDEA-030` decide skill, `IDEA-008` queue depth digest. Effort/Win: S/M/L judgement per row; implemented items excluded (verified 2026-12-27).
 
 ## Files
 

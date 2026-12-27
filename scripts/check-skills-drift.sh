@@ -152,15 +152,15 @@ for n in "${row_names[@]}"; do
   [ -n "${SKILL_SET[$n]+x}" ] || fail_msg "SKILL_SOURCES.md row without skill dir: .agents/skills/$n"
 done
 
-# b. Row completeness. Local rows (Upstream URL carries the 'local' marker)
-# are exempt from upstream/pull-commit fields; every row needs a license
-# cell, and an 'unverified' license passes with a WARN.
+# b. Row completeness. Local rows (Upstream URL cell exactly 'local',
+# case-insensitive) are exempt from upstream/pull-commit fields; every
+# row needs a license cell, and an 'unverified' license passes with a WARN.
 for n in "${row_names[@]}"; do
   upstream="$(cell_text "${ROW_UPSTREAM[$n]}")"
   pulled="${ROW_PULLED[$n]}"
   license="${ROW_LICENSE[$n]}"
   case "$(lower_text "$upstream")" in
-    *local*) ;;
+    local) ;;
     *)
       if is_empty_cell "$upstream"; then
         fail_msg "row $n: empty Upstream URL cell"

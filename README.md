@@ -111,7 +111,7 @@ Every architecture/governing claim above maps to evidence path below, or marked 
 | Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md` §Steps step 4; `scripts/main-dir.sh` + `scripts/repo-queue.test.sh` |
 | Front door `sabo doctor|demo|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/demo.test.sh`, `scripts/init.test.sh` |
 | Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md` (procedure docs — `roadmap`: no automated setup-completeness checker) |
-| Bundled skills ship in `.agents/skills/` | `.agents/skills/`; provenance `.agents/SKILL_SOURCES.md` (`roadmap`: drift check — IDEA-012) |
+| Bundled skills ship in `.agents/skills/` | `.agents/skills/`; provenance `.agents/SKILL_SOURCES.md`; drift check `scripts/check-skills-drift.sh` (`CHECKS.md` U15, default-disabled — owner enables per-check) |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |
 | Attention economy act/speak rules | `ORCHESTRATOR.md` §The attention constitution (`roadmap`: policy doc, no automated guard) |
 | Orchestrator direct-action allowlist (closed); dispatch = executor only | `ORCHESTRATOR.md` §Hard boundary; `scripts/orchestrator-governor.sh` + `scripts/tests/test-orchestrator-guard.sh` |
