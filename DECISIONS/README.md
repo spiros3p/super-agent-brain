@@ -15,3 +15,4 @@
 | ADR-009 | Zero worktrees, queued per-repo execution in main checkouts | accepted |
 | ADR-010 | Website product line: stack defaults, zero-cost runway, EU posture, gap register | accepted |
 | ADR-011 | Website delivery roles, scope enforcement, lifecycle, and governance | accepted |
+| ADR-013 | dsh-superagent lineage: derived prototype, local brain, ports are copies | accepted |
