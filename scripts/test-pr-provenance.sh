@@ -2372,14 +2372,25 @@ rm -f "$FAKE_DIR/rollup-311"
 # default state files are backed up and restored around both runs.
 _prod_default_state="$(cd "$HERE/.." && pwd -P)/.opencode-exec"
 _prod_bak="$Tworking/prod-default-backup"
-mkdir -p "$_prod_bak" "$_prod_default_state"
+_prod_dir_existed=0; if [ -d "$_prod_default_state" ]; then _prod_dir_existed=1; fi
+_prod_restored=0
 _prod_had_dispatch=0; _prod_had_outcomes=0
-if [ -f "$_prod_default_state/dispatch-log.tsv" ]; then cp "$_prod_default_state/dispatch-log.tsv" "$_prod_bak/dispatch-log.tsv"; _prod_had_dispatch=1; fi
-if [ -f "$_prod_default_state/review-outcomes.tsv" ]; then cp "$_prod_default_state/review-outcomes.tsv" "$_prod_bak/review-outcomes.tsv"; _prod_had_outcomes=1; fi
+mkdir -p "$_prod_bak"
+if [ -f "$_prod_default_state/dispatch-log.tsv" ]; then _prod_had_dispatch=1; cp "$_prod_default_state/dispatch-log.tsv" "$_prod_bak/dispatch-log.tsv"; fi
+if [ -f "$_prod_default_state/review-outcomes.tsv" ]; then _prod_had_outcomes=1; cp "$_prod_default_state/review-outcomes.tsv" "$_prod_bak/review-outcomes.tsv"; fi
 _prod_restore() {
-  if [ "$_prod_had_dispatch" = "1" ]; then cp "$_prod_bak/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"; else rm -f "$_prod_default_state/dispatch-log.tsv"; fi
-  if [ "$_prod_had_outcomes" = "1" ]; then cp "$_prod_bak/review-outcomes.tsv" "$_prod_default_state/review-outcomes.tsv"; else rm -f "$_prod_default_state/review-outcomes.tsv"; fi
+  if [ "$_prod_restored" = "1" ]; then return 0; fi
+  _prod_restored=1
+  if [ "$_prod_had_dispatch" = "1" ]; then
+    if [ -f "$_prod_bak/dispatch-log.tsv" ]; then mkdir -p "$_prod_default_state"; cp "$_prod_bak/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"; fi
+  else rm -f "$_prod_default_state/dispatch-log.tsv"; fi
+  if [ "$_prod_had_outcomes" = "1" ]; then
+    if [ -f "$_prod_bak/review-outcomes.tsv" ]; then mkdir -p "$_prod_default_state"; cp "$_prod_bak/review-outcomes.tsv" "$_prod_default_state/review-outcomes.tsv"; fi
+  else rm -f "$_prod_default_state/review-outcomes.tsv"; fi
+  if [ "$_prod_dir_existed" != "1" ] && [ -d "$_prod_default_state" ] && [ -z "$(ls -A "$_prod_default_state" 2>/dev/null)" ]; then rmdir "$_prod_default_state" || :; fi
 }
+trap '_prod_restore; rm -rf "$Tworking"' EXIT INT TERM
+mkdir -p "$_prod_default_state"
 cp "$Tstate/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_prod_default_state/review-outcomes.tsv"
 printf '1700000040\t2026-01-01T00:00:40Z\tt1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview\n' >>"$_prod_default_state/review-outcomes.tsv"
