@@ -1849,5 +1849,295 @@ case "$(maindir_prompt_of abc123 "")" in
 esac
 check "prep-rerun-keeps-protections" "$_dirty+$_wrongbase" "yes+yes"
 
+# 36. Hostile fixtures (productize S10, IDEA-019 last piece): truncated,
+# corrupt, empty, and wrong-type runner bodies must fail closed through the
+# same stub harness paths as the happy fixtures: nonzero exit, stderr naming
+# the failure class + session id, dispatch log never claiming success (reason
+# timeout/blocked, no last-run file), and no success artifacts on stdout.
+# Direct extractors: hostile session/message bodies yield no id / no text.
+check "hostile-session-truncated-no-id" \
+  "$(session_id_of <"$FIX/hostile-truncated-session.json")" \
+  ""
+check "hostile-session-no-id-field" \
+  "$(session_id_of <"$FIX/hostile-session-no-id.json")" \
+  ""
+check "hostile-session-empty-no-id" \
+  "$(session_id_of <"$FIX/hostile-empty-message.json")" \
+  ""
+check "hostile-message-truncated-empty" \
+  "$(last_assistant_text <"$FIX/hostile-truncated-message.json")" \
+  ""
+check "hostile-message-corrupt-empty" \
+  "$(last_assistant_text <"$FIX/hostile-corrupt-message.json")" \
+  ""
+check "hostile-message-empty-empty" \
+  "$(last_assistant_text <"$FIX/hostile-empty-message.json")" \
+  ""
+check "hostile-message-wrong-type-envelope-empty" \
+  "$(last_assistant_text <"$FIX/hostile-wrong-type-envelope.json")" \
+  ""
+check "hostile-message-wrong-type-content-empty" \
+  "$(last_assistant_text <"$FIX/hostile-wrong-type-content.json")" \
+  ""
+
+# Session create surface: no parseable id -> exit 1 naming the failure.
+set +e
+out="$(
+  api_post() { cat "$FIX/hostile-truncated-session.json"; }
+  create_session "/workspace" 2>&1
+)"; code=$?
+set -e
+check "hostile-create-truncated-nonzero" "$code" "1"
+case "$out" in
+  *"session create returned no id"*) check "hostile-create-truncated-msg" "yes" "yes" ;;
+  *) check "hostile-create-truncated-msg" "$out" "*session create returned no id*" ;;
+esac
+set +e
+( api_post() { cat "$FIX/hostile-session-no-id.json"; }; create_session "/workspace" >/dev/null 2>&1 ); code=$?
+set -e
+check "hostile-create-no-id-nonzero" "$code" "1"
+
+# Poll surface: hostile message bodies never complete -> poll timeout (1).
+for hm in hostile-truncated-message hostile-corrupt-message hostile-empty-message; do
+  set +e
+  (
+    api_get() {
+      case "$1" in
+        */permission|*/form) cat "$FIX/permission-empty.json" ;;
+        *) cat "$FIX/$hm.json" ;;
+      esac
+    }
+    WAIT_TIMEOUT=0 POLL_INTERVAL=0 poll_for_reply "sess-hostile-poll" >/dev/null 2>&1
+  ); code=$?
+  set -e
+  check "hostile-poll-timeout-$hm" "$code" "1"
+done
+
+# Permission/form gate: truncated or wrong-type bodies abort (1) naming sid
+# and the invalid-response class; the poll loop propagates that as blocked (2).
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/hostile-truncated-permission.json" ;;
+      *) cat "$FIX/form-empty.json" ;;
+    esac
+  }
+  check_blocked_requests "sess-hostile-perm" 2>&1
+)"; code=$?
+set -e
+check "hostile-permission-truncated-nonzero" "$code" "1"
+case "$out" in
+  *"sess-hostile-perm"*"permission check failed (invalid response)"*) check "hostile-permission-truncated-msg" "yes" "yes" ;;
+  *) check "hostile-permission-truncated-msg" "$out" "*sess-hostile-perm*permission check failed (invalid response)*" ;;
+esac
+set +e
+out="$(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/hostile-wrong-type-form.json" ;;
+    esac
+  }
+  check_blocked_requests "sess-hostile-form" 2>&1
+)"; code=$?
+set -e
+check "hostile-form-wrong-type-nonzero" "$code" "1"
+case "$out" in
+  *"sess-hostile-form"*"form check failed (invalid response)"*) check "hostile-form-wrong-type-msg" "yes" "yes" ;;
+  *) check "hostile-form-wrong-type-msg" "$out" "*sess-hostile-form*form check failed (invalid response)*" ;;
+esac
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/hostile-truncated-permission.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      *) cat "$FIX/poll-empty.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-hostile-pollperm" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-poll-aborts-truncated-permission" "$code" "2"
+
+# Permission/form gate: empty/whitespace bodies fail closed (jq -e exits 0
+# on empty input, so the gate rejects empty bodies before the jq check).
+for combo in permission-empty permission-whitespace form-empty form-whitespace; do
+  set +e
+  out="$(
+    api_get() {
+      case "$1" in
+        */permission)
+          case "$combo" in
+            permission-*) cat "$FIX/hostile-$combo.json" ;;
+            *) cat "$FIX/permission-empty.json" ;;
+          esac ;;
+        */form)
+          case "$combo" in
+            form-*) cat "$FIX/hostile-$combo.json" ;;
+            *) cat "$FIX/form-empty.json" ;;
+          esac ;;
+      esac
+    }
+    check_blocked_requests "sess-hostile-$combo" 2>&1
+  )"; code=$?
+  set -e
+  check "hostile-$combo-nonzero" "$code" "1"
+  case "$combo" in
+    permission-*) kind=permission ;;
+    *) kind=form ;;
+  esac
+  case "$out" in
+    *"sess-hostile-$combo"*"$kind check failed (empty response)"*) check "hostile-$combo-msg" "yes" "yes" ;;
+    *) check "hostile-$combo-msg" "$out" "*sess-hostile-$combo*$kind check failed (empty response)*" ;;
+  esac
+done
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/hostile-permission-empty.json" ;;
+      */form) cat "$FIX/form-empty.json" ;;
+      *) cat "$FIX/v2-assistant-complete.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-hostile-pollempty" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-poll-aborts-empty-permission" "$code" "2"
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission) cat "$FIX/permission-empty.json" ;;
+      */form) cat "$FIX/hostile-form-whitespace.json" ;;
+      *) cat "$FIX/v2-assistant-complete.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=5 POLL_INTERVAL=0 poll_for_reply "sess-hostile-pollwsform" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-poll-aborts-whitespace-form" "$code" "2"
+
+# Fetch surface end-to-end (real do_fetch_repo + log_dispatch): hostile
+# session-create and hostile message bodies exit nonzero, log reason
+# "timeout" (never a success row), and leave no last-run artifact.
+set +e
+tmp_hostile_state="$(mktemp -d)"
+out="$(
+  export OPENCODE_EXEC_STATE="$tmp_hostile_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  api_post() { case "$1" in /api/session) cat "$FIX/hostile-truncated-session.json" ;; *) return 0 ;; esac; }
+  api_get() { cat "$FIX/permission-empty.json"; }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 cmd_fetch "owner/repo" --model opencode-go/minimax-m3.1-flash 2>&1
+)"; code=$?
+set -e
+check "hostile-fetch-session-truncated-exit" "$code" "1"
+case "$out" in
+  *"session create returned no id"*) check "hostile-fetch-session-truncated-msg" "yes" "yes" ;;
+  *) check "hostile-fetch-session-truncated-msg" "$out" "*session create returned no id*" ;;
+esac
+check "hostile-fetch-session-truncated-logs-timeout" "$(cut -f9 "$tmp_hostile_state/dispatch-log.tsv" | tail -n 1)" "timeout"
+if [ -e "$tmp_hostile_state/owner_repo/last-run.txt" ]; then
+  check "hostile-fetch-session-no-last-run" "present" "absent"
+else
+  check "hostile-fetch-session-no-last-run" "absent" "absent"
+fi
+rm -rf "$tmp_hostile_state"
+set +e
+tmp_hostile_state="$(mktemp -d)"
+out="$(
+  export OPENCODE_EXEC_STATE="$tmp_hostile_state"
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  api_post() { case "$1" in /api/session) printf '{"data":{"id":"sess-hostile-msg"}}' ;; *) return 0 ;; esac; }
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$FIX/hostile-truncated-message.json" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 cmd_fetch "owner/repo" --model opencode-go/minimax-m3.1-flash 2>&1
+)"; code=$?
+set -e
+check "hostile-fetch-message-truncated-exit" "$code" "1"
+case "$out" in
+  *"wait timeout"*"sess-hostile-msg"*) check "hostile-fetch-message-truncated-msg" "yes" "yes" ;;
+  *) check "hostile-fetch-message-truncated-msg" "$out" "*wait timeout*sess-hostile-msg*" ;;
+esac
+check "hostile-fetch-message-truncated-logs-timeout" "$(cut -f9 "$tmp_hostile_state/dispatch-log.tsv" | tail -n 1)" "timeout"
+if [ -e "$tmp_hostile_state/owner_repo/last-run.txt" ]; then
+  check "hostile-fetch-message-no-last-run" "present" "absent"
+else
+  check "hostile-fetch-message-no-last-run" "absent" "absent"
+fi
+rm -rf "$tmp_hostile_state"
+
+# Handoff surface: hostile message body -> die 1, no final/diff success output.
+set +e
+out="$(
+  load_password() { return 0; }
+  api_get() { cat "$FIX/hostile-truncated-message.json"; }
+  fetch_diff() { printf 'diff-should-not-print'; }
+  cmd_review_handoff "sess-hostile-handoff" "/workspace/acme-1" 2>&1
+)"; code=$?
+set -e
+check "hostile-handoff-truncated-nonzero" "$code" "1"
+case "$out" in
+  *"review-handoff: empty assistant reply (session sess-hostile-handoff)"*) check "hostile-handoff-truncated-msg" "yes" "yes" ;;
+  *) check "hostile-handoff-truncated-msg" "$out" "*review-handoff: empty assistant reply*sess-hostile-handoff*" ;;
+esac
+case "$out" in
+  *"=== final"*|*"diff-should-not-print"*) check "hostile-handoff-no-success-output" "printed" "absent" ;;
+  *) check "hostile-handoff-no-success-output" "absent" "absent" ;;
+esac
+
+# Diff surface: truncated diff JSON -> fetch_diff nonzero with empty output
+# (no partial diff handed to the caller as if it were whole).
+set +e
+out="$(
+  auth_config() { :; }
+  curl() { cat "$FIX/hostile-truncated-diff.json"; }
+  fetch_diff "/tmp/x" 2>/dev/null
+)"; code=$?
+set -e
+case "$code" in
+  0) check "hostile-diff-truncated-nonzero" "0" "nonzero" ;;
+  *) check "hostile-diff-truncated-nonzero" "nonzero" "nonzero" ;;
+esac
+check "hostile-diff-truncated-empty" "$out" ""
+
+# Oversized payload: generated in-test (>1MB, truncated mid-string) rather
+# than committed. Must extract nothing and time the poll out, like the
+# small truncated fixture — never a partial-as-complete success.
+tmp_big_msg="$(mktemp)"
+{
+  printf '{"data":[{"role":"assistant","type":"assistant","finish":"stop","content":"'
+  head -c 1100000 /dev/zero | tr '\0' 'x'
+} >"$tmp_big_msg"
+if [ "$(wc -c <"$tmp_big_msg" | tr -d ' ')" -gt 1048576 ]; then
+  check "hostile-oversized-generated-over-1mb" "yes" "yes"
+else
+  check "hostile-oversized-generated-over-1mb" "no" "yes"
+fi
+check "hostile-oversized-truncated-empty" \
+  "$(last_assistant_text <"$tmp_big_msg")" \
+  ""
+set +e
+(
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) cat "$tmp_big_msg" ;;
+    esac
+  }
+  WAIT_TIMEOUT=0 POLL_INTERVAL=0 poll_for_reply "sess-hostile-big" >/dev/null 2>&1
+); code=$?
+set -e
+check "hostile-oversized-poll-timeout" "$code" "1"
+rm -f "$tmp_big_msg"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
