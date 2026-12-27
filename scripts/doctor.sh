@@ -6,10 +6,21 @@
 #   --json     emit {"checks":[{name,status,detail}...],
 #              "summary":{pass,fail,warn}} (+ jq must be on PATH, else exit 2)
 #   --network  opt-in: also run scripts/executor-preflight.sh --dir <root>
-#              and report its lines as checks. Endpoint probing proper
-#              lives in scripts/check-model-routing.sh (ALLOW_NETWORK=1,
+#              and report its lines as checks, plus the token-scope check
+#              (scripts/token-scope-check.sh --snapshot
+#              ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/token-scope.tsv;
+#              TOKEN_SCOPE_CHECK_BIN overrides the writer binary;
+#              TOKEN_SCOPE_SNAPSHOT_FILE overrides the snapshot path,
+#              honoured identically by dispatch-guard.sh). Minimum
+#              token set is {repo} (+workflow only if pushing
+#              .github/workflows changes); fine-grained/App tokens have no
+#              X-OAuth-Scopes header and are unverifiable -> WARN. Writer
+#              exit 4 (transport/no token) maps to WARN, never FAIL.
+#              Endpoint probing proper lives in
+#              scripts/check-model-routing.sh (ALLOW_NETWORK=1,
 #              landed S4); doctor fabricates no probes of its own.
-#   Default is offline: no network calls.
+#   Default is offline: no network calls. Token-scope reports WARN
+#   'skipped (offline); run doctor.sh --network'.
 # Env: DOCTOR_ROOT overrides repo root (default: parent of scripts/).
 # Prints check names, versions, and statuses only; never config values
 # (git identity values, slugs) or secrets.
@@ -200,6 +211,53 @@ EOF
   else
     add_check FAIL "network-preflight" "missing: scripts/executor-preflight.sh"
   fi
+
+  # Token-scope verdict via the writer script (audit-p0 G4): the writer
+  # makes the one network call and atomically caches the verdict snapshot
+  # that dispatch-guard.sh later reads (read-only). Map its outcome:
+  # exit 0 -> PASS/WARN from the snapshot row, exit 1 -> FAIL from the
+  # snapshot row, exit 4 (transport/no token/write) -> WARN unavailable,
+  # never FAIL on transport.
+  token_bin="${TOKEN_SCOPE_CHECK_BIN:-$ROOT/scripts/token-scope-check.sh}"
+  token_state="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+  token_snap="${TOKEN_SCOPE_SNAPSHOT_FILE:-$token_state/token-scope.tsv}"
+  token_snap_dir="$(dirname "$token_snap")"
+  if [ ! -f "$token_bin" ]; then
+    add_check WARN "token-scope" "token-scope check unavailable: missing writer $token_bin"
+  elif ! mkdir -p "$token_snap_dir" 2>/dev/null; then
+    add_check WARN "token-scope" "token-scope check unavailable: cannot create state dir $token_snap_dir"
+  else
+    ts_rc=0
+    ts_out="$(bash "$token_bin" --snapshot "$token_snap" 2>&1)" || ts_rc=$?
+    ts_row=""
+    if [ -r "$token_snap" ]; then
+      ts_row="$(awk -F'\t' '/^#/ { next } $1 == "ts_epoch" { next } NF >= 4 { print $2 "\t" $3 "\t" $4; exit }' "$token_snap" 2>/dev/null || true)"
+    fi
+    ts_verdict="${ts_row%%	*}"
+    case "$ts_verdict" in
+      PASS|WARN)
+        if [ "$ts_rc" -eq 0 ]; then
+          add_check "$ts_verdict" "token-scope" "verdict=$ts_row"
+        else
+          add_check WARN "token-scope" "token-scope check unavailable: writer exit $ts_rc (${ts_out%%$'\n'*})"
+        fi
+        ;;
+      FAIL)
+        if [ "$ts_rc" -eq 1 ]; then
+          add_check FAIL "token-scope" "verdict=$ts_row"
+        else
+          add_check WARN "token-scope" "token-scope check unavailable: writer exit $ts_rc (${ts_out%%$'\n'*})"
+        fi
+        ;;
+      *)
+        ts_reason="${ts_out%%$'\n'*}"
+        [ -n "$ts_reason" ] || ts_reason="writer exit $ts_rc with no verdict snapshot"
+        add_check WARN "token-scope" "token-scope check unavailable: $ts_reason"
+        ;;
+    esac
+  fi
+else
+  add_check WARN "token-scope" "skipped (offline); run doctor.sh --network"
 fi
 
 # --- Emit: human table (default) or JSON object. ---

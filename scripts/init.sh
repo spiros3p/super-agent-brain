@@ -259,4 +259,59 @@ else
 fi
 
 echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
+
+# Owner-run ruleset offer (audit-p0 G4, printed only — init never prompts
+# and never calls the API; the agent token lacks admin by design).
+_ruleset_remote="$(git -C "$DIR" remote get-url origin 2>/dev/null || true)"
+_ruleset_repo="${_ruleset_remote%.git}"
+case "$_ruleset_repo" in
+  *://*) _ruleset_repo="${_ruleset_repo#*://*/}" ;;
+  *@*:*) _ruleset_repo="${_ruleset_repo##*:}" ;;
+esac
+case "$_ruleset_repo" in
+  */*) ;;
+  *) _ruleset_repo="<owner>/<repo>" ;;
+esac
+echo ""
+echo "GitHub ruleset (one-time, owner-run — agent token lacks admin by design)"
+echo "Skip this if a protect-main ruleset already exists (a duplicate POST creates a second ruleset)."
+echo "Run once as the repo owner (replace the placeholder if shown):"
+echo "gh api --method POST repos/$_ruleset_repo/rulesets --input /dev/stdin <<'JSON'"
+cat <<'JSON'
+{
+  "name": "protect-main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/main"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": true
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "required_status_checks": [{"context": "offline-suite", "integration_id": 15368}],
+        "strict_required_status_checks_policy": true
+      }
+    },
+    {"type": "non_fast_forward"}
+  ],
+  "bypass_actors": []
+}
+JSON
+echo "Notes: raise required_approving_review_count to 1 when reviews become GitHub approvals;"
+echo "for owner emergencies add a bypass actor (type RepositoryRole or Team, actor_id of the owner)"
+echo "to bypass_actors, or toggle enforcement off in repo Settings > Rules > Rulesets."
 exit 0

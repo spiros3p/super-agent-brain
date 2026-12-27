@@ -353,6 +353,51 @@ elif [ "$_quota_max" -ge "$QUOTA_WARN_PCT" ]; then
   echo "dispatch-guard: WARN: quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
 fi
 
+# Token-scope snapshot enforcement (audit-p0 G4, IDEA-058): read-only parse
+# of the cached verdict snapshot only — this guard never calls the network
+# or the scope-writer script. Fresh FAIL hard-fails every lane; stale,
+# missing, malformed or WARN verdicts warn only and every lane passes.
+# No switch-log write for token-scope refusals. Pairing (G4, extends M1c):
+# fresh-FAIL refusals exit 64 via fail() with a line starting
+# 'dispatch-guard: FAIL: token-scope ' — queue-pump.sh parks tickets whose
+# guard re-run emits that line; keep the prefix stable.
+TOKEN_SCOPE_MAX_AGE_SEC="${TOKEN_SCOPE_MAX_AGE_SEC:-86400}"
+case "$TOKEN_SCOPE_MAX_AGE_SEC" in ''|*[!0-9]*) TOKEN_SCOPE_MAX_AGE_SEC=86400 ;; esac
+TOKEN_SCOPE_PATH="${TOKEN_SCOPE_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/token-scope.tsv}"
+_token_ts=""
+_token_verdict=""
+_token_kind=""
+_token_bad=""
+if [ -r "$TOKEN_SCOPE_PATH" ]; then
+  _token_parsed="$(awk -F'\t' '
+    /^#/ { next }
+    $1 == "ts_epoch" { next }
+    NF >= 4 && $1 ~ /^[0-9]+$/ && ($2 == "PASS" || $2 == "WARN" || $2 == "FAIL") {
+      printf "%s %s %s %s\n", $1, $2, $3, $4; exit
+    }
+  ' "$TOKEN_SCOPE_PATH" 2>/dev/null || true)"
+  { read -r _token_ts _token_verdict _token_kind _token_bad <<<"$_token_parsed" || true; }
+fi
+_token_fresh=0
+if [ -n "$_token_ts" ]; then
+  case "$_token_ts" in
+    *[!0-9]*|'') ;;
+    *)
+      _token_age=$(( $(date +%s) - _token_ts ))
+      if [ "$_token_age" -le "$TOKEN_SCOPE_MAX_AGE_SEC" ]; then
+        _token_fresh=1
+      fi
+      ;;
+  esac
+fi
+if [ "$_token_fresh" = "0" ]; then
+  echo "dispatch-guard: WARN: token-scope snapshot stale/missing/malformed; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+elif [ "$_token_verdict" = "FAIL" ]; then
+  fail "token-scope verdict=FAIL kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)"
+elif [ "$_token_verdict" = "WARN" ]; then
+  echo "dispatch-guard: WARN: token-scope verdict=WARN kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+fi
+
 if [ "$REMOTE" = "1" ]; then
   echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=remote repo=$REPO batch=$BATCH"
 else

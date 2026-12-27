@@ -657,6 +657,42 @@ grep -q -- "--ticket quota-samerepo-b" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec 
 [ ! -e "$TMP/state/queue/svc-a__quota-samerepo-b.blocked" ] || { echo "NOT OK: quota-samerepo-b .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: pump-quota-same-repo-drain-outcome"; PASS=$((PASS+1))
 
+# 14c. token-scope park-on-refusal (G4, extends §14): a fresh FAIL token
+# snapshot makes the guard re-run refuse (exit 64, 'FAIL: token-scope ');
+# the pump parks the ticket back to queued (no .blocked, exec never runs).
+# Drain the §14b leftover first under quota-low (token missing = warn-only).
+expect_pass "pump-drain-samerepo-leftover" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a quota-samerepo-a)" = "done" ] || { echo "NOT OK: quota-samerepo-a leftover not drained before token case (got [$(row_status svc-a quota-samerepo-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket token-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "token work" >/dev/null
+{
+  printf '# token-scope\t1\n'
+  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
+  printf '%s\tFAIL\tclassic\tadmin:org\n' "$(date +%s)"
+} >"$TMP/token-fail.tsv"
+exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
+expect_pass "pump-token-park" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" TOKEN_SCOPE_SNAPSHOT_FILE="$TMP/token-fail.tsv" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a token-1)" = "queued" ] || { echo "NOT OK: token-1 should be parked back to queued (got [$(row_status svc-a token-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ -f "$TMP/state/queue/svc-a__token-1.parked" ] || { echo "NOT OK: token-1 .parked missing after token refusal"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "token-scope" "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null || { echo "NOT OK: token-1 .parked reason lacks token-scope ([$(cat "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "admin:org" "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null || { echo "NOT OK: token-1 .parked reason lacks bad-scope detail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 wrote .blocked (must park, not block)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__token-1.running" ] || { echo "NOT OK: token-1 .running sidecar survived park"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite token refusal"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -q -- "--ticket token-1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran token-1 under FAIL token verdict"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+grep -qF "parked token-1 (token-scope):" "$TMP/pump-token-park.err" 2>/dev/null || { echo "NOT OK: pump-token-park missing loud parked line:"; cat "$TMP/pump-token-park.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "continuing" "$TMP/pump-token-park.err" 2>/dev/null || { echo "NOT OK: pump-token-park parked line lacks 'continuing'"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: pump-token-park-outcome"; PASS=$((PASS+1))
+{
+  printf '# token-scope\t1\n'
+  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
+  printf '%s\tPASS\tclassic\t-\n' "$(date +%s)"
+} >"$TMP/token-pass.tsv"
+expect_pass "pump-token-second-drain" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" TOKEN_SCOPE_SNAPSHOT_FILE="$TMP/token-pass.tsv" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a token-1)" = "done" ] || { echo "NOT OK: token-1 should dispatch on second drain (got [$(row_status svc-a token-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__token-1.parked" ] || { echo "NOT OK: token-1 .parked survived guard-pass dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: pump-token-second-drain-outcome"; PASS=$((PASS+1))
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

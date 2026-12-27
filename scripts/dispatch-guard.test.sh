@@ -51,6 +51,12 @@ printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\
 printf '# quota-snapshot\t1\n' >"$TMP/.opencode-exec/quota-snapshot.tsv"
 printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n' >>"$TMP/.opencode-exec/quota-snapshot.tsv"
 printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)" >>"$TMP/.opencode-exec/quota-snapshot.tsv"
+# Default token-scope snapshot (G4): fresh PASS so pre-existing cases run
+# the token path silent-green. Token cases below use per-case fixtures via
+# TOKEN_SCOPE_SNAPSHOT_FILE.
+printf '# token-scope\t1\n' >"$TMP/.opencode-exec/token-scope.tsv"
+printf 'ts_epoch\tverdict\tkind\tbad_scopes\n' >>"$TMP/.opencode-exec/token-scope.tsv"
+printf '%s\tPASS\tclassic\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/token-scope.tsv"
 
 # Main-dir fixtures: workspace.conf + helper copy + two service main dirs.
 cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
@@ -570,6 +576,114 @@ else
   echo "ok: quota-switch-append-fail-no-raw-leak"; PASS=$((PASS+1))
 fi
 q_absent "quota-switch-append-fail-no-switch-file" "$QD/switch-ro/quota-switch.tsv"
+
+# 51. token-scope snapshot enforcement (G4): per-case fixtures via
+# TOKEN_SCOPE_SNAPSHOT_FILE, each dir also carries a fresh below-warn quota
+# snapshot so the quota block stays silent-green and token is isolated.
+# Token refusals must never write quota-switch.tsv (no switch-log write).
+mk_token_snap() { # <dir> <ts_epoch> <verdict> <kind> <bad>
+  mkdir -p "$1"
+  { printf '# token-scope\t1\n'
+    printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
+    printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5"
+  } >"$1/token-scope.tsv"
+  { printf '# quota-snapshot\t1\n'
+    printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+    printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)"
+  } >"$1/quota-snapshot.tsv"
+}
+run_token_guard() { # <dir> <name> <guard args...>
+  TDIR="$1"; TNAME="$2"; shift 2
+  TRC=0
+  TOKEN_SCOPE_SNAPSHOT_FILE="$TDIR/token-scope.tsv" QUOTA_SNAPSHOT_FILE="$TDIR/quota-snapshot.tsv" \
+    bash "$GUARD" "$@" >"$TMP/$TNAME.out" 2>"$TMP/$TNAME.err" || TRC=$?
+}
+t_rc() { # <label> <want-rc>
+  if [ "$TRC" = "$2" ]; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 want rc=$2 got rc=$TRC err:"; cat "$TMP/$TNAME.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+t_has() { # <label> <needle>
+  if grep -qF -- "$2" "$TMP/$TNAME.err"; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 missing '$2' in $TMP/$TNAME.err:"; cat "$TMP/$TNAME.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+t_prefix() { # <label>
+  if grep -qE '^dispatch-guard: FAIL: token-scope ' "$TMP/$TNAME.err"; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 missing token-scope FAIL prefix:"; cat "$TMP/$TNAME.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+t_absent() { # <label> <path>
+  if [ ! -e "$2" ]; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 should be absent: $2"; cat "$2"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+TD="$TMP/token-cases"
+mkdir -p "$TD"
+TNOW="$(date +%s)"
+
+# fresh FAIL + build lane: refuse 64 with token-scope prefix, no switch log
+mk_token_snap "$TD/build-fail" "$TNOW" FAIL classic admin:org
+run_token_guard "$TD/build-fail" token-build-fail --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-build-fresh-fail-64" 64
+t_prefix "token-build-fresh-fail-prefix"
+t_has "token-build-fresh-fail-bad" "bad_scopes=admin:org"
+t_has "token-build-fresh-fail-refresh" "refresh: scripts/doctor.sh --network"
+t_absent "token-build-fail-no-switch-log" "$TD/build-fail/quota-switch.tsv"
+
+# fresh FAIL + flagship lane: refuse 64 too (every lane hard-fails)
+mk_token_snap "$TD/arch-fail" "$TNOW" FAIL classic delete_repo
+run_token_guard "$TD/arch-fail" token-arch-fail --lane architect --ticket token-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+t_rc "token-arch-fresh-fail-64" 64
+t_prefix "token-arch-fresh-fail-prefix"
+t_has "token-arch-fresh-fail-bad" "bad_scopes=delete_repo"
+t_absent "token-arch-fail-no-switch-log" "$TD/arch-fail/quota-switch.tsv"
+
+# stale FAIL: WARN only, build passes (stale = warn-only by design)
+mk_token_snap "$TD/stale-fail" "$((TNOW - 90000))" FAIL classic admin:org
+run_token_guard "$TD/stale-fail" token-stale-fail --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-stale-fail-pass" 0
+t_has "token-stale-fail-warn" "WARN: token-scope snapshot stale/missing/malformed"
+
+# WARN verdict fresh: WARN only, passes
+mk_token_snap "$TD/warn" "$TNOW" WARN fine-grained -
+run_token_guard "$TD/warn" token-warn --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-warn-verdict-pass" 0
+t_has "token-warn-verdict-warn" "token-scope verdict=WARN"
+
+# malformed snapshot: WARN only, passes
+mkdir -p "$TD/malformed"
+printf 'garbage-not-a-snapshot\n' >"$TD/malformed/token-scope.tsv"
+{ printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)"
+} >"$TD/malformed/quota-snapshot.tsv"
+run_token_guard "$TD/malformed" token-malformed --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-malformed-pass" 0
+t_has "token-malformed-warn" "WARN: token-scope snapshot stale/missing/malformed"
+
+# missing snapshot: WARN only, passes
+mkdir -p "$TD/missing"
+{ printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)"
+} >"$TD/missing/quota-snapshot.tsv"
+run_token_guard "$TD/missing" token-missing --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-missing-pass" 0
+t_has "token-missing-warn" "WARN: token-scope snapshot stale/missing/malformed"
+
+# fresh PASS: silent pass (quota low also silent), no switch log
+mk_token_snap "$TD/pass" "$TNOW" PASS classic -
+run_token_guard "$TD/pass" token-pass --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-fresh-pass" 0
+if [ ! -s "$TMP/token-pass.err" ]; then echo "ok: token-fresh-pass-silent"; PASS=$((PASS+1)); else echo "NOT OK: token-fresh-pass-silent err not empty:"; cat "$TMP/token-pass.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+t_absent "token-fresh-pass-no-switch-log" "$TD/pass/quota-switch.tsv"
+
+# pre-existing switch log untouched by a token refusal (sentinel content)
+mk_token_snap "$TD/sentinel" "$TNOW" FAIL classic admin:org
+printf 'SENTINEL-SWITCH-ROW\n' >"$TD/sentinel/quota-switch.tsv"
+run_token_guard "$TD/sentinel" token-sentinel --lane build --ticket token-1 --task-class build --dir "$REPO"
+t_rc "token-sentinel-refusal-64" 64
+if [ "$(cat "$TD/sentinel/quota-switch.tsv")" = "SENTINEL-SWITCH-ROW" ]; then echo "ok: token-refusal-switch-log-untouched"; PASS=$((PASS+1)); else echo "NOT OK: token refusal touched switch log:"; cat "$TD/sentinel/quota-switch.tsv"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+
+# guard never invokes the writer/network: no gh call, no writer reference
+if grep -qE '(^|[[:space:]])gh[[:space:]]|token-scope-check' "$GUARD"; then
+  echo "NOT OK: dispatch-guard.sh references gh/writer invocation"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: guard-no-gh-or-writer-invocation"; PASS=$((PASS+1))
+fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

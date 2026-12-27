@@ -15,6 +15,8 @@ Answer first: owner keeps production, secrets, DNS/CDN, server root access. Agen
 ## Token custody
 
 - **GitHub agent token** (optional dedicated machine user): store in `~/.config/<workspace-slug>/gh-agent.env` (`chmod 600`) with `GH_TOKEN=...`; invoke via `scripts/gh-agent.sh`.
+- Agent token scope: minimum classic set `{repo}` (+`workflow` only when pushing `.github/workflows` changes); never `admin*`, `*org*`, or `delete_repo`. Verify with `scripts/doctor.sh --network` (writes the token-scope snapshot `dispatch-guard.sh` enforces; fresh FAIL blocks all lanes).
+- The `protect-main` branch ruleset is owner-run only (agent token lacks admin by design); `scripts/init.sh` prints the one-time `gh api` command — never run it with the agent token.
 - **Harness provider credentials**: store in `~/.local/share/opencode/auth.json` (`chmod 600`); read by `scripts/dsh-orchestrator.sh`, `scripts/opencode-exec.sh`, `scripts/quota-meter.sh`, `scripts/digest.sh`. Never print or commit.
 - **Production read-only access** (when granted): read-only, scoped; orchestrator-only custody, store separately from executor-accessible files; inventory record scope + rotation date. Build, designer, tester get zero production credentials (dev/staging only).
 - **Notification / webhook credentials** (optional): store in `~/.config/<workspace-slug>/agent.env` (`chmod 600`) for `NOTIFY_WEBHOOK_URL` / `NOTIFY_TOKEN`. For Windmill notify, set script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env` (`chmod 600`); never use broad `WM_AGENT_TOKEN` for notification runs.
