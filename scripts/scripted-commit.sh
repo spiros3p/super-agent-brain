@@ -42,9 +42,11 @@
 # --log-opts, else `gitleaks detect --no-git` on a tempfile holding
 # `git diff <base> HEAD`. A range finding refuses the push and returns
 # 21 with the commit left local (already committed, so no unstage step);
-# the sha is named on stderr only. Callers map 21 as credential-blocked
-# (local wrapper: no-stash ledger path, wrapper exit 1; remote wrapper:
-# blocked-push). An empty range is logged and skipped.
+# the sha is named on stderr only. Callers map 21 as credential-blocked:
+# staged-block takes the local wrapper's no-stash BLOCKED-CREDENTIAL
+# ledger path, range-block leaves a clean tree + local commit (no ledger
+# row), wrapper exit 1 either way; remote wrapper: blocked-push. An
+# empty range is logged and skipped.
 #
 # Stdout: ONLY the commit sha on success (0), and on push failure (23,
 # where the local commit exists). All diagnostics go to stderr.
