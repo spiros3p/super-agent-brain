@@ -1,11 +1,10 @@
 # Epic: AGPL + commercial license, then GLM audit P0
 
-Status: complete pending owner merge + tag (phase 1 via PR #61 v0.2.0; glm5.4
-extension G1-G7 landed; VERSION 0.3.0 + CHANGELOG promoted; final whole-epic
-ponytail-review round before handoff).
+Status: phase 1 + glm5.4 extension merged (PR #61, PR #69; v0.3.0 tagged);
+Extension 2 Batch A (A1-A4 + F3) in flight on this branch.
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
-Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 shipped phase 1; v0.3.0 at extension end).
+Tagging: owner-gated per `docs/RELEASING.md` (v0.4.0 at F3, after owner merges).
 
 ## Goal
 
@@ -133,10 +132,10 @@ final PR left for owner merge.
 | # | Step | Size | INDEX |
 |---|---|---|---|
 | A1 | P1-2 fail-closed redaction (digest produces nothing on redactor failure; verdict-note likewise) + session storage moved under 0600 state dir and transcripts redacted at rest | S | 063 |
-| A2 | P1-8 residue lint in offline suite (internal hostnames/placeholder leftovers fail) + doctor refuses workspace with placeholders | S | 067 |
+| A2 | P1-8 residue lint in offline suite: fails on internal hostnames, hard-coded `/usr/local/bin/dsh`, passwordless-sudo supervisor calls, and placeholder leftovers; replace sudo supervisor calls with a config-held service command; doctor refuses workspace with placeholders | S | 067 |
 | A3 | State-dir self-audit U14 (orphan locks, stale queue rows, unknown dispatch lanes; zero-token) as CHECKS row default-disabled + checker script/test | S | 007 |
-| A4 | Runtime-facts block injected at dispatch (queue depth/age, quota snapshot, lane models) into brief context; queue depth+age digest facts (IDEA-008) only if naturally same block, else separate follow-up | S | 038 (+008?) |
-| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG `[Unreleased]`→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
+| A4 | Runtime-facts block injected at dispatch (queue depth/age, quota snapshot, endpoints, lane models) into brief context; queue depth+age digest facts (IDEA-008) only if naturally same block, else separate follow-up | S | 038 (+008?) |
+| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG fresh `[Unreleased]` (created by A1-A4 entries)→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
 
 Deferred after Batch A (P1 core, separate decision): P1-1 hooks, P1-3
 env-as-data, P1-4 scope matcher, P1-5 ledger rotation (after A3),
