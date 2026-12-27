@@ -16,11 +16,11 @@ bash scripts/run-tests.sh             # full offline suite
 shellcheck -S warning scripts/*.sh    # changed scripts at minimum
 ```
 
-Any failure blocks release. No rc tags unless owner says so.
+Any failure blocks release. No rc tags.
 
 ## Steps
 
-1. Promote `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`; set `VERSION` to `X.Y.Z` if it differs. Add fresh empty `[Unreleased]` section above it.
+1. Promote the existing `## [Unreleased]` heading itself in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` as the top heading (top heading then equals `VERSION`); set `VERSION` to `X.Y.Z` if it differs. A fresh `[Unreleased]` section is created only AFTER release, for next-cycle work.
 2. Run gate above — all green.
 3. Owner merges epic PR (`epic/productize` for epic work, else `main`).
 4. Owner creates annotated tag `vX.Y.Z` + GitHub Release from the promoted changelog section.

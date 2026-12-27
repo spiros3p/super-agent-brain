@@ -2,7 +2,9 @@
 # Brain-native version gate: VERSION file vs CHANGELOG.md first version heading.
 # Usage: check-brain-version.sh [--version-file F] [--changelog F]
 #   Defaults: <repo-root>/VERSION and <repo-root>/CHANGELOG.md.
-#   VERSION must match ^[0-9]+\.[0-9]+\.[0-9]+$.
+#   Whole VERSION file must be exactly one line matching
+#     ^[0-9]+\.[0-9]+\.[0-9]+$ (a single trailing newline is allowed;
+#     embedded newlines/extra blank lines fail).
 #   CHANGELOG first version heading ([X.Y.Z] / [Unreleased]) must be exactly
 #     the VERSION value, or [Unreleased] when no release heading exists yet.
 # Exit: 0 match, 1 mismatch, 2 usage/io error (fail-closed).
@@ -36,8 +38,21 @@ done
 [ -f "$CHANGELOG_FILE" ] || fail_usage "no such changelog: $CHANGELOG_FILE"
 [ -r "$CHANGELOG_FILE" ] || fail_usage "changelog not readable: $CHANGELOG_FILE"
 
-VERSION="$(cat "$VERSION_FILE")" || fail_usage "cannot read version file: $VERSION_FILE"
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+# Sentinel 'x' preserves trailing newlines that $(...) would strip, so we
+# can strip exactly one trailing newline and reject any remaining newline
+# (multi-line content or extra blank line) instead of line-oriented grep.
+RAW_VERSION="$({ cat "$VERSION_FILE" || exit 1; printf 'x'; })" || fail_usage "cannot read version file: $VERSION_FILE"
+RAW_VERSION="${RAW_VERSION%x}"
+case "$RAW_VERSION" in
+  *$'\n') RAW_VERSION="${RAW_VERSION:0:${#RAW_VERSION}-1}" ;;
+esac
+VERSION="$RAW_VERSION"
+case "$VERSION" in
+  *$'\n'*)
+    echo "check-brain-version: FAIL: VERSION file must contain exactly one line ($VERSION_FILE)" >&2
+    exit 1 ;;
+esac
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "check-brain-version: FAIL: VERSION '$VERSION' does not match ^[0-9]+\\.[0-9]+\\.[0-9]+\$ ($VERSION_FILE)" >&2
   exit 1
 fi

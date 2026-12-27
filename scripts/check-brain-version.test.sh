@@ -80,6 +80,21 @@ else
   echo "NOT OK: repo defaults should PASS:"; cat "$TMP/default.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# 14. Multi-line VERSION (second line also valid semver) fails: whole-file check, not line grep
+MULTILINE_VERSION='0.1.0
+0.2.0'
+expect_rc "multi-line-version" 1 "$MULTILINE_VERSION" "$UNREL"
+# 15. VERSION with leading space fails
+expect_rc "leading-space-version" 1 " 0.1.0" "$UNREL"
+# 16. VERSION with trailing space fails
+expect_rc "trailing-space-version" 1 "0.1.0 " "$UNREL"
+# 17. Extra blank line fails (single trailing newline ok, already covered by cases above)
+printf '0.1.0\n\n' >"$TMP/extra-blank.VERSION"
+printf '%s\n' "$UNREL" >"$TMP/extra-blank.CHANGELOG.md"
+rc=0; bash "$CHECK" --version-file "$TMP/extra-blank.VERSION" --changelog "$TMP/extra-blank.CHANGELOG.md" >/dev/null 2>"$TMP/extra-blank.err" || rc=$?
+if [ "$rc" -eq 1 ]; then echo "ok: extra-blank-line (exit 1)"; PASS=$((PASS+1));
+else echo "NOT OK: extra-blank-line want exit 1, got $rc:"; cat "$TMP/extra-blank.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
