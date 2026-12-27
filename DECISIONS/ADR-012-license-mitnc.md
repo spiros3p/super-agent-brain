@@ -1,6 +1,6 @@
 # ADR-012 - License: keep MITNC-1.0 for v0.1.0, revisit before public/hosted launch
 
-**Status**: accepted
+**Status**: superseded by ADR-014
 **Date**: 2026-12-27
 **Related**: IDEA-028, `LICENSE`, `IDEAS/raw/2026-12-24-dh-super-agent-brain-productization.md §3.2`
 

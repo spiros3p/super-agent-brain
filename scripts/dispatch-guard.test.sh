@@ -45,6 +45,12 @@ EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tstale-smoke-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
+# Default quota snapshot (M1b): fresh below-warn so pre-existing cases run
+# the quota path silent-green. Quota cases below use per-case fixtures via
+# QUOTA_SNAPSHOT_FILE.
+printf '# quota-snapshot\t1\n' >"$TMP/.opencode-exec/quota-snapshot.tsv"
+printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n' >>"$TMP/.opencode-exec/quota-snapshot.tsv"
+printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)" >>"$TMP/.opencode-exec/quota-snapshot.tsv"
 
 # Main-dir fixtures: workspace.conf + helper copy + two service main dirs.
 cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
@@ -372,6 +378,151 @@ if [ "$oc_rc" -eq 64 ] && grep -qF -- "--owner-confirmation needs a non-empty va
 else
   echo "NOT OK: owner-confirmation empty want exit 64 + non-empty-value message, got rc=$oc_rc:"; cat "$TMP/owner-confirmation-empty.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+
+# 49. quota snapshot enforcement (M1b): per-case snapshot fixtures via
+# QUOTA_SNAPSHOT_FILE; switch log is <snapshot-dir>/quota-switch.tsv.
+mk_quota_snap() { # <dir> <ts_epoch> <percent>
+  mkdir -p "$1"
+  { printf '# quota-snapshot\t1\n'
+    printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+    printf '%s\t2026-12-27T00:00:00Z\trolling\t%s\t-\tok\n' "$2" "$3"
+  } >"$1/quota-snapshot.tsv"
+}
+run_quota_guard() { # <snap-file> <name> <guard args...>
+  QSNAP="$1"; QNAME="$2"; shift 2
+  QRC=0
+  QUOTA_SNAPSHOT_FILE="$QSNAP" bash "$GUARD" "$@" >"$TMP/$QNAME.out" 2>"$TMP/$QNAME.err" || QRC=$?
+}
+q_rc() { # <label> <want-rc>
+  if [ "$QRC" = "$2" ]; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 want rc=$2 got rc=$QRC err:"; cat "$TMP/$QNAME.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+q_has() { # <label> <needle> [file]
+  local _f="${3:-$TMP/$QNAME.err}"
+  if grep -qF -- "$2" "$_f"; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 missing '$2' in $_f:"; cat "$_f"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+q_reason() { # <label> <reason> <switch-file>
+  if awk -F '\t' -v r="$2" '$7 == r { f = 1 } END { exit(f ? 0 : 1) }' "$3"; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $1 switch log missing reason=$2:"; cat "$3" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+q_absent() { # <label> <path>
+  if [ ! -e "$2" ]; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 should be absent: $2"; cat "$2"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+q_empty() { # <label> <file>
+  if [ ! -s "$2" ]; then echo "ok: $1"; PASS=$((PASS+1)); else echo "NOT OK: $1 should be empty:"; cat "$2"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+QD="$TMP/quota-cases"
+mkdir -p "$QD"
+QNOW="$(date +%s)"
+
+# below-warn: silent pass, no switch log
+mk_quota_snap "$QD/below" "$QNOW" 10
+run_quota_guard "$QD/below/quota-snapshot.tsv" quota-below --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-below-warn-pass" 0
+q_empty "quota-below-warn-silent" "$TMP/quota-below.err"
+q_absent "quota-below-warn-no-switch" "$QD/below/quota-switch.tsv"
+
+# build + warn: PASS + WARN stderr w/ max, no switch log
+mk_quota_snap "$QD/build-warn" "$QNOW" 85
+run_quota_guard "$QD/build-warn/quota-snapshot.tsv" quota-build-warn --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-build-warn-pass" 0
+q_has "quota-build-warn-stderr" "WARN"
+q_has "quota-build-warn-max" "85"
+q_absent "quota-build-warn-no-switch" "$QD/build-warn/quota-switch.tsv"
+
+# architect + warn: FAIL 64 + demote hint + switch row (warn-flagship)
+mk_quota_snap "$QD/arch-warn" "$QNOW" 85
+run_quota_guard "$QD/arch-warn/quota-snapshot.tsv" quota-arch-warn --lane architect --ticket quota-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+q_rc "quota-arch-warn-fail64" 64
+q_has "quota-arch-warn-hint" "demote to architect-fallback (nvidia) or queue"
+q_has "quota-arch-warn-max" "85"
+q_has "quota-arch-warn-switch-header" "$(printf 'ts_epoch\tts_iso\tticket\tlane\tmodel\tmax_percent\treason')" "$QD/arch-warn/quota-switch.tsv"
+q_reason "quota-arch-warn-switch-row" "warn-flagship" "$QD/arch-warn/quota-switch.tsv"
+q_has "quota-arch-warn-switch-fields" "$(printf 'quota-1\tarchitect\topencode-go/gemini-4-argon\t85\twarn-flagship')" "$QD/arch-warn/quota-switch.tsv"
+
+# build + crit: FAIL 64 w/ nvidia fallback hint + switch row (crit)
+mk_quota_snap "$QD/build-crit" "$QNOW" 97
+run_quota_guard "$QD/build-crit/quota-snapshot.tsv" quota-build-crit --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-build-crit-fail64" 64
+q_has "quota-build-crit-hint" "demote to build-fallback (nvidia) or queue"
+q_has "quota-build-crit-max" "97"
+q_reason "quota-build-crit-switch-row" "crit" "$QD/build-crit/quota-switch.tsv"
+
+# nvidia fallback lane + crit: PASS w/ quota note, no switch log
+# (architect-fallback resolves to an nvidia/* model; flagship needs reason)
+mk_quota_snap "$QD/nvidia-crit" "$QNOW" 97
+run_quota_guard "$QD/nvidia-crit/quota-snapshot.tsv" quota-nvidia-crit --lane architect-fallback --ticket quota-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+q_rc "quota-nvidia-crit-pass" 0
+q_has "quota-nvidia-crit-note" "nvidia"
+q_has "quota-nvidia-crit-max" "97"
+q_absent "quota-nvidia-crit-no-switch" "$QD/nvidia-crit/quota-switch.tsv"
+
+# architect + stale: FAIL 64 stale/missing + refresh hint + switch row
+mk_quota_snap "$QD/arch-stale" "$((QNOW - 7200))" 10
+run_quota_guard "$QD/arch-stale/quota-snapshot.tsv" quota-arch-stale --lane architect --ticket quota-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+q_rc "quota-arch-stale-fail64" 64
+q_has "quota-arch-stale-msg" "quota snapshot stale/missing; refresh: scripts/quota-meter.sh --snapshot $QD/arch-stale/quota-snapshot.tsv"
+q_reason "quota-arch-stale-switch-row" "stale-flagship" "$QD/arch-stale/quota-switch.tsv"
+
+# build + missing snapshot: PASS + WARN stderr, no switch log
+mkdir -p "$QD/missing"
+run_quota_guard "$QD/missing/quota-snapshot.tsv" quota-build-missing --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-build-missing-pass" 0
+q_has "quota-build-missing-warn" "WARN"
+q_has "quota-build-missing-stale" "quota snapshot stale/missing"
+q_absent "quota-build-missing-no-switch" "$QD/missing/quota-switch.tsv"
+
+# malformed snapshot (no parseable rows): flagship FAIL stale, standard PASS+WARN
+mkdir -p "$QD/malformed"
+{ printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf 'notanumber\t2026-12-27T00:00:00Z\trolling\tabc\t-\tok\n'
+} >"$QD/malformed/quota-snapshot.tsv"
+run_quota_guard "$QD/malformed/quota-snapshot.tsv" quota-arch-malformed --lane architect --ticket quota-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
+q_rc "quota-arch-malformed-fail64" 64
+q_has "quota-arch-malformed-msg" "quota snapshot stale/missing"
+q_reason "quota-arch-malformed-switch-row" "stale-flagship" "$QD/malformed/quota-switch.tsv"
+run_quota_guard "$QD/malformed/quota-snapshot.tsv" quota-build-malformed --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-build-malformed-pass" 0
+q_has "quota-build-malformed-warn" "WARN"
+
+# OPENCODE_EXEC_STATE resolution: no QUOTA_SNAPSHOT_FILE, empty alt state,
+# flagship fails closed on the missing snapshot in the alt state dir.
+mkdir -p "$QD/altstate"
+QNAME="quota-altstate"; QRC=0
+env -u QUOTA_SNAPSHOT_FILE OPENCODE_EXEC_STATE="$QD/altstate" bash "$GUARD" --lane architect --ticket quota-1 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X" >"$TMP/$QNAME.out" 2>"$TMP/$QNAME.err" || QRC=$?
+q_rc "quota-altstate-stale-fail64" 64
+q_has "quota-altstate-msg" "quota snapshot stale/missing; refresh: scripts/quota-meter.sh --snapshot $QD/altstate/quota-snapshot.tsv"
+
+# switch log absent after an all-pass run (warn pass + below-warn pass)
+mk_quota_snap "$QD/allpass" "$QNOW" 85
+run_quota_guard "$QD/allpass/quota-snapshot.tsv" quota-allpass-warn --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-allpass-warn-pass" 0
+mk_quota_snap "$QD/allpass" "$QNOW" 10
+run_quota_guard "$QD/allpass/quota-snapshot.tsv" quota-allpass-below --lane build --ticket quota-1 --task-class build --dir "$REPO"
+q_rc "quota-allpass-below-pass" 0
+q_absent "quota-switch-absent-after-all-pass" "$QD/allpass/quota-switch.tsv"
+
+# 50. switch-log append failure (M1c ride-along): read-only snapshot dir
+# makes the quota-switch.tsv append fail; the guard still exits 64 with
+# the quota FAIL line, the WARN line lands, and no raw 'Permission denied'
+# leaks from the brace-group redirection.
+mkdir -p "$QD/switch-ro"
+mk_quota_snap "$QD/switch-ro" "$QNOW" 97
+chmod a-w "$QD/switch-ro"
+run_quota_guard "$QD/switch-ro/quota-snapshot.tsv" quota-switch-ro --lane build --ticket quota-1 --task-class build --dir "$REPO"
+chmod u+w "$QD/switch-ro"
+q_rc "quota-switch-append-fail-still-64" 64
+q_has "quota-switch-append-fail-quota-line" "dispatch-guard: FAIL: quota max=97%"
+q_has "quota-switch-append-fail-warn" "WARN: quota: cannot append switch log"
+if grep -qF "Permission denied" "$TMP/quota-switch-ro.err"; then
+  echo "NOT OK: quota-switch-append-fail leaked raw 'Permission denied':"; cat "$TMP/quota-switch-ro.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: quota-switch-append-fail-no-raw-leak"; PASS=$((PASS+1))
+fi
+q_absent "quota-switch-append-fail-no-switch-file" "$QD/switch-ro/quota-switch.tsv"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

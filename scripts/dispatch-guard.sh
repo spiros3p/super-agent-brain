@@ -262,6 +262,92 @@ if [ "$PREFLIGHT" = "1" ]; then
     || fail "executor preflight failed (executor-preflight.sh --dir $REAL_DIR)"
 fi
 
+# Quota snapshot enforcement (audit-p0 M1b): read-only parse of the cached
+# snapshot only; this guard never fetches quota itself. Fresh + at/above
+# crit: only nvidia/* lanes pass. Fresh + warn..crit-1: flagship fails,
+# standard warns. Stale/missing/malformed: flagship fails closed, standard
+# warns. Refusals append one row to quota-switch.tsv beside the snapshot.
+# Pairing (M1c): quota refusals below exit 64 via fail() with a line
+# starting 'dispatch-guard: FAIL: quota ' — queue-pump.sh parks (not
+# blocks) tickets whose guard re-run emits that line; keep the prefix stable.
+QUOTA_WARN_PCT="${QUOTA_WARN:-80}"
+QUOTA_CRIT_PCT="${QUOTA_CRIT:-95}"
+QUOTA_MAX_AGE_SEC="${QUOTA_SNAPSHOT_MAX_AGE_SEC:-3600}"
+case "$QUOTA_WARN_PCT" in ''|*[!0-9]*) QUOTA_WARN_PCT=80 ;; esac
+case "$QUOTA_CRIT_PCT" in ''|*[!0-9]*) QUOTA_CRIT_PCT=95 ;; esac
+case "$QUOTA_MAX_AGE_SEC" in ''|*[!0-9]*) QUOTA_MAX_AGE_SEC=3600 ;; esac
+QUOTA_SNAPSHOT_PATH="${QUOTA_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/quota-snapshot.tsv}"
+QUOTA_SWITCH_PATH="$(dirname -- "$QUOTA_SNAPSHOT_PATH")/quota-switch.tsv"
+
+quota_switch_log() {
+  local _reason="$1" _max="$2" _now _iso
+  _now="$(date -u +%s)"
+  _iso="$(date -u -d "@$_now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local _hdr=0
+  [ -f "$QUOTA_SWITCH_PATH" ] || _hdr=1
+  # Append via || (not if ! { ...; }): a brace-group redirection failure
+  # bypasses the if-branch and leaks a raw 'Permission denied', while the
+  # || arm always lands the WARN line. stderr is silenced BEFORE the >>
+  # redirection (left-to-right), so the redirection error cannot leak.
+  # The caller's fail() exit 64 follows either way.
+  {
+    if [ "$_hdr" = "1" ]; then printf 'ts_epoch\tts_iso\tticket\tlane\tmodel\tmax_percent\treason\n'; fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_now" "$_iso" "$TICKET" "$LANE" "$MODEL" "$_max" "$_reason"
+  } 2>/dev/null >>"$QUOTA_SWITCH_PATH" || echo "dispatch-guard: WARN: quota: cannot append switch log: $QUOTA_SWITCH_PATH" >&2
+}
+
+_quota_stale=1
+_quota_max=""
+_quota_ts=""
+if [ -r "$QUOTA_SNAPSHOT_PATH" ]; then
+  _quota_parsed="$(awk -F'\t' '
+    /^#/ { next }
+    $1 == "ts_epoch" { next }
+    NF >= 4 {
+      if (ts == "" && $1 ~ /^[0-9]+$/) ts = $1
+      if ($4 ~ /^[0-9]+(\.[0-9]+)?$/) { v = int($4); if (max == "" || v > max) max = v }
+    }
+    END { if (ts != "" || max != "") printf "%s %s\n", ts, max }
+  ' "$QUOTA_SNAPSHOT_PATH" 2>/dev/null || true)"
+  { read -r _quota_ts _quota_max <<<"$_quota_parsed" || true; }
+  if [ -n "$_quota_ts" ] && [ -n "$_quota_max" ]; then
+    case "$_quota_ts" in
+      *[!0-9]*|'') ;;
+      *)
+        _quota_age=$(( $(date +%s) - _quota_ts ))
+        if [ "$_quota_age" -le "$QUOTA_MAX_AGE_SEC" ]; then
+          _quota_stale=0
+        fi
+        ;;
+    esac
+  fi
+fi
+case "$LANE" in
+  *-fallback) _quota_fb="$LANE" ;;
+  *) _quota_fb="$LANE-fallback" ;;
+esac
+_quota_prov="$(printf '%s' "${MODEL%%/*}" | tr '[:upper:]' '[:lower:]')"
+
+if [ "$_quota_stale" = "1" ]; then
+  if [ "$NEEDS_REASON" = "1" ]; then
+    quota_switch_log "stale-flagship" "${_quota_max:--}"
+    fail "quota snapshot stale/missing; refresh: scripts/quota-meter.sh --snapshot $QUOTA_SNAPSHOT_PATH (ticket=$TICKET lane=$LANE model=$MODEL)"
+  fi
+  echo "dispatch-guard: WARN: quota snapshot stale/missing; refresh: scripts/quota-meter.sh --snapshot $QUOTA_SNAPSHOT_PATH (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+elif [ "$_quota_max" -ge "$QUOTA_CRIT_PCT" ]; then
+  if [ "$_quota_prov" != "nvidia" ]; then
+    quota_switch_log "crit" "$_quota_max"
+    fail "quota max=${_quota_max}% >= crit ${QUOTA_CRIT_PCT}% (ticket=$TICKET lane=$LANE model=$MODEL): demote to $_quota_fb (nvidia) or queue"
+  fi
+  echo "dispatch-guard: quota: max=${_quota_max}% >= crit ${QUOTA_CRIT_PCT}% but nvidia lane $LANE (model=$MODEL) allowed (ticket=$TICKET)" >&2
+elif [ "$_quota_max" -ge "$QUOTA_WARN_PCT" ]; then
+  if [ "$NEEDS_REASON" = "1" ]; then
+    quota_switch_log "warn-flagship" "$_quota_max"
+    fail "quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% on flagship lane (ticket=$TICKET lane=$LANE model=$MODEL): demote to $_quota_fb (nvidia) or queue"
+  fi
+  echo "dispatch-guard: WARN: quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
+fi
+
 if [ "$REMOTE" = "1" ]; then
   echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=remote repo=$REPO batch=$BATCH"
 else

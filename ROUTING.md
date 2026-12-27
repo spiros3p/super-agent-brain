@@ -102,3 +102,5 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
 - `scripts/quota-meter.sh` reads `https://opencode.ai/zen/go/v1/usage` using `~/.local/share/opencode/auth.json` (or `OPENCODE_GO_API_KEY`).
 - Rolling windows: 5-hour, weekly, monthly. Warn at 80% (exit 2), critical at 95% (exit 3).
 - Default endpoints subscription/free only (OpenCode Go Plus, free OpenCode Zen, NVIDIA NIM free); never pay-as-you-go unless owner explicitly enables here.
+- Snapshot cache: `scripts/quota-meter.sh --snapshot <path>` writes `${QUOTA_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/quota-snapshot.tsv}` (atomic TSV). Refresh when stale (default max age 3600s, `QUOTA_SNAPSHOT_MAX_AGE_SEC`).
+- `dispatch-guard.sh` reads the snapshot only (never fetches): warn 80 (`QUOTA_WARN`) = flagship demote-or-fail / standard warn; crit 95 (`QUOTA_CRIT`) = nvidia-only; stale/missing = fail-closed flagship, warn standard. Refusals append `quota-switch.tsv` beside the snapshot.
