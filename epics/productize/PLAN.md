@@ -1,6 +1,6 @@
 # Epic: Productize super-agent-brain (v0.1.0)
 
-Status: frozen (grilling rounds 1-2 + reviewer alignment PASS, 2026-12-27). S1 in flight.
+Status: complete pending owner merge + tag (S1-S11 merged into epic, QA clean-clone green, CHANGELOG promoted; epic→main PR open for owner).
 Branch: `epic/productize`. Feature branches PR into this branch; one final
 epic→main PR for owner review + merge. Agent never merges epic→main, never tags.
 
