@@ -1576,6 +1576,61 @@ else
   check "run-no-push-suppresses-push" "suppressed" "suppressed"
 fi
 rm -rf "$run_nopush_state"
+# fetch_diff failure (audit-p0 final review F5): run diff is
+# best-effort-with-warning by default (warns naming session+dir,
+# proceeds, exit 0); --no-push fails nonzero (diff is the deliverable).
+_diff_setup() {
+  acquire_repo_lock() { return 0; }
+  load_password() { return 0; }
+  need_cmd() { return 0; }
+  log_dispatch() { return 0; }
+  write_last_run() { return 0; }
+  do_fetch_repo() { printf 'fetch-sid-9 /workspace/owner_repo-9'; }
+  do_prepare_maindir() { printf 'prep-sid-9 /workspace/owner_repo-9'; }
+  create_session() { printf 'build-sid-9'; }
+  set_session_model() { return 0; }
+  set_session_agent() { return 0; }
+  send_prompt() { return 0; }
+  wait_session() { return 0; }
+  api_get() { printf '{}'; }
+  last_assistant_text() { printf 'work done'; }
+  fetch_diff() { return 7; }
+  do_push_commit() { printf 'PUSH-SHOULD-NOT-HAPPEN' >>"$RUN_WT_STATE/push-probe"; printf 'no changes'; return 0; }
+}
+set +e
+run_diff_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_diff_state"
+  _diff_setup
+  cmd_run "owner/repo" --lane audits --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
+); code=$?
+set -e
+check "run-diff-fail-default-exit-zero" "$code" "0"
+case "$(cat "$run_diff_state/out.txt" 2>/dev/null)" in
+  *"WARN: diff unavailable"*"build-sid-9"*"/workspace/owner_repo-9"*) check "run-diff-fail-default-warn" "yes" "yes" ;;
+  *) check "run-diff-fail-default-warn" "$(cat "$run_diff_state/out.txt" 2>/dev/null)" "*WARN diff unavailable session+dir*" ;;
+esac
+rm -rf "$run_diff_state"
+set +e
+run_diff_state="$(mktemp -d)"
+(
+  export RUN_WT_STATE="$run_diff_state"
+  _diff_setup
+  cmd_run "owner/repo" --ticket t1 --no-push --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
+); code=$?
+set -e
+check "run-diff-fail-no-push-nonzero" "$code" "1"
+case "$(cat "$run_diff_state/out.txt" 2>/dev/null)" in
+  *"WARN: diff unavailable"*"build-sid-9"*) check "run-diff-fail-no-push-warn" "yes" "yes" ;;
+  *) check "run-diff-fail-no-push-warn" "$(cat "$run_diff_state/out.txt" 2>/dev/null)" "*WARN diff unavailable*" ;;
+esac
+if [ -f "$run_diff_state/push-probe" ]; then
+  check "run-diff-fail-no-push-no-push-session" "pushed" "suppressed"
+else
+  check "run-diff-fail-no-push-no-push-session" "suppressed" "suppressed"
+fi
+rm -rf "$run_diff_state"
+unset -f _diff_setup
 # --task-class + architect reason thread end-to-end (audit3 #1): prompt
 # header, dispatch-log task_class/reason columns, and last-run all carry them.
 set +e

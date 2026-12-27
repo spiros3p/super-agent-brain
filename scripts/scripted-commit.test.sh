@@ -336,6 +336,45 @@ out="$(GITLEAKS_RANGE_CONTENT=1 GITLEAKS_SHIM_RC=0 PATH="$SHIMDIR:$PATH" scripte
 check "gitleaks-origin-head-rc0" "$rc" "0"
 if grep -qF "git --log-opts=refs/remotes/origin/main..HEAD" "$GITLEAKS_LOG"; then ok "gitleaks-origin-head-range-argv"; else bad "gitleaks-origin-head-range-argv"; fi
 
+# Git-failure fail-closed (audit-p0 final review F1): git shim delegated
+# to real git except the targeted call, which exits 128. Masked errors
+# must never read as clean/empty: status failure -> 24 (never 10);
+# diff --cached --text failure -> 24 before scanning, staged left
+# staged, planted credential never committed/pushed.
+REAL_GIT="$(command -v git)"
+GITSHIM="$TMP/gitshim"; mkdir -p "$GITSHIM"
+cat >"$GITSHIM/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" status --porcelain "*) [ "\${GITSHIM_FAIL:-}" = "status" ] && exit 128 ;;
+  *" diff --cached --text "*) [ "\${GITSHIM_FAIL:-}" = "diff" ] && exit 128 ;;
+esac
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$GITSHIM/git"
+
+R="$(mkrepo gitfailstatus opencode/t-gfs)"
+printf 'token = "ghp_abcDEF1234567890abcDEF1234567890"\n' >"$R/planted.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(GITSHIM_FAIL=status PATH="$GITSHIM:$PATH" scripted_commit_push "$R" opencode/t-gfs t-gfs "build(t-gfs): sabo dispatch" 2>"$TMP/gfs.err")" && rc=0 || rc=$?
+check "gitfail-status-rc24" "$rc" "24"
+check "gitfail-status-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+check "gitfail-status-stdout-empty" "$out" ""
+grep -qF "git status --porcelain failed" "$TMP/gfs.err" && ok "gitfail-status-loud" || bad "gitfail-status-loud"
+if git -C "$R" diff --cached --quiet; then ok "gitfail-status-nothing-staged"; else bad "gitfail-status-nothing-staged"; fi
+if git --git-dir="$TMP/gitfailstatus.git" rev-parse --verify --quiet refs/heads/opencode/t-gfs >/dev/null 2>&1; then bad "gitfail-status-nothing-pushed"; else ok "gitfail-status-nothing-pushed"; fi
+
+R="$(mkrepo gitfaildiff opencode/t-gfd)"
+printf 'token = "ghp_abcDEF1234567890abcDEF1234567890"\n' >"$R/planted.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(GITSHIM_FAIL=diff PATH="$GITSHIM:$PATH" scripted_commit_push "$R" opencode/t-gfd t-gfd "build(t-gfd): sabo dispatch" 2>"$TMP/gfd.err")" && rc=0 || rc=$?
+check "gitfail-diff-rc24" "$rc" "24"
+check "gitfail-diff-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+check "gitfail-diff-stdout-empty" "$out" ""
+grep -qF "git diff --cached --text failed" "$TMP/gfd.err" && ok "gitfail-diff-loud" || bad "gitfail-diff-loud"
+if git -C "$R" diff --cached --quiet; then bad "gitfail-diff-staged-left-staged"; else ok "gitfail-diff-staged-left-staged"; fi
+if git --git-dir="$TMP/gitfaildiff.git" rev-parse --verify --quiet refs/heads/opencode/t-gfd >/dev/null 2>&1; then bad "gitfail-diff-nothing-pushed"; else ok "gitfail-diff-nothing-pushed"; fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
