@@ -28,4 +28,21 @@ while IFS='|' read -r dir remote; do
   fi
 done < "$CONF"
 
+# Post-clone/fetch hooks (warn-only: bootstrap must not newly fail here).
+if [[ -x "$HERE/scripts/doctor.sh" ]]; then
+  echo "Running doctor.sh..."
+  "$HERE/scripts/doctor.sh" || echo "WARN: doctor.sh failed (continuing)"
+else
+  echo "doctor.sh not present yet (skipping doctor)"
+fi
+
+if [[ -x "$HERE/scripts/init.sh" ]]; then
+  echo "init.sh plan (dry-run, informational):"
+  "$HERE/scripts/init.sh" --dir "$HERE" --dry-run || echo "WARN: init.sh dry-run failed (continuing)"
+fi
+
+echo "Next steps:"
+echo "  - Doctor: run scripts/doctor.sh if present for a health check."
+echo "  - Demo: run your workspace demo/quickstart if provided (e.g. examples/demo-platform/)."
+echo "  - Setup: see SETUP.md for interactive setup."
 echo "Done. Zero worktrees: executors run in the repo main checkout on branch opencode/<ticket>"
