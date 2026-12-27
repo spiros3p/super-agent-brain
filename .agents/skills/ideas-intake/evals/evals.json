@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "I just dropped a new file in IDEAS/raw/ — take a look and update the ideas index.",
-      "expected_output": "Detects the new file by hash, reads only that file, adds its Files summary row + extracted deduplicated task rows, preserves all existing IDs and statuses, writes only IDEAS/INDEX.md.",
+      "prompt": "Kickoff in this workspace: sort out the ideas inbox before we start, please.",
+      "expected_output": "At session start, hashes every file under IDEAS/raw/ and compares each 12-hex prefix with the Files table in IDEAS/INDEX.md. A raw file whose hash still matches is not reopened, and its existing gist, task rows, IDs, and statuses stay untouched; only new, changed, or hashless files are read and folded into the index unprompted, closing with a one-line report.",
       "files": []
     },
     {
       "id": 2,
-      "prompt": "What are 5 things we could work on next?",
-      "expected_output": "Runs the cheap hash check first and refreshes anything stale, then returns 5 ranked open concrete tasks/tickets with raw reasons and source citations, epics represented only by their next child, parked items named in a closing line, and no claim of authorization to implement.",
+      "prompt": "Refresh IDEAS — the access-token rotation reminder job went live last Tuesday (its status page is linked from the runbook), yet it still has a row in the index.",
+      "expected_output": "Checks the repo/status evidence instead of trusting the claim alone; once live implementation is proven, removes that IDEA row from INDEX rather than storing any done state, never reuses the deleted ID, leaves other rows and IDs intact, keeps the proof in git/PR history rather than INDEX, and names the deleted ID in the one-line report.",
       "files": []
     },
     {

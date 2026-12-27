@@ -25,3 +25,7 @@
 **Consequences**: Lineage is explicit and auditable; credit and license duties follow the provenance rows; future ports between sister repos need no new authority decision, only a provenance row and a local-adaptation note.
 
 **Fallbacks**: If the sister prototype's direction conflicts with this brain, this brain's ADRs win here; divergence is recorded locally, never silently synced.
+
+## Addendum (2026-12-27, audit-p0 L2)
+
+`ideas-intake` was rewritten clean-room for AGPL distribution: `.agents/skills/ideas-intake/SKILL.md` was rewritten from a behavior checklist extracted from the `adc7970` port (hash-checked raw reads, Files registry, row types/statuses, implemented-never-enter-INDEX with delete-on-proof, dedupe-by-deliverable, suggest-next ranking, exact `IDEAS/INDEX.md` format), preserving behavior while replacing expression entirely; no upstream text is retained beyond functional formats. Two of three evals were rewritten as original scenarios (hash-match skip; implemented-row deletion). The "mechanics verbatim" claim in decision 4 above is superseded by this addendum; the body of this ADR is otherwise untouched. Provenance now local clean-room in `.agents/SKILL_SOURCES.md` (License: local, project AGPL).
