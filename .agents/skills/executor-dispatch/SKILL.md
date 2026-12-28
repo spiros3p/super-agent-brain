@@ -50,7 +50,8 @@ description: >
    Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement:
    `repo-queue.sh` + in-wrapper per-repo flock (`local.lock` pattern). The cron pump
    (`scripts/queue-pump.sh`) drains queued tickets in review-first order.
-4. **Prepare the branch (main dir, no worktrees)**: target = repo main checkout (platform root for brain tickets) on `opencode/<ticket>`; wrapper mechanics (fetch, clean check, safe-attach never `-B`, base/diff guards, `npm ci` on manifest change, return-to-base): `scripts/README.md` `opencode-exec.sh` row + `ROUTING.md` §Lane resolution. Exact main-dir path goes into the brief.
+4. **Prepare the branch (main dir, no worktrees)**: target = repo main checkout (platform root for brain tickets) on `opencode/<ticket>`.
+   Wrapper (`scripts/opencode-exec.sh` usage Notes ll.85-88; fail-closed/recorded-base ll.664-703; `npm ci` footer ll.766-768): fetch, clean check, safe-attach never `-B`, fail-closed base, return-to-base. Diff >3000 lines needs `--allow-large-diff` (`scripts/dispatch-guard.sh` usage l.59, guard ll.194-221). Brief carries exact main-dir path + sync mandate + return-to-base last.
 5. **Write the task brief**:
    - **Mandate header**: ticket ID, origin strength, scope line (format/freeze:
      `REVIEW.md` §Scoped review), policy version (`AUTONOMY.md` commit hash),
