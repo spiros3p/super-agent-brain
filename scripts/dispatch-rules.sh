@@ -45,6 +45,7 @@ _DR_FB_FLAGSHIP_MODELS="gemini-4-argon"
 _DR_FB_ALLOWED_PROVIDERS="opencode-go nvidia"
 _DR_FB_SMOKE_PROVIDER="opencode"
 _DR_FB_SMOKE_MODEL="deepseek-v4.1-flash-free"
+_DR_FB_THINKING_VARIANT_MODELS="minimax-m3.1-flash"
 
 dr_routing_config_path() {
   printf '%s' "${ROUTING_JSON:-$_DR_ROUTING_DIR/../routing.json}"
@@ -56,12 +57,86 @@ dr_routing_note_fallback() {
   echo "dispatch-rules: routing.json unavailable; using built-in fallback defaults (fallback mirrors routing.json)" >&2
 }
 
+# _dr_routing_schema_ok: 0 iff routing.json matches the schema exactly:
+# orchestrator/smoke objects with non-empty STRING provider/model(/variant),
+# minimal_profile_model a non-empty string, and flagship_models /
+# allowed_providers / thinking_variant_models non-empty lists of non-empty
+# strings. Validated explicitly on BOTH the jq and python3 paths before any
+# getter trusts the file (a string flagship_models joined char-by-char by
+# python, or numeric scalars stringified by jq, must fail identically).
+_dr_routing_schema_ok() {
+  local _cfg
+  _cfg="$(dr_routing_config_path)"
+  [ -f "$_cfg" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e '
+      type == "object"
+      and (.orchestrator | type == "object")
+      and (.orchestrator.provider | type == "string" and length > 0)
+      and (.orchestrator.model | type == "string" and length > 0)
+      and (.orchestrator.variant | type == "string" and length > 0)
+      and (.minimal_profile_model | type == "string" and length > 0)
+      and (.flagship_models | type == "array" and length > 0 and all(type == "string" and length > 0))
+      and (.allowed_providers | type == "array" and length > 0 and all(type == "string" and length > 0))
+      and (.thinking_variant_models | type == "array" and length > 0 and all(type == "string" and length > 0))
+      and (.smoke | type == "object")
+      and (.smoke.provider | type == "string" and length > 0)
+      and (.smoke.model | type == "string" and length > 0)
+    ' "$_cfg" >/dev/null 2>&1 && return 0
+    return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$_cfg" >/dev/null 2>&1 <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+except (OSError, ValueError):
+    sys.exit(1)
+
+
+def s(v):
+    return isinstance(v, str) and bool(v)
+
+
+def strs(v):
+    return isinstance(v, list) and len(v) > 0 and all(s(x) for x in v)
+
+
+orch = d.get("orchestrator") if isinstance(d, dict) else None
+smoke = d.get("smoke") if isinstance(d, dict) else None
+ok = (
+    isinstance(d, dict)
+    and isinstance(orch, dict)
+    and s(orch.get("provider"))
+    and s(orch.get("model"))
+    and s(orch.get("variant"))
+    and s(d.get("minimal_profile_model"))
+    and strs(d.get("flagship_models"))
+    and strs(d.get("allowed_providers"))
+    and strs(d.get("thinking_variant_models"))
+    and isinstance(smoke, dict)
+    and s(smoke.get("provider"))
+    and s(smoke.get("model"))
+)
+sys.exit(0 if ok else 1)
+PY
+    return $?
+  fi
+  return 1
+}
+
 # _dr_routing_raw <jq-filter> <python-expr-on-d>: _DR_ROUTING_VALUE=value or "".
+# Schema-invalid config reads as "" (failure) on both parser paths, so
+# _dr_routing_field degrades to the fallback defaults exactly as when the
+# file is absent; dr_routing_config_ok is the fail-closed gate.
 _dr_routing_raw() {
   local _cfg _v=""
   _cfg="$(dr_routing_config_path)"
   _DR_ROUTING_VALUE=""
   [ -f "$_cfg" ] || return 0
+  _dr_routing_schema_ok || return 0
   if command -v jq >/dev/null 2>&1; then
     _v="$(jq -r "$1" "$_cfg" 2>/dev/null)" || _v=""
   elif command -v python3 >/dev/null 2>&1; then
@@ -84,7 +159,7 @@ _dr_routing_field() {
 # dr_routing_config_ok: 0 iff routing.json present, parseable, and every
 # required field non-empty. Silent (checker owns the error message).
 dr_routing_config_ok() {
-  [ -f "$(dr_routing_config_path)" ] || return 1
+  _dr_routing_schema_ok || return 1
   _dr_routing_raw '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""'
   [ -n "$_DR_ROUTING_VALUE" ] || return 1
   _dr_routing_raw '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""'
@@ -140,6 +215,11 @@ dr_routing_flagship_models() { # space-separated case-insensitive patterns
 
 dr_routing_allowed_providers() { # space-separated provider ids
   _dr_routing_field '(.allowed_providers // []) | join(" ")' '" ".join(d.get("allowed_providers") or [])' "$_DR_FB_ALLOWED_PROVIDERS"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_thinking_variant_models() { # space-separated model patterns requiring the thinking variant
+  _dr_routing_field '(.thinking_variant_models // []) | join(" ")' '" ".join(d.get("thinking_variant_models") or [])' "$_DR_FB_THINKING_VARIANT_MODELS"
   printf '%s' "$_DR_ROUTING_VALUE"
 }
 

@@ -267,8 +267,8 @@ usage:
   remote-opencode-exec.sh review-handoff <session-id> <directory>
 
 examples:
-  remote-opencode-exec.sh fetch acme/app --model opencode-go/minimax-m3.1-flash
-  remote-opencode-exec.sh run acme/app --ticket abc123 --model opencode-go/minimax-m3.1-flash -- "do the thing"
+  remote-opencode-exec.sh fetch acme/app --model provider/id
+  remote-opencode-exec.sh run acme/app --ticket abc123 --model provider/id -- "do the thing"
   (review/planning/decisions stay local) opencode-exec.sh --lane review --ticket abc123 --dir <main-dir> --task-class review -- "review the change"
 
 env:

@@ -102,9 +102,36 @@ if [ -f dsh/models/orchestrator.yml ]; then
   _orch_model="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"
   _cfg_prov="$(dr_routing_orchestrator_provider)"
   _cfg_model="$(dr_routing_orchestrator_model_id)"
+  _cfg_variant="$(dr_routing_orchestrator_variant)"
+  _orch_effort="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"
   [ "$_orch_prov" = "$_cfg_prov" ] || err "routing.json orchestrator provider ($_cfg_prov) does not match dsh/models/orchestrator.yml provider ($_orch_prov)"
   [ "$_orch_model" = "$_cfg_model" ] || err "routing.json orchestrator model ($_cfg_model) does not match dsh/models/orchestrator.yml model ($_orch_model)"
+  [ "$_cfg_variant" = "$_orch_effort" ] || err "routing.json orchestrator variant ($_cfg_variant) does not match dsh/models/orchestrator.yml reasoningEffort ($_orch_effort)"
 fi
+
+# Fallback mirror pin: the built-in fallback defaults in dispatch-rules.sh
+# must EXACTLY mirror routing.json (grep-able routing literals live only in
+# that fallback block, by design). Any drift FAILs, naming the field. Config
+# values come from the getters (resolved ROUTING_JSON path); fallback values
+# are parsed out of dispatch-rules.sh, never re-hard-coded here.
+_fb_of() {
+  sed -n "s/^$1=\"\\(.*\)\"$/\\1/p" scripts/dispatch-rules.sh | head -n1
+}
+_fb_mirror() { # <field> <fallback-var> <routing.json value>
+  local _fb
+  _fb="$(_fb_of "$2")"
+  [ -n "$_fb" ] || err "fallback mirror: field $1: fallback var $2 missing in scripts/dispatch-rules.sh"
+  [ "$_fb" = "$3" ] || err "fallback mirror drift: field $1: dispatch-rules fallback ($_fb) does not match routing.json ($3) (fallback mirrors routing.json)"
+}
+_fb_mirror "orchestrator.provider" "_DR_FB_ORCH_PROVIDER" "$(dr_routing_orchestrator_provider)"
+_fb_mirror "orchestrator.model" "_DR_FB_ORCH_MODEL" "$(dr_routing_orchestrator_model_id)"
+_fb_mirror "orchestrator.variant" "_DR_FB_ORCH_VARIANT" "$(dr_routing_orchestrator_variant)"
+_fb_mirror "minimal_profile_model" "_DR_FB_MINIMAL_MODEL" "$(dr_routing_minimal_profile_model)"
+_fb_mirror "flagship_models" "_DR_FB_FLAGSHIP_MODELS" "$(dr_routing_flagship_models)"
+_fb_mirror "allowed_providers" "_DR_FB_ALLOWED_PROVIDERS" "$(dr_routing_allowed_providers)"
+_fb_mirror "smoke.provider" "_DR_FB_SMOKE_PROVIDER" "$(dr_routing_smoke_model | cut -d/ -f1)"
+_fb_mirror "smoke.model" "_DR_FB_SMOKE_MODEL" "$(dr_routing_smoke_model | cut -d/ -f2-)"
+_fb_mirror "thinking_variant_models" "_DR_FB_THINKING_VARIANT_MODELS" "$(dr_routing_thinking_variant_models)"
 
 # opencode lanes: agent, model, and variant rules.
 for f in opencode/models/*.json; do
@@ -145,11 +172,13 @@ fi
 
 # ROUTING.md routing table and the opencode lane JSON files must never
 # silently diverge (review finding #4). Fail closed on any disagreement.
-if ! python3 - <<'PY'
+if ! python3 - "$(dr_routing_config_path)" <<'PY'
 import json
 import re
 import sys
 from glob import glob
+
+ROUTING_PATH = sys.argv[1] if len(sys.argv) > 1 else "routing.json"
 
 LANES = {
     "Hard planning": ("planning.json", "planning-fallback.json"),
@@ -251,9 +280,13 @@ for role, files in LANES.items():
 # Verified-minimal profile invariant: section exists, covers exactly the
 # routing-table lanes (non-dsh rows in `seen`), every row's minimal model is
 # the dsh orchestrator model. Missing section/row or mismatch = fail.
+THINKING_MODELS = []
 try:
-    _routing_cfg = json.load(open("routing.json", encoding="utf-8"))
+    _routing_cfg = json.load(open(ROUTING_PATH, encoding="utf-8"))
     PROFILE_MODEL = _routing_cfg.get("minimal_profile_model") or ""
+    _thinking = _routing_cfg.get("thinking_variant_models")
+    if isinstance(_thinking, list):
+        THINKING_MODELS = [p for p in _thinking if isinstance(p, str) and p]
 except (OSError, ValueError):
     PROFILE_MODEL = ""
 if not PROFILE_MODEL:
@@ -347,8 +380,9 @@ for path in sorted(glob("opencode/models/*.json")):
     if not isinstance(got, dict):
         continue
     model = got.get("model") or ""
-    if "minimax-m3.1-flash" in model and got.get("variant") != "thinking":
-        bad.append("table/lane mismatch: %s uses minimax-m3.1-flash with variant %s; must be thinking" % (path, got.get("variant")))
+    for _pat in THINKING_MODELS:
+        if _pat in model and got.get("variant") != "thinking":
+            bad.append("table/lane mismatch: %s uses %s with variant %s; must be thinking" % (path, _pat, got.get("variant")))
 
 for line in bad:
     print(line, file=sys.stderr)
@@ -364,7 +398,7 @@ fi
 _gen_rc=0
 _gen_tmp="$(mktemp)"
 _gen_err_tmp="$(mktemp)"
-bash scripts/generate-routing-table.sh >"$_gen_tmp" 2>"$_gen_err_tmp" || _gen_rc=$?
+ROUTING_JSON="$(dr_routing_config_path)" bash scripts/generate-routing-table.sh >"$_gen_tmp" 2>"$_gen_err_tmp" || _gen_rc=$?
 if [ "$_gen_rc" -ne 0 ]; then
   err "routing table drift: generator failed (exit $_gen_rc): $(tr '\n' ' ' <"$_gen_err_tmp")"
 elif [ "$(grep -c 'BEGIN GENERATED ROUTING TABLE' ROUTING.md || true)" != "1" ] || [ "$(grep -c 'END GENERATED ROUTING TABLE' ROUTING.md || true)" != "1" ]; then

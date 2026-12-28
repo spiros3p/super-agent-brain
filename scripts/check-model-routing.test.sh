@@ -269,6 +269,79 @@ jq '.orchestrator.model = "other-model"' "$TMP/routing.json" >"$TMP/rc.json"
 mv "$TMP/rc.json" "$TMP/routing.json"
 expect_fail "routing-json-orchestrator-drift" "routing.json orchestrator model" "does not match dsh/models/orchestrator.yml"
 
+# 17b. routing.json orchestrator variant drift vs dsh reasoningEffort fails,
+# naming both values.
+jq '.orchestrator.variant = "low"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-variant-drift" "orchestrator variant (low)" "reasoningEffort (high)"
+
+# 17c. fallback mirror pin: a dispatch-rules fallback literal drifted from
+# routing.json fails the checker, naming the field.
+sed -i 's#^_DR_FB_FLAGSHIP_MODELS=".*"$#_DR_FB_FLAGSHIP_MODELS="drifted-pattern"#' "$TMP/scripts/dispatch-rules.sh"
+expect_fail "fallback-drift" "fallback mirror drift" "flagship_models" "drifted-pattern"
+
+# 17d. thinking-variant rule follows routing.json thinking_variant_models:
+# adding the build lane model to the list (fallback mirrored to match) makes
+# its non-thinking variant fail.
+jq '.thinking_variant_models = ["minimax-m3.1-flash", "muse-ember-1.1"]' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+sed -i 's#^_DR_FB_THINKING_VARIANT_MODELS=".*"$#_DR_FB_THINKING_VARIANT_MODELS="minimax-m3.1-flash muse-ember-1.1"#' "$TMP/scripts/dispatch-rules.sh"
+expect_fail "thinking-rule-follows-config" "build.json" "muse-ember-1.1" "must be thinking"
+
+# 17e. ROUTING_JSON override: the checker's profile invariant reads the
+# resolved override config, not the literal routing.json (altered
+# minimal_profile_model mismatches every ROUTING.md profile row).
+jq '.minimal_profile_model = "opencode-go/override-minimal-model"' "$TMP/routing.json" >"$TMP/override-routing.json"
+ov_rc=0
+ov_out="$(ROUTING_JSON="$TMP/override-routing.json" bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || ov_rc=$?
+if [ "$ov_rc" -ne 0 ] && printf '%s' "$ov_out" | grep -qF "Minimal model must be opencode-go/override-minimal-model"; then
+  echo "ok: routing-json-override-profile"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-json-override-profile (rc=$ov_rc): $ov_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 17f. generator ROUTING_JSON override: emitted orchestrator row comes from
+# the override config.
+jq '.orchestrator.model = "alt-orch-model"' "$TMP/routing.json" >"$TMP/gen-override.json"
+gen_out="$(ROUTING_JSON="$TMP/gen-override.json" bash "$TMP/scripts/generate-routing-table.sh" 2>/dev/null)" || gen_out=""
+if printf '%s' "$gen_out" | grep -qF 'Orchestrator loop | dsh | `opencode-go/alt-orch-model`'; then
+  echo "ok: generator-routing-json-override"; PASS=$((PASS+1))
+else
+  echo "NOT OK: generator-routing-json-override: $gen_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 17g. schema validation parity: malformed types (string flagship_models,
+# numeric orchestrator provider) fail dr_routing_config_ok with rc 1 under
+# BOTH the jq path and a python-only restricted PATH; a good config passes
+# both (positive control for the restricted PATH).
+jq '.flagship_models = "gemini-4-argon"' "$ROOT/routing.json" >"$TMP/bad-flagship.json"
+jq '.orchestrator.provider = 42' "$ROOT/routing.json" >"$TMP/bad-provider.json"
+NOPY="$TMP/nopy-bin"; mkdir -p "$NOPY"
+for t in python3 dirname; do ln -s "$(command -v "$t")" "$NOPY/$t"; done
+_schema_rc() { # <cfg> <jq|python>
+  local cfg="$1" mode="$2" rc=0
+  if [ "$mode" = "jq" ]; then
+    ROUTING_JSON="$cfg" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+  else
+    ROUTING_JSON="$cfg" PATH="$NOPY" "$(command -v bash)" -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+  fi
+  printf '%s' "$rc"
+}
+_good_jq="$(_schema_rc "$TMP/routing.json" jq)"
+_good_py="$(_schema_rc "$TMP/routing.json" python)"
+_flag_jq="$(_schema_rc "$TMP/bad-flagship.json" jq)"
+_flag_py="$(_schema_rc "$TMP/bad-flagship.json" python)"
+_prov_jq="$(_schema_rc "$TMP/bad-provider.json" jq)"
+_prov_py="$(_schema_rc "$TMP/bad-provider.json" python)"
+if [ "$_good_jq" = "0" ] && [ "$_good_py" = "0" ] && [ "$_flag_jq" = "1" ] && [ "$_flag_py" = "1" ] && [ "$_prov_jq" = "1" ] && [ "$_prov_py" = "1" ]; then
+  echo "ok: routing-schema-parity-jq-python"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-schema-parity-jq-python (good jq=$_good_jq py=$_good_py; flagship jq=$_flag_jq py=$_flag_py; provider jq=$_prov_jq py=$_prov_py)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
 # 18. hand-edited committed table section drifts from generated table.
 sed -i 's#| Build | opencode `build` | `opencode-go/muse-ember-1.1` high |#| Build | opencode `build` | `opencode-go/muse-spark-1.3-contributor` high |#' "$TMP/ROUTING.md"
 expect_fail "generated-table-drift" "routing table drift" "first difference"

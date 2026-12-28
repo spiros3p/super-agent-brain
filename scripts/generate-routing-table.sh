@@ -22,6 +22,7 @@ cd "$ROOT"
 
 python3 - "$@" <<'PY'
 import json
+import os
 import re
 import sys
 
@@ -68,13 +69,17 @@ def yml_field(path, key):
     return m.group(1) if m else ""
 
 
-cfg = load_json("routing.json")
+# Single resolution rule: ROUTING_JSON env overrides the config path,
+# else routing.json at the repo root (this script cd's there above) —
+# same rule as dispatch-rules.sh dr_routing_config_path.
+ROUTING_PATH = os.environ.get("ROUTING_JSON") or "routing.json"
+cfg = load_json(ROUTING_PATH)
 try:
     orch = cfg["orchestrator"]
     orch_slug = orch["provider"] + "/" + orch["model"]
     orch_variant = orch["variant"]
 except (KeyError, TypeError, AttributeError):
-    fail("routing.json: orchestrator{provider,model,variant} missing or malformed")
+    fail("%s: orchestrator{provider,model,variant} missing or malformed" % ROUTING_PATH)
 
 fb_prov = yml_field("dsh/models/orchestrator-fallback.yml", "provider")
 fb_model = yml_field("dsh/models/orchestrator-fallback.yml", "model")

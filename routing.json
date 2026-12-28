@@ -12,6 +12,9 @@
     "opencode-go",
     "nvidia"
   ],
+  "thinking_variant_models": [
+    "minimax-m3.1-flash"
+  ],
   "smoke": {
     "provider": "opencode",
     "model": "deepseek-v4.1-flash-free"
