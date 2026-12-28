@@ -175,7 +175,8 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
 - Poll loop also checks `GET /api/session/{id}/permission` and
   `/api/session/{id}/form` (`data` arrays) each round. Any pending id
   aborts nonzero and prints session id + request ids. Remote never
-  auto-approves. Manual recovery: `POST
+  auto-approves. Manual recovery is direct API calls (e.g. curl; the
+  wrapper has no reply subcommand): `POST
   .../permission/{id}/reply` `{decision:once|always|reject}`, `POST
   .../form/{id}/reply` `{answer:{...}}`,
   `DELETE .../form/{id}?message=...`.

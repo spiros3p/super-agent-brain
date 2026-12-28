@@ -24,9 +24,10 @@ SESSION_FILE="$STATE/digest-session"
 OUT_DIR="$STATE/digests"
 LOCK_FILE="$STATE/digest.lock"
 PATCH="$ROOT/dsh/models/digest.yml"
-# Fallbacks when digest.yml is unreadable come from routing.json via
-# dispatch-rules.sh getters (fallback mirrors routing.json): orchestrator
-# provider / bare model id / variant.
+# When digest.yml is unreadable, fields come from routing.json via
+# dispatch-rules.sh getters: orchestrator provider / bare model id /
+# variant (getters return empty on missing/malformed config; no
+# built-in fallback defaults).
 PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
 [ -n "$PATCH_PROVIDER" ] || PATCH_PROVIDER="$(dr_routing_orchestrator_provider)"
 PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"

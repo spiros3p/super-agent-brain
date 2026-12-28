@@ -796,7 +796,8 @@ export OPENCODE_MODEL="$MODEL"
 export OPENCODE_VARIANT="${VARIANT:--}"
 export OPENCODE_TICKET="$TICKET"
 # Orchestrator slug/variant from routing.json (single home; dispatch-rules.sh
-# getters degrade to built-in fallback defaults mirroring routing.json).
+# getters return empty on missing/malformed config — no built-in fallback
+# defaults; check-model-routing.sh fails closed on bad config).
 OPENCODE_ORCHESTRATOR_MODEL="$(dr_routing_orchestrator_model)"
 export OPENCODE_ORCHESTRATOR_MODEL
 OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"

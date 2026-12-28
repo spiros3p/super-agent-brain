@@ -177,8 +177,9 @@ notes:
     Never loops forever.
     Each poll also checks GET /api/session/{id}/permission and
     /api/session/{id}/form: any pending data id aborts nonzero and
-    prints the session id plus request ids (reply manually via the reply
-    endpoints; remote never auto-approves).
+    prints the session id plus request ids (reply manually via direct
+    API calls to the reply endpoints, e.g. curl; the wrapper offers no
+    reply subcommand and remote never auto-approves).
   - Machine final line (gated sessions only: fetch, main-dir prep,
     finish): the last non-empty line of the reply (trailing blank/CR-only
     lines ignored) must be exactly

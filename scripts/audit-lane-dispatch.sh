@@ -15,8 +15,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/ledger-lib.sh"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # Flagship patterns from routing.json (single home), lowercased |-joined
-# for awk substring checks; dispatch-rules.sh getter degrades to the
-# built-in fallback mirroring routing.json when the file is unavailable.
+# for awk substring checks; dispatch-rules.sh getters return empty on
+# missing/malformed config (no built-in fallback defaults — the checker
+# fails closed on bad config).
 FLAGSHIP_PATS="$(dr_routing_flagship_models | tr '[:upper:]' '[:lower:]' | tr ' ' '|')"
 LOG=""; EXTRA_REPOS=""
 while [ "$#" -gt 0 ]; do

@@ -59,9 +59,9 @@ DEF_PROV="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$ORCH_YML" 2>/dev/
 DEF_MOD="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
 DEF_EFF="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
 # Orchestrator slug resolution: env > routing.json (single home) > dsh
-# orchestrator.yml > built-in fallback via dispatch-rules.sh getter
-# (fallback mirrors routing.json). Raw reads distinguish config-absent
-# (fall through to yml) from config-present.
+# orchestrator.yml > dispatch-rules.sh getter (returns empty on
+# missing/malformed config; no built-in fallback defaults). Raw reads
+# distinguish config-absent (fall through to yml) from config-present.
 _dr_routing_raw '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""'
 _RP="$_DR_ROUTING_VALUE"
 _dr_routing_raw '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""'

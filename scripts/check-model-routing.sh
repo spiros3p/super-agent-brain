@@ -97,6 +97,10 @@ done
 
 # routing.json orchestrator must MATCH the dsh orchestrator seat config
 # (dsh/models/orchestrator.yml stays the seat file; routing.json mirrors it).
+# An orchestrator slug change therefore edits BOTH routing.json AND
+# dsh/models/orchestrator.yml to match, then regenerates the ROUTING
+# table. Getters return empty on missing/malformed routing.json and this
+# checker fails closed.
 if [ -f dsh/models/orchestrator.yml ]; then
   _orch_prov="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"
   _orch_model="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"

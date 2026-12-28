@@ -2,7 +2,7 @@
 
 > **Default rule: predictable cost, zero surprise API spend.** Default template uses OpenCode Go Plus, free OpenCode Zen, free NVIDIA NIM endpoints. During `SETUP.md`, keep defaults or customize harnesses, providers, per-lane models.
 
-> **Routing config single home**: `routing.json` (repo root) holds the orchestrator slug, verified-minimal model, flagship patterns, allowed providers, `thinking_variant_models` (required non-empty arrays: `flagship_models`, `allowed_providers`, `thinking_variant_models`) and the free smoke exception. Scripts read it (one jq if present, else python3, call per process; no fallback defaults); `scripts/check-model-routing.sh` fails closed when it is missing/malformed. The routing table below is generated — regenerate with `bash scripts/generate-routing-table.sh --write` after editing lane files or `routing.json`.
+> **Routing config single home**: `routing.json` (repo root) holds the orchestrator slug, verified-minimal model, flagship patterns, allowed providers, `thinking_variant_models` (required non-empty arrays: `flagship_models`, `allowed_providers`, `thinking_variant_models`) and the free smoke exception. Scripts read it (one jq if present, else python3, call per process; getters return empty on missing/malformed config, no fallback defaults); `scripts/check-model-routing.sh` fails closed when it is missing/malformed. An orchestrator slug change edits `routing.json` AND `dsh/models/orchestrator.yml` to match (two-file mirror, equality enforced by the checker). The routing table below is generated — regenerate with `bash scripts/generate-routing-table.sh --write` after editing lane files or `routing.json`.
 
 ## Seats (Harnesses)
 

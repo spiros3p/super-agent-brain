@@ -322,6 +322,40 @@ case "$rc" in
 esac
 hasnt "real-root-no-usage-fail" "$TMP/err" "state-audit: FAIL"
 
+# 20. Generations: bogus lane only in .1.gz flagged with gz file ref;
+#     clean current file does not mask it.
+FIX="$TMP/root20"; make_root "$FIX"; ST="$TMP/state20"; make_state "$ST"
+printf '%s\n' "$DLOG_HEADER" >"$ST/dispatch-log.tsv"
+{ printf '%s\n' "$DLOG_HEADER"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$RECENT" "2026-01-01T00:00:00Z" nope-lane build m v t-gz build "" platform /ws LOW
+} | gzip -c >"$ST/dispatch-log.tsv.1.gz"
+run_audit "$FIX" "$ST"
+check "gz1-unknown-lane-exit" "$rc" "1"
+has "gz1-unknown-lane-finding" "$TMP/out" "FINDING unknown-lane lane=nope-lane"
+has "gz1-unknown-lane-file" "$TMP/out" "ticket=t-gz line=2 file=dispatch-log.tsv.1.gz"
+
+# 21. Generations: malformed row only in .2.gz flagged with gz file ref.
+FIX="$TMP/root21"; make_root "$FIX"; ST="$TMP/state21"; make_state "$ST"
+printf '%s\n' "$DLOG_HEADER" >"$ST/dispatch-log.tsv"
+{ printf '%s\n' "$DLOG_HEADER"
+  printf '123\t2026-01-01T00:00:00Z\tbuild\n'
+} | gzip -c >"$ST/dispatch-log.tsv.2.gz"
+run_audit "$FIX" "$ST"
+check "gz2-malformed-exit" "$rc" "1"
+has "gz2-malformed-finding" "$TMP/out" "FINDING malformed-row dispatch-log.tsv.2.gz line=2 cols=3"
+
+# 22. Generations: current file absent but .1.gz present is still audited.
+FIX="$TMP/root22"; make_root "$FIX"; ST="$TMP/state22"; make_state "$ST"
+{ printf '%s\n' "$DLOG_HEADER"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$RECENT" "2026-01-01T00:00:00Z" nope-lane build m v t-gzonly build "" platform /ws LOW
+} | gzip -c >"$ST/dispatch-log.tsv.1.gz"
+run_audit "$FIX" "$ST"
+check "gzonly-unknown-lane-exit" "$rc" "1"
+has "gzonly-unknown-lane-finding" "$TMP/out" "FINDING unknown-lane lane=nope-lane"
+has "gzonly-unknown-lane-file" "$TMP/out" "ticket=t-gzonly line=2 file=dispatch-log.tsv.1.gz"
+
 if [ "$fail" -gt 0 ]; then
   echo "state-audit.test: $fail FAIL, $pass pass"
   exit 1
