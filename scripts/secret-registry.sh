@@ -11,38 +11,97 @@
 #     ticket's rows. Missing registry = passthrough unchanged, exit 0.
 #     Replacement is the literal "[REDACTED]" + its JSON-escaped form,
 #     longest first, awk index()/substr only (never regex/glob on raw value); stage failure = empty stdout + exit 64.
+#   secret-registry.sh encrypt
+#     Migrate plaintext secrets.tsv -> secrets.tsv.enc (see below), then
+#     remove the plaintext with rm. Idempotent no-op if .enc exists;
+#     "nothing to encrypt" pass if neither file exists.
+#   secret-registry.sh rekey --keyfile <new-keyfile>
+#     Decrypt with the current registry key, re-encrypt with the key
+#     material read from <new-keyfile>, verify, then write that material
+#     to registry.key (0600). Failure leaves the original .enc intact.
 # State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec} (same as
 # opencode-exec.sh); registry <state>/secrets.tsv, always mode 0600,
 # flock-guarded append (secrets.lock sibling, like record-verdict.sh).
+# Encrypted mode: if <state>/secrets.tsv.enc exists the registry is
+# encrypted at rest (openssl enc AES-256-CBC, -pbkdf2 -iter 200000 -salt,
+# pass via -pass file:<keyfile>, never argv; requires OpenSSL >= 1.1.1).
+# Keyfile: ${XDG_CONFIG_HOME:-$HOME/.config}/<slug>/registry.key, slug via
+# conf-lib workspace_slug mirroring gh-agent.env resolution (WORKSPACE_SLUG
+# env wins). Keyfile creation is an OPERATOR action: this tool never
+# creates it silently; missing keyfile/openssl in encrypted mode dies 64
+# with creation instructions (add and redact alike). Without a .enc file
+# the tool stays in plaintext legacy mode (existing behavior; WARN on
+# stderr if openssl is absent). add decrypts to a mktemp under the flock,
+# appends, re-encrypts to a temp, and atomically mv's over the .enc;
+# redact decrypts to a temp and never writes plaintext to the registry
+# path (decrypt failure = fail-closed die 64, empty stdout).
 # NEVER prints secret values: stdout/stderr/errors carry counts/names only.
-# KNOWN GAPS (by design, out of scope):
+# KNOWN GAPS (honest threat model):
+# - Encryption protects backups/copies of the state dir and accidental
+#   inclusion of secrets.tsv.enc; it does NOT stop a same-UID attacker,
+#   who can read the keyfile.
+# - openssl enc is unauthenticated (no MAC): tampering yields garbage
+#   plaintext (rows the parser skips) or a decrypt failure (fail-closed
+#   die 64) -- there is no tamper detection guarantee.
 # - Session storage at rest: opencode-exec.sh post-run sweep redacts text
 #   transcripts/logs under the per-ticket state dir (*.txt *.md *.jsonl
 #   *.log, --all, temp+mv) and the ticket dir is 0700; remaining gap =
-#   sqlite/open session DB files (.db etc.) excluded from the sweep —
+#   sqlite/open session DB files (.db etc.) excluded from the sweep --
 #   protected by 0700 dir + gitignored state ONLY, not content-redacted.
-# - The registry itself is plaintext at rest (0600, gitignored state dir);
-#   anyone who can read it owns the secrets.
+# - Plaintext legacy mode (no .enc) is the pre-B1 behavior: 0600 +
+#   gitignored state ONLY; run `encrypt` to migrate (doctor WARNs).
 set -Eeuo pipefail
 trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=conf-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/conf-lib.sh"
 STATE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 REG="$STATE/secrets.tsv"
+REG_ENC="$STATE/secrets.tsv.enc"
 LOCK="$STATE/secrets.lock"
 
-TMP_A=""; TMP_B=""; TMP_C=""; TMP_D=""; TMP_E=""
+TMP_A=""; TMP_B=""; TMP_C=""; TMP_D=""; TMP_E=""; TMP_F=""; TMP_G=""; TMP_H=""
 cleanup() {
   [ -z "${TMP_A:-}" ] || rm -f "$TMP_A"
   [ -z "${TMP_B:-}" ] || rm -f "$TMP_B"
   [ -z "${TMP_C:-}" ] || rm -f "$TMP_C"
   [ -z "${TMP_D:-}" ] || rm -f "$TMP_D"
   [ -z "${TMP_E:-}" ] || rm -f "$TMP_E"
+  [ -z "${TMP_F:-}" ] || rm -f "$TMP_F"
+  [ -z "${TMP_G:-}" ] || rm -f "$TMP_G"
+  [ -z "${TMP_H:-}" ] || rm -f "$TMP_H"
 }
 trap cleanup 0
 
 die() { echo "secret-registry: $*" >&2; exit 64; }
+registry_keyfile() { # stdout: <config-home>/<slug>/registry.key
+  local _slug="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
+  printf '%s/%s/registry.key' "${XDG_CONFIG_HOME:-$HOME/.config}" "$_slug"
+}
+die_enc_setup() { # <why> <keyfile>
+  die "encrypted registry: $1; create the keyfile (operator action, tooling never creates it): mkdir -p \"$(dirname "$2")\" && openssl rand -hex 32 > \"$2\" && chmod 600 \"$2\" (requires openssl >= 1.1.1 for -pbkdf2)"
+}
+require_openssl_keyfile() { # <keyfile>
+  command -v openssl >/dev/null 2>&1 || die_enc_setup "openssl missing on PATH" "$1"
+  if [ ! -r "$1" ] || [ ! -s "$1" ]; then die_enc_setup "keyfile missing/unreadable/empty at $1" "$1"; fi
+}
+encrypt_file() { # <plain> <enc-out> <keyfile>
+  openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$1" -out "$2" -pass "file:$3" 2>/dev/null
+}
+decrypt_file() { # <enc-in> <plain-out> <keyfile>
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$1" -out "$2" -pass "file:$3" 2>/dev/null
+}
+lock_registry() {
+  command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot lock secret registry"
+  mkdir -p "$STATE" || die "cannot create state dir $STATE"
+  exec 9>"$LOCK" || die "cannot open secrets lock"
+  flock 9 || die "cannot lock secret registry"
+}
+row_count() { awk 'END{print NR+0}' "$1"; }
 no_ctrl() { # <name> <value>: reject tab/CR/LF (TSV integrity)
   case "$2" in
     *"$(printf '\t')"*|*"$(printf '\r')"*|*"
@@ -60,7 +119,7 @@ cmd_add() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; TICKET="$2"; shift 2 ;;
-      -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -80,17 +139,33 @@ cmd_add() {
   [ "${#VALUE}" -ge 8 ] || die "secret value must be at least 8 characters"
   no_ctrl "secret value" "$VALUE"
 
-  command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot lock secret registry"
-  mkdir -p "$STATE" || die "cannot create state dir $STATE"
-  exec 9>"$LOCK" || die "cannot open secrets lock"
-  flock 9 || die "cannot lock secret registry"
+  lock_registry
+  if [ -f "$REG_ENC" ]; then
+    KEYFILE_PATH="$(registry_keyfile)"
+    require_openssl_keyfile "$KEYFILE_PATH"
+    TMP_F="$(mktemp "$STATE/.secrets-enc.XXXXXX")" || die "cannot create temp file"
+    decrypt_file "$REG_ENC" "$TMP_F" "$KEYFILE_PATH" || die "cannot decrypt encrypted registry (keyfile $KEYFILE_PATH); registry unchanged"
+    printf '%s\t%s\t%s\n' "$(date +%s)" "$TICKET" "$VALUE" >>"$TMP_F" || die "cannot append to secret registry"
+    _count="$(row_count "$TMP_F")"
+    TMP_G="$(mktemp "$STATE/.secrets-enc.XXXXXX")" || die "cannot create temp file"
+    encrypt_file "$TMP_F" "$TMP_G" "$KEYFILE_PATH" || die "cannot encrypt secret registry; registry unchanged"
+    chmod 0600 "$TMP_G" || die "cannot chmod secret registry"
+    mv "$TMP_G" "$REG_ENC" || die "cannot install encrypted secret registry"
+    TMP_G=""
+    chmod 0600 "$REG_ENC" || die "cannot chmod secret registry"
+    rm -f "$TMP_F"; TMP_F=""
+    echo "secret-registry: added secret for ticket $TICKET (registry rows: $_count)" >&2
+    return 0
+  fi
+  # Plaintext legacy mode: works without openssl, but say so loudly.
+  command -v openssl >/dev/null 2>&1 || echo "secret-registry: WARN: openssl not found; registry stays plaintext (run 'secret-registry.sh encrypt' with openssl >= 1.1.1 installed to encrypt it)" >&2
   # Tighten BEFORE any append (umask 077 covers only new files): a
   # pre-existing loose-mode registry is 0600 before a secret lands in it.
   touch "$REG" || die "cannot create secret registry"
   chmod 0600 "$REG" || die "cannot chmod secret registry"
   printf '%s\t%s\t%s\n' "$(date +%s)" "$TICKET" "$VALUE" >>"$REG" || die "cannot append to secret registry"
   chmod 0600 "$REG" || die "cannot chmod secret registry"
-  _count="$(awk 'END{print NR+0}' "$REG")"
+  _count="$(row_count "$REG")"
   echo "secret-registry: added secret for ticket $TICKET (registry rows: $_count)" >&2
 }
 
@@ -100,7 +175,7 @@ cmd_redact() {
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; FILTER="$2"; SAW_TICKET=1; shift 2 ;;
       --all) ALL=1; SAW_ALL=1; shift ;;
-      -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -108,7 +183,22 @@ cmd_redact() {
   if [ "$SAW_TICKET" = "0" ] && [ "$SAW_ALL" = "0" ]; then ALL=1; fi
   # Missing registry = passthrough, detected explicitly BEFORE the
   # pipeline: empty stage output must never be read as "no rows".
-  [ -f "$REG" ] || { cat; exit 0; }
+  # Encrypted mode (.enc present) decrypts to a temp under the 077 umask;
+  # plaintext is NEVER written to the registry path. Any crypto failure
+  # dies 64 fail-closed (nothing reaches stdout).
+  REG_SRC=""
+  if [ -f "$REG_ENC" ]; then
+    KEYFILE_PATH="$(registry_keyfile)"
+    require_openssl_keyfile "$KEYFILE_PATH"
+    TMP_F="$(mktemp "$STATE/.secrets-dec.XXXXXX")" || die "cannot create temp file"
+    decrypt_file "$REG_ENC" "$TMP_F" "$KEYFILE_PATH" || die "redact failed: cannot decrypt encrypted registry"
+    REG_SRC="$TMP_F"
+  elif [ -f "$REG" ]; then
+    command -v openssl >/dev/null 2>&1 || echo "secret-registry: WARN: openssl not found; registry is plaintext" >&2
+    REG_SRC="$REG"
+  else
+    cat; exit 0
+  fi
 
   # Deduped matching values, longest first (overlap-safe). sh has no
   # pipefail, so run awk|sort|cut as sequential stages to temp files,
@@ -144,7 +234,7 @@ cmd_redact() {
       emit(v)
       e = json_escape(v)
       if (e != v) emit(e)
-    }' "$REG" >"$TMP_D" || die "redact failed: registry scan stage"
+    }' "$REG_SRC" >"$TMP_D" || die "redact failed: registry scan stage"
   sort -t "$(printf '\t')" -k1,1nr "$TMP_D" >"$TMP_E" || die "redact failed: sort stage"
   cut -f2- "$TMP_E" >"$TMP_A" || die "redact failed: cut stage"
   if [ ! -s "$TMP_A" ]; then cat; exit 0; fi
@@ -177,11 +267,100 @@ cmd_redact() {
   cat "$TMP_B" || die "redact failed: cannot write output"
 }
 
-[ "$#" -ge 1 ] || die "subcommand is required (add|redact)"
+cmd_encrypt() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      *) die "unknown arg $1" ;;
+    esac
+  done
+  if [ -f "$REG_ENC" ]; then
+    echo "secret-registry: already encrypted ($REG_ENC); nothing to do" >&2
+    return 0
+  fi
+  if [ ! -f "$REG" ]; then
+    echo "secret-registry: nothing to encrypt (no plaintext registry at $REG)" >&2
+    return 0
+  fi
+  lock_registry
+  if [ -f "$REG_ENC" ]; then
+    echo "secret-registry: already encrypted ($REG_ENC); nothing to do" >&2
+    return 0
+  fi
+  [ -f "$REG" ] || { echo "secret-registry: nothing to encrypt (no plaintext registry at $REG)" >&2; return 0; }
+  KEYFILE_PATH="$(registry_keyfile)"
+  require_openssl_keyfile "$KEYFILE_PATH"
+  _before="$(row_count "$REG")"
+  TMP_F="$(mktemp "$STATE/.secrets-enc.XXXXXX")" || die "cannot create temp file"
+  TMP_G="$(mktemp "$STATE/.secrets-dec.XXXXXX")" || die "cannot create temp file"
+  encrypt_file "$REG" "$TMP_F" "$KEYFILE_PATH" || die "encrypt failed: cannot encrypt registry; plaintext registry kept"
+  chmod 0600 "$TMP_F" || die "cannot chmod encrypted registry"
+  decrypt_file "$TMP_F" "$TMP_G" "$KEYFILE_PATH" || die "encrypt verify failed: cannot decrypt; plaintext registry kept"
+  _after="$(row_count "$TMP_G")"
+  if [ "$_before" != "$_after" ] || ! cmp -s "$REG" "$TMP_G"; then
+    die "encrypt verify failed (row count/content mismatch); plaintext registry kept"
+  fi
+  rm -f "$TMP_G"; TMP_G=""
+  mv "$TMP_F" "$REG_ENC" || die "encrypt failed: cannot install encrypted registry; plaintext registry kept"
+  TMP_F=""
+  chmod 0600 "$REG_ENC" || die "cannot chmod encrypted registry"
+  rm -f "$REG" || die "encrypted registry installed but plaintext $REG could not be removed; remove it manually"
+  echo "secret-registry: encrypted registry ($_before rows) to $REG_ENC; removed plaintext $REG with rm (unlink: blocks may remain until overwritten)" >&2
+}
+
+cmd_rekey() {
+  NEW_KEYFILE=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --keyfile) [ $# -ge 2 ] || die "--keyfile needs a value"; NEW_KEYFILE="$2"; shift 2 ;;
+      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      *) die "unknown arg $1" ;;
+    esac
+  done
+  [ -n "$NEW_KEYFILE" ] || die "--keyfile <new-keyfile> is required"
+  [ -f "$REG_ENC" ] || die "rekey requires an encrypted registry ($REG_ENC); run 'encrypt' first"
+  if [ ! -r "$NEW_KEYFILE" ] || [ ! -s "$NEW_KEYFILE" ]; then die "new keyfile missing/unreadable/empty: $NEW_KEYFILE"; fi
+  KEYFILE_PATH="$(registry_keyfile)"
+  lock_registry
+  [ -f "$REG_ENC" ] || die "rekey requires an encrypted registry ($REG_ENC); run 'encrypt' first"
+  require_openssl_keyfile "$KEYFILE_PATH"
+  TMP_F="$(mktemp "$STATE/.secrets-dec.XXXXXX")" || die "cannot create temp file"
+  TMP_G="$(mktemp "$STATE/.secrets-enc.XXXXXX")" || die "cannot create temp file"
+  TMP_H="$(mktemp "$STATE/.secrets-dec.XXXXXX")" || die "cannot create temp file"
+  decrypt_file "$REG_ENC" "$TMP_F" "$KEYFILE_PATH" || die "rekey failed: cannot decrypt with current keyfile; original encrypted registry intact"
+  _before="$(row_count "$TMP_F")"
+  encrypt_file "$TMP_F" "$TMP_G" "$NEW_KEYFILE" || die "rekey failed: cannot encrypt with new keyfile; original encrypted registry intact"
+  chmod 0600 "$TMP_G" || die "cannot chmod encrypted registry"
+  decrypt_file "$TMP_G" "$TMP_H" "$NEW_KEYFILE" || die "rekey verify failed: cannot decrypt with new keyfile; original encrypted registry intact"
+  _after="$(row_count "$TMP_H")"
+  if [ "$_before" != "$_after" ] || ! cmp -s "$TMP_F" "$TMP_H"; then
+    die "rekey verify failed (row count/content mismatch); original encrypted registry intact"
+  fi
+  rm -f "$TMP_H"; TMP_H=""
+  mv "$TMP_G" "$REG_ENC" || die "rekey failed: cannot install re-encrypted registry; original encrypted registry intact"
+  TMP_G=""
+  chmod 0600 "$REG_ENC" || die "cannot chmod encrypted registry"
+  # Only now that the new .enc is installed + verified: write the new key
+  # material to registry.key (temp in the same dir + mv, mode 0600).
+  _keydir="$(dirname "$KEYFILE_PATH")"
+  mkdir -p "$_keydir" || die "rekey: registry re-encrypted but cannot create keyfile dir $_keydir; install the new keyfile at $KEYFILE_PATH manually"
+  TMP_G="$(mktemp "$_keydir/.registry.key.XXXXXX")" || die "rekey: registry re-encrypted but cannot write new keyfile; install it at $KEYFILE_PATH manually"
+  cat "$NEW_KEYFILE" >"$TMP_G" || die "rekey: registry re-encrypted but cannot write new keyfile; install it at $KEYFILE_PATH manually"
+  chmod 0600 "$TMP_G" || die "cannot chmod keyfile"
+  mv "$TMP_G" "$KEYFILE_PATH" || die "rekey: registry re-encrypted but cannot install new keyfile at $KEYFILE_PATH; install it manually"
+  TMP_G=""
+  chmod 0600 "$KEYFILE_PATH" || die "cannot chmod keyfile"
+  rm -f "$TMP_F"; TMP_F=""
+  echo "secret-registry: rekeyed encrypted registry ($_before rows) to new keyfile $KEYFILE_PATH" >&2
+}
+
+[ "$#" -ge 1 ] || die "subcommand is required (add|redact|encrypt|rekey)"
 SUB="$1"; shift
 case "$SUB" in
   add) cmd_add "$@" ;;
   redact) cmd_redact "$@" ;;
-  -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
-  *) die "unknown subcommand $SUB (want add|redact)" ;;
+  encrypt) cmd_encrypt "$@" ;;
+  rekey) cmd_rekey "$@" ;;
+  -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+  *) die "unknown subcommand $SUB (want add|redact|encrypt|rekey)" ;;
 esac

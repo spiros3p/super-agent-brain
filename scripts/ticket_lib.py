@@ -44,13 +44,49 @@ FIELDS = [
 HEADER = "| " + " | ".join(FIELDS) + " |\n|" + "---|" * len(FIELDS) + "\n"
 
 
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    """Parse an env file as data (mirror of scripts/env-lib.sh load_env_file).
+
+    Canonical rules (see env-lib.sh header): skip blank/leading-space and
+    comment lines; strip one optional "export " prefix; key must match
+    ^[A-Za-z_][A-Za-z0-9_]*$; split at the first '=' only; strip one
+    trailing CR; strip one matching outer quote layer iff first+last chars
+    match (unbalanced quotes stay literal); reject values containing "$("
+    or a backtick (literal dollars and ${...} text pass unexpanded).
+    First occurrence of a key wins (setdefault precedence preserved).
+    Raises ValueError naming line number + key only, never the value.
+    Caller decides whether a missing file is ok (see _load_file).
+    """
+    parsed: dict[str, str] = {}
+    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line or line[0] in (" ", "\t") or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        if "=" not in line:
+            raise ValueError(f"env file {path} line {lineno}: missing '=' (no key)")
+        key, value = line.split("=", 1)
+        if not _ENV_KEY_RE.match(key):
+            raise ValueError(f"env file {path} line {lineno}: invalid key {key!r}")
+        if "$(" in value or "`" in value:
+            raise ValueError(
+                f"env file {path} line {lineno}: key {key}: "
+                "value contains command substitution or backtick"
+            )
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key not in parsed:
+            parsed[key] = value
+    return parsed
+
+
 def _load_file(path: Path) -> None:
     if path.exists():
-        for raw in path.read_text().splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
+        for key, value in _parse_env_file(path).items():
             os.environ.setdefault(key, value)
 
 
@@ -62,18 +98,9 @@ def _read_notify_token() -> str:
     token = os.environ.get("NOTIFY_TOKEN", "") or os.environ.get("WM_NOTIFY_TOKEN", "")
     if token:
         return token
-    try:
-        text = WINDMILL_ENV.read_text()
-    except OSError:
+    if not WINDMILL_ENV.exists():
         return ""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        if key.strip() == "WM_NOTIFY_TOKEN":
-            return value.strip()
-    return ""
+    return _parse_env_file(WINDMILL_ENV).get("WM_NOTIFY_TOKEN", "")
 
 
 def now() -> datetime:

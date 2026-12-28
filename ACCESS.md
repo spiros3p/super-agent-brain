@@ -21,6 +21,8 @@ Answer first: owner keeps production, secrets, DNS/CDN, server root access. Agen
 - **Production read-only access** (when granted): read-only, scoped; orchestrator-only custody, store separately from executor-accessible files; inventory record scope + rotation date. Build, designer, tester get zero production credentials (dev/staging only).
 - **Notification / webhook credentials** (optional): store in `~/.config/<workspace-slug>/agent.env` (`chmod 600`) for `NOTIFY_WEBHOOK_URL` / `NOTIFY_TOKEN`. For Windmill notify, set script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env` (`chmod 600`); never use broad `WM_AGENT_TOKEN` for notification runs.
 - **Remote runner password** (optional): store in `~/.config/<workspace-slug>/opencode-runner.env` (`chmod 600`). Pass to `curl` via stdin only (`curl -K -`), never argv.
+- **Secret registry keyfile** (when the registry is encrypted at rest): operator-created at `~/.config/<workspace-slug>/registry.key` (`chmod 600`, e.g. `openssl rand -hex 32`); `scripts/secret-registry.sh` never creates it silently and dies 64 without it in encrypted mode — migrate with `scripts/secret-registry.sh encrypt`, rotate with `rekey --keyfile <new-keyfile>`.
+- Registry encryption protects backups/copies of the state dir and accidental inclusion only: a same-UID reader can read the keyfile, and openssl `enc` is unauthenticated (no MAC); plaintext legacy registries (`secrets.tsv` without `.enc`) are `doctor.sh`-WARNed until migrated.
 
 ## Owner-only actions
 

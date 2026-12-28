@@ -161,6 +161,132 @@ assert_present record-verdict-redact-fail-msg 'secret redaction failed' "$TMP/rv
 check record-verdict-redact-fail-row-count "$(wc -l <"$RV_STATE/verdicts.tsv" | tr -d ' ')" "$_rv_rows_before"
 assert_absent record-verdict-redact-fail-no-row 'tick-rv-fail' "$RV_STATE/verdicts.tsv"
 
+# 15. B1 encrypt roundtrip: plaintext add -> encrypt -> redact redacts ->
+#     plaintext gone; encrypt idempotent; neither-file is a pass.
+ENC_STATE="$TMP/enc-state"; mkdir -p "$ENC_STATE"
+XDG_CFG="$TMP/xdg"; mkdir -p "$XDG_CFG/regtest"
+printf '%s\n' 'fixture-key-material-1' >"$XDG_CFG/regtest/registry.key"; chmod 600 "$XDG_CFG/regtest/registry.key"
+printf '%s\n' 'enc-secret-alpha-1' | OPENCODE_EXEC_STATE="$ENC_STATE" bash "$SR" add --ticket enc-a >/dev/null 2>&1
+rc=0
+OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >"$TMP/enc-out" 2>"$TMP/enc-err" || rc=$?
+check encrypt-exit "$rc" "0"
+if [ ! -e "$ENC_STATE/secrets.tsv" ]; then pass=$((pass+1)); printf 'ok   %s\n' "encrypt-plaintext-gone"; else fail=$((fail+1)); printf 'FAIL %s\n' "encrypt-plaintext-gone"; fi
+check encrypt-mode "$(stat -c '%a' "$ENC_STATE/secrets.tsv.enc")" "600"
+assert_present encrypt-rm-note 'removed plaintext' "$TMP/enc-err"
+assert_present encrypt-rm-word 'rm (unlink' "$TMP/enc-err"
+out="$(printf 'x enc-secret-alpha-1 y\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
+check encrypt-redact-still-works "$out" 'x [REDACTED] y'
+assert_absent encrypt-ciphertext-no-secret 'enc-secret-alpha-1' "$ENC_STATE/secrets.tsv.enc"
+rc=0
+OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >"$TMP/enc2-out" 2>"$TMP/enc2-err" || rc=$?
+check encrypt-idempotent-exit "$rc" "0"
+assert_present encrypt-idempotent-msg 'already encrypted' "$TMP/enc2-err"
+rc=0
+OPENCODE_EXEC_STATE="$TMP/empty-state" XDG_CONFIG_HOME="$TMP/xdg-nowhere" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >"$TMP/enc3-out" 2>"$TMP/enc3-err" || rc=$?
+check encrypt-nothing-exit "$rc" "0"
+assert_present encrypt-nothing-msg 'nothing to encrypt' "$TMP/enc3-err"
+
+# 16. Encrypted-mode add + redact (keyfile fixture, plaintext never returns).
+printf '%s\n' 'enc-secret-beta-22' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" add --ticket enc-b >"$TMP/encadd-out" 2>"$TMP/encadd-err" || rc=$?
+check enc-add-exit "$rc" "0"
+assert_absent enc-add-no-secret 'enc-secret-beta-22' "$TMP/encadd-out"
+assert_absent enc-add-err-no-secret 'enc-secret-beta-22' "$TMP/encadd-err"
+if [ ! -e "$ENC_STATE/secrets.tsv" ]; then pass=$((pass+1)); printf 'ok   %s\n' "enc-add-no-plaintext"; else fail=$((fail+1)); printf 'FAIL %s\n' "enc-add-no-plaintext"; fi
+out="$(printf 'enc-secret-alpha-1 enc-secret-beta-22\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
+check enc-redact-both "$out" '[REDACTED] [REDACTED]'
+
+# 17. Missing keyfile in encrypted mode: die 64 on BOTH add and redact.
+rc=0
+printf '%s\n' 'enc-secret-gamma-3' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$TMP/xdg-missing" WORKSPACE_SLUG=regtest \
+  bash "$SR" add --ticket enc-c >"$TMP/mk-add-out" 2>"$TMP/mk-add-err" || rc=$?
+check missing-key-add-exit "$rc" "64"
+assert_present missing-key-add-msg 'keyfile missing' "$TMP/mk-add-err"
+check missing-key-add-stdout-empty "$(wc -c <"$TMP/mk-add-out" | tr -d ' ')" "0"
+rc=0
+printf 'enc-secret-alpha-1\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$TMP/xdg-missing" WORKSPACE_SLUG=regtest \
+  bash "$SR" redact --all >"$TMP/mk-red-out" 2>"$TMP/mk-red-err" || rc=$?
+check missing-key-redact-exit "$rc" "64"
+assert_present missing-key-redact-msg 'keyfile missing' "$TMP/mk-red-err"
+check missing-key-redact-stdout-empty "$(wc -c <"$TMP/mk-red-out" | tr -d ' ')" "0"
+
+# 17b. encrypt with missing keyfile: die 64, plaintext kept, no .enc.
+PLAIN2_STATE="$TMP/plain2-state"; mkdir -p "$PLAIN2_STATE"
+printf '%s\n' 'plain2-secret-999' | OPENCODE_EXEC_STATE="$PLAIN2_STATE" bash "$SR" add --ticket p2 >/dev/null 2>&1
+rc=0
+OPENCODE_EXEC_STATE="$PLAIN2_STATE" XDG_CONFIG_HOME="$TMP/xdg-missing" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >"$TMP/mk-enc-out" 2>"$TMP/mk-enc-err" || rc=$?
+check missing-key-encrypt-exit "$rc" "64"
+if [ -f "$PLAIN2_STATE/secrets.tsv" ] && [ ! -e "$PLAIN2_STATE/secrets.tsv.enc" ]; then pass=$((pass+1)); printf 'ok   %s\n' "missing-key-encrypt-keeps-plaintext"; else fail=$((fail+1)); printf 'FAIL %s\n' "missing-key-encrypt-keeps-plaintext"; fi
+
+# 18. openssl-absent PATH shim (restricted bin dir, no openssl symlink):
+#     encrypted mode dies 64; plaintext legacy works + WARNs.
+REAL_BASH_SR="$(command -v bash)"
+NOOSSL_BIN="$TMP/no-ossl-bin"; mkdir -p "$NOOSSL_BIN"
+for _tool in awk basename cat chmod cmp cp cut date dirname flock grep head mkdir mktemp mv od rm sed sort tail tr wc touch; do
+  _src="$(command -v "$_tool" || true)"
+  [ -n "$_src" ] && ln -s "$_src" "$NOOSSL_BIN/$_tool"
+done
+rc=0
+printf '%s\n' 'enc-secret-delta-4' | PATH="$NOOSSL_BIN" OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  "$REAL_BASH_SR" "$SR" add --ticket enc-d >"$TMP/noossl-add-out" 2>"$TMP/noossl-add-err" || rc=$?
+check no-openssl-enc-add-exit "$rc" "64"
+assert_present no-openssl-enc-add-msg 'openssl missing' "$TMP/noossl-add-err"
+rc=0
+printf 'enc-secret-alpha-1\n' | PATH="$NOOSSL_BIN" OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  "$REAL_BASH_SR" "$SR" redact --all >"$TMP/noossl-red-out" 2>"$TMP/noossl-red-err" || rc=$?
+check no-openssl-enc-redact-exit "$rc" "64"
+check no-openssl-enc-redact-stdout-empty "$(wc -c <"$TMP/noossl-red-out" | tr -d ' ')" "0"
+PLAIN3_STATE="$TMP/plain3-state"; mkdir -p "$PLAIN3_STATE"
+rc=0
+printf '%s\n' 'plain3-secret-888' | PATH="$NOOSSL_BIN" OPENCODE_EXEC_STATE="$PLAIN3_STATE" \
+  "$REAL_BASH_SR" "$SR" add --ticket p3 >"$TMP/noossl-plain-out" 2>"$TMP/noossl-plain-err" || rc=$?
+check no-openssl-plain-add-exit "$rc" "0"
+assert_present no-openssl-plain-warn 'WARN: openssl not found' "$TMP/noossl-plain-err"
+out="$(printf 'plain3-secret-888\n' | PATH="$NOOSSL_BIN" OPENCODE_EXEC_STATE="$PLAIN3_STATE" "$REAL_BASH_SR" "$SR" redact --all 2>/dev/null)"
+check no-openssl-plain-redact "$out" '[REDACTED]'
+
+# 19. rekey: missing new keyfile leaves .enc intact; success installs new
+#     key (0600) and redaction works under it; .enc bytes change.
+NEWKEY="$TMP/new.registry.key"
+printf '%s\n' 'fixture-key-material-2' >"$NEWKEY"; chmod 600 "$NEWKEY"
+cp "$ENC_STATE/secrets.tsv.enc" "$TMP/enc-before-rekey"
+rc=0
+OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" rekey --keyfile "$TMP/no-such-key" >"$TMP/rekey-bad-out" 2>"$TMP/rekey-bad-err" || rc=$?
+check rekey-missing-newkey-exit "$rc" "64"
+if cmp -s "$TMP/enc-before-rekey" "$ENC_STATE/secrets.tsv.enc"; then pass=$((pass+1)); printf 'ok   %s\n' "rekey-fail-enc-intact"; else fail=$((fail+1)); printf 'FAIL %s\n' "rekey-fail-enc-intact"; fi
+rc=0
+OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" rekey --keyfile "$NEWKEY" >"$TMP/rekey-out" 2>"$TMP/rekey-err" || rc=$?
+check rekey-exit "$rc" "0"
+if cmp -s "$TMP/enc-before-rekey" "$ENC_STATE/secrets.tsv.enc"; then fail=$((fail+1)); printf 'FAIL %s\n' "rekey-enc-changed"; else pass=$((pass+1)); printf 'ok   %s\n' "rekey-enc-changed"; fi
+assert_present rekey-key-installed 'fixture-key-material-2' "$XDG_CFG/regtest/registry.key"
+check rekey-key-mode "$(stat -c '%a' "$XDG_CFG/regtest/registry.key")" "600"
+if [ ! -e "$ENC_STATE/secrets.tsv" ]; then pass=$((pass+1)); printf 'ok   %s\n' "rekey-no-plaintext"; else fail=$((fail+1)); printf 'FAIL %s\n' "rekey-no-plaintext"; fi
+out="$(printf 'enc-secret-alpha-1 enc-secret-beta-22\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
+check rekey-redact-under-new-key "$out" '[REDACTED] [REDACTED]'
+
+# 20. Tamper (documented, detection NOT asserted): flip one ciphertext
+#     byte past the salt header. openssl enc is unauthenticated, so the
+#     defined behavior is: decrypt proceeds, garbage rows are skipped by
+#     the existing NF>=3 row parser, redact exits 0 (no crash). Padding
+#     lives in the untouched final block, so decryption succeeds here.
+python3 - "$ENC_STATE/secrets.tsv.enc" <<'PY'
+import sys
+p = sys.argv[1]
+b = bytearray(open(p, "rb").read())
+b[20] ^= 0xFF
+open(p, "wb").write(bytes(b))
+PY
+rc=0
+printf 'hello world\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" redact --all >"$TMP/tamper-out" 2>"$TMP/tamper-err" || rc=$?
+check tamper-no-crash-exit "$rc" "0"
+
 echo "---"
 echo "passed: $pass, failed expectations: $fail"
 [ "$fail" -eq 0 ]

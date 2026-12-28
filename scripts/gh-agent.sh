@@ -8,11 +8,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=env-lib.sh
+. "$SCRIPT_DIR/env-lib.sh"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 if [ -f "$ENV_FILE" ]; then
-  # shellcheck disable=SC1090
-  . "$ENV_FILE"
+  load_env_file "$ENV_FILE" || exit 1
   if [ -z "${GH_TOKEN:-}" ]; then
     echo "GH_TOKEN is empty in $ENV_FILE" >&2
     exit 1

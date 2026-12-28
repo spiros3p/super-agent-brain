@@ -60,6 +60,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/owner-confirm.sh"
 # shellcheck source=scripted-commit.sh
 . "$SCRIPT_DIR/scripted-commit.sh"
+# shellcheck source=env-lib.sh
+. "$SCRIPT_DIR/env-lib.sh"
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASE="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
 
@@ -428,10 +430,7 @@ load_password() {
   if [ -n "${OPENCODE_RUNNER_PASSWORD:-}" ]; then
     RUNNER_PASS="$OPENCODE_RUNNER_PASSWORD"
   elif [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
+    load_env_file "$ENV_FILE" || { echo "remote-opencode-exec: cannot parse $ENV_FILE as data" >&2; exit 2; }
     RUNNER_PASS="${OPENCODE_RUNNER_PASSWORD:-}"
   fi
   [ -n "$RUNNER_PASS" ] || {
