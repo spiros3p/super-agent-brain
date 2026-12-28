@@ -310,18 +310,25 @@ else
 fi
 
 # --- lock-FD inheritance kill tests -------------------------------------------
-# Parent holds the ledger lock and spawns a slow external child (gzip
-# during rotation / sqlite3 during indexing). SIGKILL the parent while
-# the child sleeps: the lock must be free immediately, even though the
-# orphaned child is still alive, because the child inherited no lock fd.
+# Parent holds every lock (repo/remote/slot/local + ledger) and spawns
+# a slow external child (gzip during rotation, sqlite3 during
+# indexing, sed via the sql-escape substitution, dirname via the db
+# path substitution). SIGKILL the parent while the child sleeps: every
+# lock must be free immediately, even though the orphaned child (and
+# any substitution shell waiting on it) is still alive, because
+# neither inherited a lock fd.
 mkdir -p "$TMP/killtest"
 cat >"$TMP/killtest/parent.sh" <<'EOF'
 #!/usr/bin/env bash
-# $1 = gzip|sqlite3, $2 = logfile
+# $1 = gzip|sqlite3|sed|dirname, $2 = logfile, $3 = other-locks dir
 . "$KILL_LIB"
+exec {REPO_LOCK_FD}>"$3/repo.lock"; ( flock "$REPO_LOCK_FD" ) || exit 1
+exec {REMOTE_LOCK_FD}>"$3/remote.lock"; ( flock "$REMOTE_LOCK_FD" ) || exit 1
+exec {REMOTE_SLOT_FD}>"$3/remote-slot.lock"; ( flock "$REMOTE_SLOT_FD" ) || exit 1
+exec {LOCAL_LOCK_FD}>"$3/local.lock"; ( flock "$LOCAL_LOCK_FD" ) || exit 1
 ledger_lock_acquire "$2" || exit 1
 if [ "$1" = "gzip" ]; then
-  _hdr="$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"
+  _hdr="$( ledger_close_lock_fds; printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"
   LEDGER_ROTATE_BYTES=200 ledger_rotate_if_needed "$2" "$_hdr" || exit 1
 else
   ledger_index_upsert "$2" killprobe build 1700000999 local || exit 1
@@ -338,21 +345,44 @@ exec sleep 30
 EOF
   chmod +x "$1/$2"
 }
-kill_probe_lock() { # <log>: 0 when the ledger lock is immediately acquirable
-  local _rc=0
-  timeout 3 bash -c '. "$1"; ledger_lock_acquire "$2" && ledger_lock_release' _ "$HERE/ledger-lib.sh" "$1" >/dev/null 2>&1 || _rc=$?
+kill_probe_all_locks() { # <log> <lockdir>: 0 when every lock is immediately flock-free
+  local _f _rc=0
+  for _f in "${1%/*}/dispatch-log.lock" "$2"/*.lock; do
+    [ -e "$_f" ] || continue
+    timeout 3 flock -n "$_f" true >/dev/null 2>&1 || _rc=$?
+  done
   return "$_rc"
 }
 run_kill_test() { # <name> <mode>
-  local _name="$1" _mode="$2" _dir _ready _pidf _ppid _tries _orphan _rc=0
-  _dir="$TMP/killtest/$_mode"
-  mkdir -p "$_dir"
+  local _name="$1" _mode="$2" _dir _ready _pidf _ppid _tries _orphan _rc=0 _lockdir
+  _dir="$TMP/killtest/$_mode"; _lockdir="$_dir/locks"
+  mkdir -p "$_dir" "$_lockdir"
   _ready="$_dir/ready"; _pidf="$_dir/pid"
   local _log="$_dir/dispatch-log.tsv"
   printf '%s\n' "$HDR12" >"$_log"
   printf 'x%.0s' $(seq 1 300) >>"$_log"
-  make_slow_stub "$_dir/bin" "$_mode" "$_ready" "$_pidf"
-  KILL_LIB="$HERE/ledger-lib.sh" PATH="$_dir/bin:$PATH" bash "$TMP/killtest/parent.sh" "$_mode" "$_log" >/dev/null 2>&1 &
+  if [ "$_mode" = "dirname" ]; then
+    # First dirname call (ledger_lock_acquire lockfile) delegates to
+    # the real binary so the ledger lock is held; later calls (db
+    # path in ledger_index_db_for, via the upsert's substitution)
+    # sleep, with every lock held.
+    local _real_dirname; _real_dirname="$(command -v dirname)"
+    mkdir -p "$_dir/bin"
+    cat >"$_dir/bin/dirname" <<EOF
+#!/usr/bin/env bash
+_c="$_dir/dirname-count"; _n=0
+[ -f "\$_c" ] && _n=\$(cat "\$_c")
+_n=\$((_n+1)); printf '%s\n' "\$_n" >"\$_c"
+if [ "\$_n" -eq 1 ]; then exec "$_real_dirname" "\$@"; fi
+printf '%s\n' "\$\$" >"$_pidf"
+: >"$_ready"
+exec sleep 30
+EOF
+    chmod +x "$_dir/bin/dirname"
+  else
+    make_slow_stub "$_dir/bin" "$_mode" "$_ready" "$_pidf"
+  fi
+  KILL_LIB="$HERE/ledger-lib.sh" PATH="$_dir/bin:$PATH" bash "$TMP/killtest/parent.sh" "$_mode" "$_log" "$_lockdir" >/dev/null 2>&1 &
   _ppid=$!
   _tries=0
   while [ ! -f "$_ready" ] && [ "$_tries" -lt 50 ]; do sleep 0.1; _tries=$((_tries+1)); done
@@ -363,14 +393,21 @@ run_kill_test() { # <name> <mode>
   fi
   kill -9 "$_ppid" || true
   wait "$_ppid" 2>/dev/null || true
-  kill_probe_lock "$_log" || _rc=$?
-  check_rc "$_name-lock-free-after-sigkill" "$_rc" "0"
   _orphan="$(cat "$_pidf" 2>/dev/null || true)"
+  if [ -n "$_orphan" ] && kill -0 "$_orphan" 2>/dev/null; then
+    ok "$_name-orphan-still-sleeps"
+  else
+    not_ok "$_name-orphan-still-sleeps"
+  fi
+  kill_probe_all_locks "$_log" "$_lockdir" || _rc=$?
+  check_rc "$_name-all-locks-free-after-sigkill" "$_rc" "0"
   [ -n "$_orphan" ] && kill "$_orphan" 2>/dev/null || true
   return 0
 }
 run_kill_test "kill-during-slow-gzip" gzip
 run_kill_test "kill-during-slow-sqlite3" sqlite3
+run_kill_test "kill-during-slow-sed" sed
+run_kill_test "kill-during-slow-dirname" dirname
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
