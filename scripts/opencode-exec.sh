@@ -821,8 +821,8 @@ if [ ! -f "$LOG_FILE" ]; then
 fi
 ledger_rotate_if_needed "$LOG_FILE" $'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk' \
   || die "dispatch ledger rotation failed for $LOG_FILE; refusing to append to oversized unrotated ledger"
-TS_EPOCH="$(date +%s)"
-TS_ISO="$(date -u +%FT%TZ)"
+TS_EPOCH="$(ledger_close_lock_fds; date +%s)"
+TS_ISO="$(ledger_close_lock_fds; date -u +%FT%TZ)"
 REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
 # Optional trailing columns (10/11/12): repo slug + main dir + brief risk
 # (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
@@ -835,7 +835,7 @@ else
 fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
-  | secret_redact_all >>"$LOG_FILE"
+  | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
 ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
 ledger_lock_release
 

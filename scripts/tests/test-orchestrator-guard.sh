@@ -79,6 +79,13 @@ expect_exit "merge-forged-state-ignored" 64 pat:"no build dispatch-log evidence 
   env -u GOVERNOR_ALLOW_TESTS OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
 expect_exit "merge-forged-state-testmode" 0 pat:ALLOW \
   env GOVERNOR_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
+# 6b3c. Rotated-only build row (B8): build evidence only in .1.gz allows merge.
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\trot-gov-1\tbuild\t-\n'
+} | gzip >"$OPENCODE_EXEC_STATE/dispatch-log.tsv.1.gz"
+expect_exit "merge-rotated-only-evidence" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action merge --ticket rot-gov-1
 # 6b4. transport without ticket denied at the evidence gate.
 expect_exit "transport-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action transport

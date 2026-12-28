@@ -200,7 +200,7 @@ done
 # refuses org/repo#0 and ...#issuecomment-0 'unverified format' with
 # zero gh calls (stub log stays empty); dispatch-guard refuses
 # org/repo#0 offline exit 64.
-cp "$HERE/owner-confirm.sh" "$HERE/dispatch-guard.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$TMP/scripts/"
+cp "$HERE/owner-confirm.sh" "$HERE/dispatch-guard.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/ledger-lib.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 printf '#!/usr/bin/env bash\necho "$@" >>"%s/gh-stub.log"\n' "$TMP" >"$TMP/gh-stub.sh"
 chmod +x "$TMP/gh-stub.sh"

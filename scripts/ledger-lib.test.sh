@@ -111,15 +111,37 @@ fi
 
 # --- index build/query correctness ------------------------------------------
 IDXLOG="$TMP/rot/dispatch-log.tsv"
-expect_rc "index-has-ticket-hit" 0 ledger_index_has_ticket "$IDXLOG" rot-3
+expect_rc "index-has-ticket-hit" 0 ledger_index_has_ticket "$IDXLOG" rot-8
 expect_rc "index-has-ticket-miss" 1 ledger_index_has_ticket "$IDXLOG" no-such-ticket
-expect_rc "index-has-role-lane-build" 0 ledger_index_has_role_lane "$IDXLOG" rot-3 build
-expect_rc "index-has-role-lane-wrong-role" 1 ledger_index_has_role_lane "$IDXLOG" rot-3 designer
-expect_rc "index-has-review-build-only-miss" 1 ledger_index_has_review "$IDXLOG" rot-3
+expect_rc "index-pruned-rotated-out-rot-3" 1 ledger_index_has_ticket "$IDXLOG" rot-3
+expect_rc "index-has-role-lane-build" 0 ledger_index_has_role_lane "$IDXLOG" rot-8 build
+expect_rc "index-has-role-lane-wrong-role" 1 ledger_index_has_role_lane "$IDXLOG" rot-8 designer
+expect_rc "index-has-review-build-only-miss" 1 ledger_index_has_review "$IDXLOG" rot-8
 ledger_index_upsert "$IDXLOG" rot-3 review 1700000099 remote
 expect_rc "index-has-review-hit" 0 ledger_index_has_review "$IDXLOG" rot-3
 src="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/rot/ledger-index.sqlite3').execute(\"select source from dispatch_rows where ticket='rot-3' and lane='review'\").fetchone()[0])")"
 [ "$src" = "remote" ] && ok "index-source-recorded" || not_ok "index-source-recorded (got $src)"
+# identical re-upsert is a no-op (UNIQUE + INSERT OR IGNORE)
+ledger_index_upsert "$IDXLOG" rot-3 build 1700000003 local
+n_dup="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/rot/ledger-index.sqlite3').execute(\"select count(*) from dispatch_rows where ticket='rot-3' and lane='build' and ts_epoch=1700000003\").fetchone()[0])")"
+[ "$n_dup" = "1" ] && ok "index-upsert-dedupes-identical-tuple" || not_ok "index-upsert-dedupes-identical-tuple (count=$n_dup)"
+# legacy db (no UNIQUE constraint, duplicate rows) migrates on upsert
+mkdir -p "$TMP/legacy"
+printf '%s\n' "$HDR12" >"$TMP/legacy/dispatch-log.tsv"
+python3 - "$TMP/legacy/ledger-index.sqlite3" <<'PYEOF'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE dispatch_rows(ticket TEXT, lane TEXT, ts_epoch INTEGER, source TEXT)")
+con.execute("INSERT INTO dispatch_rows VALUES('leg-1','build',1700000001,'local')")
+con.execute("INSERT INTO dispatch_rows VALUES('leg-1','build',1700000001,'local')")
+con.commit(); con.close()
+PYEOF
+ledger_index_upsert "$TMP/legacy/dispatch-log.tsv" leg-1 build 1700000001 local
+n_leg="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/legacy/ledger-index.sqlite3').execute(\"select count(*) from dispatch_rows where ticket='leg-1'\").fetchone()[0])")"
+[ "$n_leg" = "1" ] && ok "index-upsert-migrates-legacy-duplicates" || not_ok "index-upsert-migrates-legacy-duplicates (count=$n_leg)"
+# rotation prune: rot-1 dropped past .3.gz -> pruned from index; retained keeps hit
+expect_rc "index-pruned-dropped-rot-1" 1 ledger_index_has_ticket "$IDXLOG" rot-1
+expect_rc "index-retained-rot-8-kept" 0 ledger_index_has_ticket "$IDXLOG" rot-8
 cols="$(python3 - "$TMP/rot/ledger-index.sqlite3" <<'PYEOF'
 import sqlite3, sys
 print(",".join(r[1] for r in sqlite3.connect(sys.argv[1]).execute("PRAGMA table_info(dispatch_rows)")))
@@ -286,6 +308,69 @@ if ( PATH="$ABSENT_PATH"; ! command -v sqlite3 >/dev/null 2>&1 ); then
 else
   not_ok "absent-sqlite-simulation-available"
 fi
+
+# --- lock-FD inheritance kill tests -------------------------------------------
+# Parent holds the ledger lock and spawns a slow external child (gzip
+# during rotation / sqlite3 during indexing). SIGKILL the parent while
+# the child sleeps: the lock must be free immediately, even though the
+# orphaned child is still alive, because the child inherited no lock fd.
+mkdir -p "$TMP/killtest"
+cat >"$TMP/killtest/parent.sh" <<'EOF'
+#!/usr/bin/env bash
+# $1 = gzip|sqlite3, $2 = logfile
+. "$KILL_LIB"
+ledger_lock_acquire "$2" || exit 1
+if [ "$1" = "gzip" ]; then
+  _hdr="$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"
+  LEDGER_ROTATE_BYTES=200 ledger_rotate_if_needed "$2" "$_hdr" || exit 1
+else
+  ledger_index_upsert "$2" killprobe build 1700000999 local || exit 1
+fi
+ledger_lock_release
+EOF
+make_slow_stub() { # <bindir> <cmdname> <ready> <pidfile>
+  mkdir -p "$1"
+  cat >"$1/$2" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" >"$4"
+: >"$3"
+exec sleep 30
+EOF
+  chmod +x "$1/$2"
+}
+kill_probe_lock() { # <log>: 0 when the ledger lock is immediately acquirable
+  local _rc=0
+  timeout 3 bash -c '. "$1"; ledger_lock_acquire "$2" && ledger_lock_release' _ "$HERE/ledger-lib.sh" "$1" >/dev/null 2>&1 || _rc=$?
+  return "$_rc"
+}
+run_kill_test() { # <name> <mode>
+  local _name="$1" _mode="$2" _dir _ready _pidf _ppid _tries _orphan _rc=0
+  _dir="$TMP/killtest/$_mode"
+  mkdir -p "$_dir"
+  _ready="$_dir/ready"; _pidf="$_dir/pid"
+  local _log="$_dir/dispatch-log.tsv"
+  printf '%s\n' "$HDR12" >"$_log"
+  printf 'x%.0s' $(seq 1 300) >>"$_log"
+  make_slow_stub "$_dir/bin" "$_mode" "$_ready" "$_pidf"
+  KILL_LIB="$HERE/ledger-lib.sh" PATH="$_dir/bin:$PATH" bash "$TMP/killtest/parent.sh" "$_mode" "$_log" >/dev/null 2>&1 &
+  _ppid=$!
+  _tries=0
+  while [ ! -f "$_ready" ] && [ "$_tries" -lt 50 ]; do sleep 0.1; _tries=$((_tries+1)); done
+  if [ ! -f "$_ready" ]; then
+    kill -9 "$_ppid" 2>/dev/null || true; wait "$_ppid" 2>/dev/null || true
+    not_ok "$_name-child-started"
+    return 0
+  fi
+  kill -9 "$_ppid" || true
+  wait "$_ppid" 2>/dev/null || true
+  kill_probe_lock "$_log" || _rc=$?
+  check_rc "$_name-lock-free-after-sigkill" "$_rc" "0"
+  _orphan="$(cat "$_pidf" 2>/dev/null || true)"
+  [ -n "$_orphan" ] && kill "$_orphan" 2>/dev/null || true
+  return 0
+}
+run_kill_test "kill-during-slow-gzip" gzip
+run_kill_test "kill-during-slow-sqlite3" sqlite3
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

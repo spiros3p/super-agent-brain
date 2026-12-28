@@ -343,7 +343,7 @@ expect_fail "large-rename-range" "$R28" "rename/copy not allowed"
 make_pyplat() { # $1=name $2=workspace.conf line -> prints dir
   local dir="$TMP/$1"
   mkdir -p "$dir/scripts" "$dir/.opencode-exec"
-  cp "$REAL_GUARD" "$PLATFORM_ROOT/scripts/conf-lib.sh" "$dir/scripts/"
+  cp "$REAL_GUARD" "$PLATFORM_ROOT/scripts/conf-lib.sh" "$PLATFORM_ROOT/scripts/ledger-lib.sh" "$dir/scripts/"
   printf '# stub platform root\n' >"$dir/ORCHESTRATOR.md"
   printf '%s\n' "$2" >"$dir/scripts/workspace.conf"
   printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' \
@@ -431,6 +431,19 @@ else
   cat "$TMP/wt-other.err"
   FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+GUARD="$REAL_GUARD"
+
+# 34. Rotated-only build row (B8): build row only in the stub platform's
+# dispatch-log.tsv.1.gz passes the platform-root log gate.
+PYPLATROT="$(make_pyplat pyplatrot '# RELEASE_CMD_PYROT=true')"
+PYROT="$(make_py_repo pyrot '[ "$RELEASE_VERSION" = "0.15.0" ]')"
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\t%s\tconfig\t-\n' "$(ticket_for "$PYROT")"
+} | gzip >"$PYPLATROT/.opencode-exec/dispatch-log.tsv.1.gz"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$PYROT/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLATROT/scripts/release-guard.sh"
+expect_pass "py-rotated-only-build-row" "$PYROT"
 GUARD="$REAL_GUARD"
 
 echo "---"

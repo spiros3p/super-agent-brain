@@ -262,6 +262,7 @@ role_scope_offenders() {
   _so_file="${1:-}"; _so_role="${2:-}"; _so_ticket="${3:-}"; _so_verdicts="${4:-}"
   _so_rc=0
   python3 - "$_so_file" "$_so_role" "$_so_ticket" "$_so_verdicts" 3<&0 <<'PY' || _so_rc=$?
+import gzip
 import json
 import os
 import re
@@ -361,14 +362,26 @@ def _verdict_matchers():
         return []
     log = os.path.join(os.path.dirname(_verdict_file), "dispatch-log.tsv")
     confirmed = set()
-    if os.path.isfile(log):
-        with open(log, encoding="utf-8", errors="surrogateescape") as fh:
-            for idx, line in enumerate(fh.read().split("\n")):
-                f = (line.split("\t") + [""] * 7)[:7]
-                if idx == 0 and f[0] == "ts_epoch":
-                    continue
-                if f[2] in ("audits", "audits-fallback", "research", "research-fallback") and f[6] == _ticket:
-                    confirmed.update((f[0], f[1]))
+    # Scan across rotated generations (.3.gz/.2.gz/.1.gz/current), the
+    # same retained set ledger-lib.sh ledger_rows reads, so an
+    # audits/research row that rotated out of the current file still
+    # confirms the verdict's audit_ref.
+    for suffix in (".3.gz", ".2.gz", ".1.gz", ""):
+        path = log + suffix
+        if not os.path.isfile(path):
+            continue
+        try:
+            opener = gzip.open if suffix else open
+            with opener(path, "rt", encoding="utf-8", errors="surrogateescape") as fh:
+                lines = fh.read().split("\n")
+        except (OSError, EOFError):
+            continue
+        for line in lines:
+            f = (line.split("\t") + [""] * 7)[:7]
+            if f[0] == "ts_epoch":
+                continue
+            if f[2] in ("audits", "audits-fallback", "research", "research-fallback") and f[6] == _ticket:
+                confirmed.update((f[0], f[1]))
     out = []
     with open(_verdict_file, encoding="utf-8", errors="surrogateescape") as fh:
         for line in fh.read().split("\n"):

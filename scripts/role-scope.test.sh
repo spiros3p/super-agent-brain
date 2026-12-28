@@ -159,7 +159,7 @@ out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-c
 assert_eq "recorded verdict does not clear other path" "$out" "e2e/x.ts"
 # B-1: default (env unset) writer resolves to <platform>/.opencode-exec like readers
 mkdir -p "$TMP/platform/scripts" "$TMP/platform/.opencode-exec"
-cp "$HERE/record-verdict.sh" "$TMP/platform/scripts/record-verdict.sh"
+cp "$HERE/record-verdict.sh" "$HERE/ledger-lib.sh" "$TMP/platform/scripts/"
 cp "$TMP/dispatch-log.tsv" "$TMP/platform/.opencode-exec/dispatch-log.tsv"
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/**' --note confirmed >/dev/null 2>&1) && [ -f "$TMP/platform/.opencode-exec/verdicts.tsv" ]; then ok "record-verdict default state dir"; else bad "record-verdict default state dir"; fi
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path '**' --note x >/dev/null 2>&1); then bad "record-verdict over-broad glob refused"; else ok "record-verdict over-broad glob refused"; fi
@@ -185,6 +185,20 @@ if [ -f "$CONC/verdicts.lock" ] && awk -F'	' 'NR>1 && NF!=6 {bad=1} END{exit bad
 else
   bad "concurrent ledger lock + valid rows"
 fi
+
+# rotated-only audit row (B8): audits row only in dispatch-log.tsv.1.gz
+# still confirms verdicts (python matcher) and record-verdict audit-ref.
+mkdir -p "$TMP/state-rot"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/state-rot/dispatch-log.tsv"
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '1700000200\t2026-12-01T00:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-rot\tresearch\t\n'
+} | gzip >"$TMP/state-rot/dispatch-log.tsv.1.gz"
+printf 'ts_epoch\tticket\tverdict\taudit_ref\tpath\tnote\n' >"$TMP/state-rot/verdicts.tsv"
+printf '7\ttick-rot\ttest-bug\t1700000200\ttests/**\trotated-only\n' >>"$TMP/state-rot/verdicts.tsv"
+out="$(printf 'tests/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-rot "$TMP/state-rot/verdicts.tsv")"
+assert_eq "rotated-only audit row clears verdict path" "$out" ""
+if OPENCODE_EXEC_STATE="$TMP/state-rot" bash "$HERE/record-verdict.sh" --ticket tick-rot --audit-ref 1700000200 --path 'e2e/**' --note rotated-only >/dev/null 2>&1; then ok "record-verdict rotated-only audit-ref"; else bad "record-verdict rotated-only audit-ref"; fi
 
 # single-pass matcher: a 400-path check starts python3 exactly once (PATH shim)
 REAL_PY="$(command -v python3 || true)"
