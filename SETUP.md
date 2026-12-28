@@ -47,7 +47,7 @@ Follow script phase by phase.
      > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and default model routing table, or customize any harness, provider, or per-lane model?"*
 6. **Apply harness and model choices**:
    - User customize models/providers → update `dsh/models/*.yml`, `opencode/models/*.json`, `ROUTING.md` (ensure default `review` model family differs from default `build` model family per `DECISIONS/ADR-005-reviewer-diversity.md`).
-   - Run `scripts/check-model-routing.sh`, confirm outputs `model routing OK`. Also checks `ROUTING.md` routing table + lane files agree, any `minimax-m3.1-flash` lane use variant `thinking` in `opencode/models/*.json`.
+   - Run `scripts/check-model-routing.sh`, confirm outputs `model routing OK`. Also checks `ROUTING.md` routing table + lane files agree, any lane whose model matches a `routing.json` `thinking_variant_models` pattern uses variant `thinking` in `opencode/models/*.json`.
    - Check credentials without printing keys (`jq 'keys' ~/.local/share/opencode/auth.json` and `gh auth status`). `gh` unauthenticated → ask user run `gh auth login` in terminal.
    - User choose custom providers outside `opencode-go` / `nvidia` → record `# ALLOWED_PROVIDERS=<comma-separated-providers>` at top of `scripts/workspace.conf`.
 

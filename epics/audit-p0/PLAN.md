@@ -169,7 +169,12 @@ Acceptance per brief §4.2 verbatim, incl.: B1 env substitution rejected;
 B2 3,000-file PR classified by one interpreter start; B3 burst of queued
 tasks runs at the configured limit (+ memory check per IDEA-069); B4 lint
 and tests run in CI, failed reminder/resend ends nonzero with count line;
-B6 no production script above 600 lines; B7 a Python repository passes
+B6 no production script above 600 lines — exception noted at final
+review: the remote files meet the 600 cap (`remote-api.sh` 525,
+`remote-payload.sh` 449, `remote-push.sh` 454, `remote-maintenance.sh`
+374, `remote-opencode-exec.sh` 287), but `opencode-exec.sh` (1089 lines,
+tracked by IDEA-092) and `queue-pump.sh` (668 lines, tracked by
+IDEA-093) remain above cap (`wc -l` at final review); B7 a Python repository passes
 preflight and release guard with its own commands. F3 row above updates:
 its `[Unreleased]` is created by A1-A4 + B1-B8 entries and promotes to
 `[0.4.0]`.

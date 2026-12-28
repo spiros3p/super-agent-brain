@@ -385,33 +385,6 @@ check_blocked_requests() {
 }
 
 
-reply_permission() {
-  local sid="$1" req="$2" decision="$3"
-  local body
-  body="$(close_lock_fds_in_child; permission_reply_body_of "$decision")" || exit 64
-  api_post "/api/session/$sid/permission/$req/reply" "$body" 30 >/dev/null
-}
-
-
-reply_form() {
-  local sid="$1" req="$2" value="$3"
-  local body
-  body="$(close_lock_fds_in_child; form_reply_body_of "$value")"
-  api_post "/api/session/$sid/form/$req/reply" "$body" 30 >/dev/null
-}
-
-
-cancel_form() {
-  local sid="$1" req="$2" message="${3:-}"
-  local path="/api/session/$sid/form/$req"
-  if [ -n "$message" ]; then
-    message="$(close_lock_fds_in_child; printf '%s' "$message" | jq -sRr @uri)"
-    path="$path?message=$message"
-  fi
-  auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - -X DELETE "$BASE$path" >/dev/null )
-}
-
-
 repo_lock_file() {
   local lockdir="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
   printf '%s/remote-opencode-exec-%s.lock' "$lockdir" "$(repo_slug_of "$1")"

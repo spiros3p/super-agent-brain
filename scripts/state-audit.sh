@@ -29,7 +29,8 @@
 #                     presence alone never means held, content is empty.
 # Checks (finding kinds):
 #   unknown-lane      dispatch-log data row lane with no
-#                     opencode/models/<lane>.json under root
+#                     opencode/models/<lane>.json under root (audited
+#                     across retained generations .3.gz..current)
 #   malformed-row     dispatch-log cols outside 9..12, repo-queue cols
 #                     outside 8..9 or status outside
 #                     queued|running|done|blocked (incl. empty)
@@ -148,23 +149,42 @@ for lf in "${lane_files[@]}"; do
   printf '%s\n' "$(basename "$lf" .json)" >>"$LANES_TMP"
 done
 
-LOG_FILE="$STATE/dispatch-log.tsv"
-if [ -e "$LOG_FILE" ]; then
-  if ! { [ -f "$LOG_FILE" ] && [ -r "$LOG_FILE" ]; }; then
-    fail_usage "dispatch log not a readable file: $LOG_FILE"
-  fi
-  awk -F'\t' -v lanes_file="$LANES_TMP" '
-    BEGIN { while ((getline l < lanes_file) > 0) lanes[l] = 1 }
-    NR == 1 && $1 == "ts_epoch" { next }
-    $0 == "" { next }
-    NF < 9 || NF > 12 {
-      printf "FINDING malformed-row dispatch-log.tsv line=%d cols=%d\n", NR, NF
-      next
-    }
-    !($3 in lanes) {
-      printf "FINDING unknown-lane lane=%s ticket=%s line=%d\n", $3, $7, NR
-    }
-  ' "$LOG_FILE" >>"$FIND_TMP" || fail_usage "cannot read dispatch log: $LOG_FILE"
+# Audit every retained generation oldest-first (.3.gz .. .1.gz, current):
+# rows rotated out of the current file by ledger-lib.sh must not pass
+# clean, and a missing current file must not skip gz-only evidence.
+# ledger_rows collapses generations (single header, no per-file line
+# provenance), so findings here keep generation-aware file refs: the
+# malformed-row filename is the generation basename and unknown-lane
+# gains file=<basename> (current file keeps its bare dispatch-log.tsv).
+DISPATCH_FILES=()
+for _n in 3 2 1; do
+  [ -e "$STATE/dispatch-log.tsv.$_n.gz" ] && DISPATCH_FILES+=("$STATE/dispatch-log.tsv.$_n.gz")
+done
+[ -e "$STATE/dispatch-log.tsv" ] && DISPATCH_FILES+=("$STATE/dispatch-log.tsv")
+if [ "${#DISPATCH_FILES[@]}" -gt 0 ]; then
+  for LOG_FILE in "${DISPATCH_FILES[@]}"; do
+    if ! { [ -f "$LOG_FILE" ] && [ -r "$LOG_FILE" ]; }; then
+      fail_usage "dispatch log not a readable file: $LOG_FILE"
+    fi
+    LOG_LABEL="$(basename "$LOG_FILE")"
+    case "$LOG_FILE" in
+      *.gz) LOG_READER="gzip -dc" ;;
+      *) LOG_READER="cat" ;;
+    esac
+    # shellcheck disable=SC2086 # LOG_READER is a fixed two-word reader, no user input
+    $LOG_READER "$LOG_FILE" 2>/dev/null | awk -F'\t' -v lanes_file="$LANES_TMP" -v label="$LOG_LABEL" '
+      BEGIN { while ((getline l < lanes_file) > 0) lanes[l] = 1 }
+      NR == 1 && $1 == "ts_epoch" { next }
+      $0 == "" { next }
+      NF < 9 || NF > 12 {
+        printf "FINDING malformed-row %s line=%d cols=%d\n", label, NR, NF
+        next
+      }
+      !($3 in lanes) {
+        printf "FINDING unknown-lane lane=%s ticket=%s line=%d file=%s\n", $3, $7, NR, label
+      }
+    ' >>"$FIND_TMP" || fail_usage "cannot read dispatch log: $LOG_FILE"
+  done
 fi
 
 # --- repo-queue: malformed, then per-row stale/unresolvable -----------------

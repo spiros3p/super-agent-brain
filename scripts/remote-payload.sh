@@ -323,23 +323,6 @@ save_transcript() {
 }
 
 
-# Reply body builders (manual recovery; the poll loop never auto-approves).
-permission_reply_body_of() {
-  local r="$1"
-  case "$r" in
-    once|always|reject) ;;
-    *) echo "remote-opencode-exec: reply must be once|always|reject (got '$r')" >&2; return 64 ;;
-  esac
-  ( close_lock_fds_in_child; jq -n --arg r "$r" '{decision: $r}' )
-}
-
-
-form_reply_body_of() {
-  local v="$1"
-  ( close_lock_fds_in_child; jq -n --argjson v "$v" '{answer: $v}' )
-}
-
-
 # Repo slug for lock files and last-run dirs. Same sanitization for both:
 # '/' -> '_', anything outside [A-Za-z0-9_.-] -> '_'.
 repo_slug_of() {

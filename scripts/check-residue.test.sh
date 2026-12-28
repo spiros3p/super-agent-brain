@@ -78,6 +78,15 @@ check "r3-exit" "$rc" "1"
 has "r3-rule" "$TMP/out" "R3-passwordless-privilege-escalation"
 has "r3-file" "$TMP/out" "scripts/bad3.sh:1"
 
+# 5b. R3 in scripts/workspace.conf fails (template is in residue scope).
+FIX="$TMP/r3conf"; make_fixture "$FIX"
+printf '# SUPERVISOR_CMD=sudo -n supervisorctl\n' >"$FIX/scripts/workspace.conf"
+git -C "$FIX" add -A
+run_check "$FIX"
+check "r3-conf-exit" "$rc" "1"
+has "r3-conf-rule" "$TMP/out" "R3-passwordless-privilege-escalation"
+has "r3-conf-file" "$TMP/out" "scripts/workspace.conf:1"
+
 # 6. R4 placeholder fails.
 FIX="$TMP/r4"; make_fixture "$FIX"
 printf '# Title\nValue: [FILL: something]\n' >"$FIX/BAD.md"

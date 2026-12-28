@@ -681,7 +681,7 @@ case "$(grep -E 'set_session_agent' "${REMOTE_GREP_FILES[@]}" || true)" in
 esac
 
 # 26. Permissions/forms: ids parsed, poll aborts nonzero with session +
-# request ids, reply bodies shaped.
+# request ids.
 check "permission-ids-pending" \
   "$(request_ids_of <"$FIX/permission-pending.json" | paste -sd' ' -)" \
   "perm-1 perm-2"
@@ -691,16 +691,6 @@ check "permission-ids-empty" \
 check "form-ids-pending" \
   "$(request_ids_of <"$FIX/form-pending.json")" \
   "frm-1"
-check "permission-reply-body" \
-  "$(permission_reply_body_of once | jq -c .)" \
-  '{"decision":"once"}'
-set +e
-permission_reply_body_of maybe >/dev/null 2>&1; code=$?
-set -e
-check "permission-reply-invalid-rejected" "$code" "64"
-check "form-reply-body" \
-  "$(form_reply_body_of '{"choice":"yes"}' | jq -c .)" \
-  '{"answer":{"choice":"yes"}}'
 set +e
 (
   api_get() { cat "$FIX/permission-empty.json"; }

@@ -4,8 +4,8 @@
 # Usage: check-residue.sh [--root DIR]   (CHECK_RESIDUE_ROOT env overrides default)
 # Exit: 0 clean, 1 findings, 2 usage/io error (fail-closed; empty scan = 2).
 # Scope (tracked files only, via git ls-files at root):
-#   scripts/*.sh (non-test), root *.md, docs/*.md, RUNBOOKS/*.md,
-#   .agents/tools/*.md, .agents/skills/*/SKILL.md
+#   scripts/*.sh (non-test), scripts/workspace.conf, root *.md, docs/*.md,
+#   RUNBOOKS/*.md, .agents/tools/*.md, .agents/skills/*/SKILL.md
 # Excluded: templates/ (fork templates), IDEAS/raw/ (source evidence),
 #   tests (*.test.sh, test-*.sh, scripts/tests/, *.fixtures/), CHANGELOG.md
 #   (path allowlist by exclusion: historical release record; its contents
@@ -96,6 +96,7 @@ while IFS= read -r f; do
   # Production scope only.
   case "$f" in
     scripts/*.sh) ;;
+    scripts/workspace.conf) ;;
     docs/*.md) ;;
     RUNBOOKS/*.md) ;;
     .agents/tools/*.md) ;;
