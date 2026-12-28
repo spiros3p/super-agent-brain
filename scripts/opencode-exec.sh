@@ -91,7 +91,9 @@ Notes:
   * --model/--agent overrides are rejected (exit 64); model/agent are
     lane-derived from opencode/models/<lane>.json.
   * build lanes use the build agent; review/planning/decision/audit lanes use
-    the read-only plan agent (edit and bash denied).
+    the read-only plan agent (edit denied built-in, shell denied via injected
+    OPENCODE_CONFIG_CONTENT, sensitive env reads denied; post-run HEAD/tree
+    integrity check fails a plan run that changed the checkout).
   * --auto only approves asks; it never overrides an explicit deny.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
 EOF
@@ -855,8 +857,52 @@ args+=("$TASK")
 
 cd "$REAL_DIR"
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# Plan-lane lockdown (sonnet-phase1 S1): snapshot HEAD + raw porcelain
+# status after the sync preamble/branch-attach (clean tree already enforced
+# pre-attach, exempt-aware) and immediately before spawn; the post-run
+# check below recomputes both (ignore nothing) and fails the run on any
+# diff. Wrapper state under .opencode-exec postdates this only via the
+# gitignored state dir, which porcelain already excludes.
+PLAN_PRE_HEAD=""; PLAN_PRE_STATUS=""; PLAN_PRE_OK=0
+if [ "$AGENT" = "plan" ]; then
+  if PLAN_PRE_HEAD="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null)" \
+     && PLAN_PRE_STATUS="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)"; then
+    PLAN_PRE_OK=1
+  fi
+fi
+# Token hygiene + permission injection: GH_TOKEN is stripped from the
+# model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
+# for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
+# denying shell/edit via "*" plus explicit shell/edit denies, allowing
+# read/glob/grep/skill/question, with sensitive env reads denied after
+# the read allow (nested read object preserves rule order; verified on
+# opencode v2.6.7 `debug agents --standalone`: injected rules land last,
+# last-match-wins, *.env.example re-allowed after the env denies).
+# Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
 rc=0
-"$OPENCODE_BIN" "${args[@]}" || rc=$?
+if [ "$AGENT" = "plan" ]; then
+  OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"allow","skill":"allow","question":"allow","shell":"deny","edit":"deny"}}}}' \
+    env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" || rc=$?
+else
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" || rc=$?
+fi
+# Post-run integrity for plan lanes (S1, item 3): before the review
+# outcome-row block and the restore flow; a moved HEAD or changed raw
+# status fails the run (nonzero rc, original nonzero preserved), writes
+# no outcome row, and never scripted-commits (plan already excluded).
+if [ "$AGENT" = "plan" ]; then
+  _plan_post_head=""; _plan_post_status=""; _plan_post_ok=0
+  if _plan_post_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null)" \
+     && _plan_post_status="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)"; then
+    _plan_post_ok=1
+  fi
+  if [ "$PLAN_PRE_OK" -ne 1 ] || [ "$_plan_post_ok" -ne 1 ] \
+     || [ "$_plan_post_head" != "$PLAN_PRE_HEAD" ] \
+     || [ "$_plan_post_status" != "$PLAN_PRE_STATUS" ]; then
+    echo "opencode-exec: FAIL: plan lane post-run integrity check failed for ticket $TICKET in $REAL_DIR (HEAD pre=${PLAN_PRE_HEAD:-unknown} post=${_plan_post_head:-unknown}; HEAD/status snapshot differs from pre-run); plan runs must not modify the checkout; no review outcome recorded" >&2
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+fi
 # Transcript sweep at rest (audit-p0 A1): immediately after the session
 # completes — success or failure — before every post-exec restore/exit
 # path below, so no exit branch (review-outcome, scripted-commit, restore
