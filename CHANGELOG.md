@@ -9,6 +9,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 ### Changed
 
 - Env files parsed as data everywhere + secret registry encrypted at rest (audit-p0 B1, IDEA-064, glm5.4 P1-3): new `scripts/env-lib.sh` `load_env_file` (mirrored in `ticket_lib.py`) replaces every env-file sourcing site (`opencode-exec.sh`, `gh-agent.sh`, `remote-opencode-exec.sh`, `token-scope-check.sh`) — command substitution/backticks/bad keys rejected fail-closed (line+key only, never values), plain `KEY=value` files unchanged. `secret-registry.sh` gains encrypted mode (`secrets.tsv.enc`, openssl AES-256-CBC pbkdf2, operator-created `registry.key` 0600; threat model in header: backup/copy protection only, no MAC, not same-UID); migrate existing plaintext with `scripts/secret-registry.sh encrypt` (idempotent; `doctor.sh` WARNs plaintext/missing-key), rotate with `rekey --keyfile <new>`.
+- Single-pass scope matcher (audit-p0 B2, IDEA-065, glm5.4 P1-4): `role_scope_offenders` in `scripts/role-scope.sh` now runs one `python3` process per call — scope config, verdict ledger and dispatch log are read once and every glob compiled once for the whole file list, instead of spawning the interpreter per path. Stdout/exit-code contract unchanged (offenders, plus fail-closed marker on missing/invalid config or unrunnable `python3`); dead shell matcher helpers removed.
 
 ### Fixed
 

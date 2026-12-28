@@ -16,6 +16,9 @@ bad() { FAIL_COUNT=$((FAIL_COUNT+1)); echo "NOT OK: $1"; }
 assert_eq() { # <name> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2' want '$3')"; fi
 }
+offenders_for() { # <config> <role> <path>: live-matcher offenders (empty = allowed)
+  printf '%s\n' "$3" | role_scope_offenders "$1" "$2" tickx "$TMP/verdicts-none.tsv"
+}
 
 cat >"$TMP/scope.json" <<'EOF'
 {
@@ -30,8 +33,17 @@ EOF
 cat >"$TMP/scope-empty-noplatform.json" <<'EOF'
 {"designer": ["design/**"], "tester": ["tests/**"], "build_forbidden": []}
 EOF
-cat >"$TMP/scope-glob.json" <<'EOF'
-{"designer": ["design/**"], "tester": ["tests/?.spec.ts", "a/**/b", "tests/**/*.ts"], "build_forbidden": ["tests/**"]}
+cat >"$TMP/scope-glob-q.json" <<'EOF'
+{"designer": ["design/**"], "tester": ["tests/?.spec.ts"], "build_forbidden": ["tests/**"]}
+EOF
+cat >"$TMP/scope-glob-star.json" <<'EOF'
+{"designer": ["design/**"], "tester": ["scripts/*.test.sh"], "build_forbidden": ["tests/**"]}
+EOF
+cat >"$TMP/scope-glob-double.json" <<'EOF'
+{"designer": ["design/**"], "tester": ["a/**/b"], "build_forbidden": ["tests/**"]}
+EOF
+cat >"$TMP/scope-glob-doubleslash.json" <<'EOF'
+{"designer": ["design/**"], "tester": ["tests/**/*.ts"], "build_forbidden": ["tests/**"]}
 EOF
 # dispatch log for audit_ref verification (audits row ts 1700000100 / ticket tick-confirmed)
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/dispatch-log.tsv"
@@ -51,22 +63,24 @@ for f in bad-json bad-type bad-empty-pattern bad-no-roles; do
   if role_scope_config_ok "$TMP/$f.json"; then bad "$f must fail"; else ok "$f fails"; fi
 done
 
-# glob matching
-role_path_allowed "$TMP/scope.json" designer "design/blueprint.md" && ok "design/** matches file" || bad "design/** matches file"
-role_path_allowed "$TMP/scope.json" designer "design/sub/dir/tokens.json" && ok "design/** matches nested" || bad "design/** matches nested"
-if role_path_allowed "$TMP/scope.json" designer "designx/file"; then bad "design/** must not match designx"; else ok "design/** rejects sibling prefix"; fi
-if role_path_allowed "$TMP/scope.json" designer "src/App.astro"; then bad "designer rejects source"; else ok "designer rejects source"; fi
-role_path_allowed "$TMP/scope.json" tester "tests/e2e/checkout.spec.ts" && ok "tester tests/** matches" || bad "tester tests/** matches"
-role_path_allowed "$TMP/scope.json" tester "scripts/role-scope.test.sh" && ok "tester single-star matches" || bad "tester single-star matches"
-if role_path_allowed "$TMP/scope.json" tester "scripts/sub/role-scope.test.sh"; then bad "single-star must not cross slash"; else ok "single-star does not cross slash"; fi
-role_path_allowed "$TMP/scope.json" tester "playwright.config.ts" && ok "playwright.config.* matches" || bad "playwright.config.* matches"
-if role_path_allowed "$TMP/scope.json" tester "src/lib.test.ts"; then bad "tester rejects source"; else ok "tester rejects source"; fi
-role_path_allowed "$TMP/scope-glob.json" tester "tests/a.spec.ts" && ok "? matches one char" || bad "? matches one char"
-if role_path_allowed "$TMP/scope-glob.json" tester "tests/ab.spec.tsx"; then bad "? must not match two chars"; else ok "? rejects two chars"; fi
-role_path_allowed "$TMP/scope-glob.json" tester "a/x/y/b" && ok "** matches nested" || bad "** matches nested"
-role_path_allowed "$TMP/scope-glob.json" tester "a/x/b" && ok "** matches single segment" || bad "** matches single segment"
-role_path_allowed "$TMP/scope-glob.json" tester "tests/x.ts" && ok "**/ matches zero dirs" || bad "**/ matches zero dirs"
-role_path_allowed "$TMP/scope-glob.json" tester "tests/a/b.ts" && ok "**/ matches nested dirs" || bad "**/ matches nested dirs"
+# glob matching (through live role_scope_offenders; empty offenders = allowed)
+assert_eq "design/** matches file" "$(offenders_for "$TMP/scope.json" designer "design/blueprint.md")" ""
+assert_eq "design/** matches nested" "$(offenders_for "$TMP/scope.json" designer "design/sub/dir/tokens.json")" ""
+assert_eq "design/** rejects sibling prefix" "$(offenders_for "$TMP/scope.json" designer "designx/file.md")" "designx/file.md"
+assert_eq "designer rejects source" "$(offenders_for "$TMP/scope.json" designer "src/App.astro")" "src/App.astro"
+assert_eq "tester tests/** matches" "$(offenders_for "$TMP/scope.json" tester "tests/e2e/checkout.spec.ts")" ""
+assert_eq "tester single-star matches" "$(offenders_for "$TMP/scope.json" tester "scripts/role-scope.test.sh")" ""
+assert_eq "single-star does not cross slash" "$(offenders_for "$TMP/scope.json" tester "scripts/sub/role-scope.test.sh")" "scripts/sub/role-scope.test.sh"
+assert_eq "playwright.config.* matches" "$(offenders_for "$TMP/scope.json" tester "playwright.config.ts")" ""
+assert_eq "tester rejects source" "$(offenders_for "$TMP/scope.json" tester "src/lib.test.ts")" "src/lib.test.ts"
+assert_eq "? matches one char" "$(offenders_for "$TMP/scope-glob-q.json" tester "tests/a.spec.ts")" ""
+assert_eq "? rejects two chars" "$(offenders_for "$TMP/scope-glob-q.json" tester "tests/ab.spec.ts")" "tests/ab.spec.ts"
+assert_eq "single-star matches (per-pattern)" "$(offenders_for "$TMP/scope-glob-star.json" tester "scripts/role-scope.test.sh")" ""
+assert_eq "single-star does not cross slash (per-pattern)" "$(offenders_for "$TMP/scope-glob-star.json" tester "scripts/sub/role-scope.test.sh")" "scripts/sub/role-scope.test.sh"
+assert_eq "** matches nested" "$(offenders_for "$TMP/scope-glob-double.json" tester "a/x/y/b")" ""
+assert_eq "** matches single segment" "$(offenders_for "$TMP/scope-glob-double.json" tester "a/x/b")" ""
+assert_eq "**/ matches zero dirs" "$(offenders_for "$TMP/scope-glob-doubleslash.json" tester "tests/x.ts")" ""
+assert_eq "**/ matches nested dirs" "$(offenders_for "$TMP/scope-glob-doubleslash.json" tester "tests/a/b.ts")" ""
 
 # offenders: designer
 out="$(printf 'design/a.md\nsrc/main.ts\n' | role_scope_offenders "$TMP/scope.json" designer tickx "$TMP/verdicts-none.tsv")"
@@ -170,6 +184,25 @@ if [ -f "$CONC/verdicts.lock" ] && awk -F'	' 'NR>1 && NF!=6 {bad=1} END{exit bad
   ok "concurrent ledger lock + valid rows"
 else
   bad "concurrent ledger lock + valid rows"
+fi
+
+# single-pass matcher: a 400-path check starts python3 exactly once (PATH shim)
+REAL_PY="$(command -v python3 || true)"
+if [ -n "$REAL_PY" ]; then
+  mkdir -p "$TMP/shimbin"
+  {
+    printf '#!/bin/sh\n'
+    printf 'printf "x\\n" >>"%s/py-count"\n' "$TMP"
+    printf 'exec "%s" "$@"\n' "$REAL_PY"
+  } >"$TMP/shimbin/python3"
+  chmod +x "$TMP/shimbin/python3"
+  { for i in $(seq 1 300); do printf 'tests/a/%s.ts\n' "$i"; done; for i in $(seq 1 100); do printf 'src/b/%s.ts\n' "$i"; done; } >"$TMP/many-paths.txt"
+  rm -f "$TMP/py-count"
+  out="$(PATH="$TMP/shimbin:$PATH" bash -c '. "$1/scripts/role-scope.sh"; role_scope_offenders "$2" tester tickx "$3" <"$4"' _ "$HERE/.." "$TMP/scope.json" "$TMP/verdicts-none.tsv" "$TMP/many-paths.txt")"
+  assert_eq "single python3 start for 400-path check" "$(grep -c . "$TMP/py-count" || true)" "1"
+  assert_eq "400-path check offenders" "$(printf '%s\n' "$out" | grep -c . || true)" "100"
+else
+  bad "single python3 start (no real python3 to shim)"
 fi
 
 # role names

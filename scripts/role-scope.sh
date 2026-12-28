@@ -209,51 +209,6 @@ if isinstance(items, list):
 PY
 }
 
-# glob_to_regex <pattern>: print an anchored ERE for grep -E.
-glob_to_regex() {
-  # "**/" matches zero or more directories; trailing "/**" handled by @@DOUBLE@@.
-  printf '%s' "$1" \
-    | sed -e 's/[][\\.^$+(){}|]/\\&/g' \
-          -e 's~\*\*/~@@DS@@~g' \
-          -e 's/\*\*/@@DOUBLE@@/g' \
-          -e 's/\*/[^\/]*/g' \
-          -e 's/?/./g' \
-          -e 's/@@DOUBLE@@/.*/g' \
-          -e 's~@@DS@@~(.*/)?~g'
-}
-
-role_path_allowed() { # <file> <role> <path>
-  _pa_file="$1"; _pa_role="$2"; _pa_path="$3"
-  _pa_rows="$(role_patterns "$_pa_file" "$_pa_role")"
-  [ -n "$_pa_rows" ] || return 1
-  while IFS= read -r _pa_pat || [ -n "${_pa_pat:-}" ]; do
-    [ -n "${_pa_pat:-}" ] || continue
-    _pa_re="$(glob_to_regex "$_pa_pat")"
-    if printf '%s\n' "$_pa_path" | grep -qE "^${_pa_re}$"; then
-      return 0
-    fi
-  done <<EOF
-$_pa_rows
-EOF
-  return 1
-}
-
-role_designer_path_denied() { # <path>: 0 when NOT an allowlisted designer asset/token/doc type.
-  # Allowlist (not denylist): extensionless files and code/markup/template
-  # types (incl. .svg, which can carry script) are denied.
-  _rdp_base="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
-  _rdp_base="${_rdp_base##*/}"
-  case "$_rdp_base" in
-    *.*) ;;
-    *) return 0 ;;
-  esac
-  case "${_rdp_base##*.}" in
-    md|txt|json|yaml|yml|toml|csv|png|jpg|jpeg|gif|webp|avif|ico|pdf|woff|woff2|ttf|otf|mp4|webm)
-      return 1 ;;
-  esac
-  return 0
-}
-
 tree_entry_mode() { # <tree-lines> <path>: exact entry mode; else an ancestor
   # symlink/gitlink mode (120000/160000); else empty. Shell string compares
   # only - never awk -v, whose escape processing would mangle backslash paths.
@@ -278,79 +233,186 @@ verdict_file_default() { # <state-dir>
   printf '%s/verdicts.tsv' "${1:-.opencode-exec}"
 }
 
-role_audit_ref_ok() { # <ticket> <audit_ref> <dispatch-log>: 0 when audit row matches
-  _var_ticket="${1:-}"; _var_ref="${2:-}"; _var_log="${3:-}"
-  [ -n "$_var_ticket" ] && [ -n "$_var_ref" ] && [ -f "$_var_log" ] || return 1
-  awk -F'\t' -v t="$_var_ticket" -v r="$_var_ref" '
-    NR==1 && $1=="ts_epoch" { next }
-    ($3=="audits" || $3=="audits-fallback" || $3=="research" || $3=="research-fallback") && $7==t && ($1==r || $2==r) { found=1 }
-    END { exit !found }
-  ' "$_var_log"
-}
-
-# role_verdict_ok <ticket> <verdict-file> <path>: 0 when a valid
-# audit-confirmed test-bug verdict row clears this exact path glob.
-role_verdict_ok() {
-  _vv_ticket="${1:-}"; _vv_file="${2:-}"; _vv_path="${3:-}"
-  [ -n "$_vv_ticket" ] && [ -n "$_vv_path" ] && [ -f "$_vv_file" ] || return 1
-  _vv_log="$(dirname "$_vv_file")/dispatch-log.tsv"
-  _vv_tab="$(printf '\t')"
-  while IFS="$_vv_tab" read -r _vv_ts _vv_t _vv_verdict _vv_ref _vv_vpath _vv_note || [ -n "${_vv_ts:-}" ]; do
-    [ "${_vv_ts:-}" = "ts_epoch" ] && continue
-    [ "${_vv_t:-}" = "$_vv_ticket" ] || continue
-    [ "${_vv_verdict:-}" = "test-bug" ] || continue
-    [ -n "${_vv_ref:-}" ] && [ "$_vv_ref" != "-" ] || continue
-    [ -n "${_vv_vpath:-}" ] && [ "$_vv_vpath" != "-" ] || continue
-    [ -n "${_vv_note:-}" ] || continue
-    [ -n "${_vv_log:-}" ] && [ -f "$_vv_log" ] || continue
-    role_audit_ref_ok "$_vv_ticket" "$_vv_ref" "$_vv_log" || continue
-    _vv_re="$(glob_to_regex "$_vv_vpath")"
-    if printf '%s\n' "$_vv_path" | grep -qE "^${_vv_re}$"; then
-      return 0
-    fi
-  done <"$_vv_file"
-  return 1
-}
-
 # role_scope_offenders <file> <role> <ticket> <verdict-file>: read paths on
 # stdin, print the offending paths. Missing/invalid config fails closed for
 # every role: every path is printed plus a marker line.
+# Matching runs in ONE python3 process per call: config, verdict ledger and
+# dispatch log are read once and every glob compiled once, however many paths
+# stdin carries (the previous shell loop spawned python3 twice per path via
+# role_scope_config_ok + role_patterns). Stdout/exit-code contract unchanged:
+# offenders (plus marker when fail-closed) on stdout, always exit 0. Paths
+# arrive on fd 3 because the heredoc occupies stdin as the python program.
 role_scope_offenders() {
   _so_file="${1:-}"; _so_role="${2:-}"; _so_ticket="${3:-}"; _so_verdicts="${4:-}"
-  _so_cfg_ok=1
-  role_scope_config_ok "$_so_file" || _so_cfg_ok=0
-  while IFS= read -r _so_path || [ -n "${_so_path:-}" ]; do
-    [ -n "${_so_path:-}" ] || continue
-    if [ "$_so_cfg_ok" = "0" ]; then
-      printf '%s\n' "$_so_path"
-      continue
-    fi
-    if [ "$_so_path" = ".opencode-scope.json" ]; then
-      printf '%s\n' "$_so_path"
-      continue
-    fi
-    case "$_so_role" in
-      designer)
-        if role_path_allowed "$_so_file" designer "$_so_path" && ! role_designer_path_denied "$_so_path"; then
-          :
-        else
-          printf '%s\n' "$_so_path"
-        fi
-        ;;
-      tester)
-        role_path_allowed "$_so_file" tester "$_so_path" || printf '%s\n' "$_so_path"
-        ;;
-      build)
-        if role_path_allowed "$_so_file" build_forbidden "$_so_path"; then
-          if ! role_verdict_ok "$_so_ticket" "$_so_verdicts" "$_so_path"; then
-            printf '%s\n' "$_so_path"
-          fi
-        fi
-        ;;
-      *) printf '%s\n' "$_so_path" ;;
-    esac
-  done
-  if [ "$_so_cfg_ok" = "0" ]; then
+  _so_rc=0
+  python3 - "$_so_file" "$_so_role" "$_so_ticket" "$_so_verdicts" 3<&0 <<'PY' || _so_rc=$?
+import json
+import os
+import re
+import sys
+
+_cfg_file, _role, _ticket, _verdict_file = sys.argv[1:5]
+_raw = b""
+while True:
+    _chunk = os.read(3, 65536)
+    if not _chunk:
+        break
+    _raw += _chunk
+_paths = [p for p in _raw.decode("utf-8", "surrogateescape").split("\n") if p != ""]
+
+
+def _glob_regex(pat):
+    # Glob translation (placeholder order matters): "**/" -> "(.*/)?",
+    # "**" -> ".*", "*" -> "[^/]*", "?" -> ".", metachars escaped first.
+    s = re.sub(r"([\\\[\]\.^$+(){}|])", r"\\\1", pat)
+    s = s.replace("**/", "@@DS@@")
+    s = s.replace("**", "@@DOUBLE@@")
+    s = s.replace("*", "[^/]*").replace("?", ".")
+    s = s.replace("@@DOUBLE@@", ".*").replace("@@DS@@", "(.*/)?")
+    return s
+
+
+def _compile(pat):
+    try:
+        return re.compile(_glob_regex(pat))
+    except re.error:
+        return None
+
+
+def _matches(compiled, path):
+    return any(c is not None and c.fullmatch(path) for c in compiled)
+
+
+def _config():
+    # Port of role_scope_config_ok; returns the parsed config or None.
+    try:
+        with open(_cfg_file, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    found = False
+    for r in ("designer", "tester", "build_forbidden"):
+        if r not in data:
+            continue
+        found = True
+        items = data[r]
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if not isinstance(item, str) or not item.strip():
+                return None
+            if any(c in item for c in ("\n", "\r", "\t")):
+                return None
+    if not found:
+        return None
+    platform = data.get("platform", False)
+    if not isinstance(platform, bool):
+        return None
+    bf = data.get("build_forbidden")
+    if not isinstance(bf, list) or len(bf) == 0:
+        if platform is not True:
+            return None
+    return data
+
+
+def _patterns(data, key):
+    items = data.get(key)
+    if not isinstance(items, list):
+        return []
+    return [i.strip() for i in items if isinstance(i, str) and i.strip()]
+
+
+_DESIGNER_OK_EXTS = frozenset(
+    "md txt json yaml yml toml csv png jpg jpeg gif webp avif ico pdf woff woff2 ttf otf mp4 webm".split()
+)
+
+
+def _designer_denied(path):
+    # Designer extension allowlist (ASCII-only lowercasing of basename).
+    base = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in path.rsplit("/", 1)[-1])
+    if "." not in base:
+        return True
+    return base.rsplit(".", 1)[-1] not in _DESIGNER_OK_EXTS
+
+
+def _verdict_matchers():
+    # Verdict clearing, pre-read once: compiled
+    # globs from verdict rows whose audit_ref has an audits/research
+    # dispatch row for the ticket in the sibling dispatch-log.tsv.
+    if not _ticket or not _verdict_file or not os.path.isfile(_verdict_file):
+        return []
+    log = os.path.join(os.path.dirname(_verdict_file), "dispatch-log.tsv")
+    confirmed = set()
+    if os.path.isfile(log):
+        with open(log, encoding="utf-8", errors="surrogateescape") as fh:
+            for idx, line in enumerate(fh.read().split("\n")):
+                f = (line.split("\t") + [""] * 7)[:7]
+                if idx == 0 and f[0] == "ts_epoch":
+                    continue
+                if f[2] in ("audits", "audits-fallback", "research", "research-fallback") and f[6] == _ticket:
+                    confirmed.update((f[0], f[1]))
+    out = []
+    with open(_verdict_file, encoding="utf-8", errors="surrogateescape") as fh:
+        for line in fh.read().split("\n"):
+            # Shell `read` with IFS-tab collapses tab runs and trims tab ends.
+            parts = re.split(r"\t+", line.strip("\t")) if line.strip("\t") else []
+            if len(parts) > 6:
+                parts = parts[:5] + ["\t".join(parts[5:])]
+            f = (parts + [""] * 6)[:6]
+            if f[0] == "ts_epoch" or f[1] != _ticket or f[2] != "test-bug":
+                continue
+            if not f[3] or f[3] == "-" or not f[4] or f[4] == "-" or not f[5]:
+                continue
+            if f[3] not in confirmed:
+                continue
+            out.append(_compile(f[4]))
+    return out
+
+
+def _offenders():
+    data = _config()
+    if data is None:
+        return list(_paths), True
+    key = {"designer": "designer", "tester": "tester", "build": "build_forbidden"}.get(_role)
+    compiled = [_compile(p) for p in _patterns(data, key)] if key else []
+    verdicts = None
+    bad = []
+    for path in _paths:
+        if path == ".opencode-scope.json":
+            bad.append(path)
+        elif _role == "designer":
+            if not _matches(compiled, path) or _designer_denied(path):
+                bad.append(path)
+        elif _role == "tester":
+            if not _matches(compiled, path):
+                bad.append(path)
+        elif _role == "build":
+            if _matches(compiled, path):
+                if verdicts is None:
+                    verdicts = _verdict_matchers()
+                if not _matches(verdicts, path):
+                    bad.append(path)
+        else:
+            bad.append(path)
+    return bad, False
+
+
+try:
+    _bad, _marker = _offenders()
+except Exception:
+    _bad, _marker = list(_paths), True
+_lines = _bad + (["missing-or-invalid-.opencode-scope.json"] if _marker else [])
+if _lines:
+    sys.stdout.buffer.write(("\n".join(_lines) + "\n").encode("utf-8", "surrogateescape"))
+PY
+  if [ "$_so_rc" != "0" ]; then
+    # python3 unavailable/unrunnable: stdin is unread, so fail closed here.
+    while IFS= read -r _so_path || [ -n "${_so_path:-}" ]; do
+      [ -n "${_so_path:-}" ] && printf '%s\n' "$_so_path"
+      true
+    done
     printf 'missing-or-invalid-.opencode-scope.json\n'
   fi
   return 0
