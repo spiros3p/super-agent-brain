@@ -49,9 +49,9 @@ Rules:
 
 | Layer | Rollback |
 |---|---|
-| Static site (Pages) | redeploy previous successful deployment (RB-002); revert merge commit on `dev` |
+| Static site (Pages) | redeploy previous successful deployment (`RUNBOOKS.md` §RB-002); revert merge commit on `dev` |
 | Worker (form intake/headers) | deploy previous Worker version from Cloudflare dashboard/CLI history (owner-gated prod) |
-| CMS content | revert content commit in repo (Sveltia commits to git); Strapi: restore DB/media (RB-006) |
+| CMS content | revert content commit in repo (Sveltia commits to git); Strapi: restore DB/media (`RUNBOOKS.md` §RB-006) |
 | Database | restore latest dump to scratch then cut over (owner-gated); never hand-edit prod rows |
 | DNS / routes | revert DNS change in owner account; record before/after |
 | Analytics | restore Umami dump; forwarder outage = gap noted, not data loss of site |
@@ -64,7 +64,7 @@ Record every rollback in `RISK-LOG.md` with triggering ticket.
 1. **Stop the bleeding**: deploy nothing new; identify layer + blast radius (site down, form mail broken, data leak, spam, quota hit).
 2. **Protect data**: never mutate prod to debug; capture logs/screenshots/error ids; check PII/secrets before sharing.
 3. **Communicate**: notify owner via configured outbound channel; open one incident ticket; make no prod changes without owner approval.
-4. **Rollback or mitigate** using layer table above (runbooks RB-001..RB-006).
+4. **Rollback or mitigate** using layer table above (`RUNBOOKS.md` RB-001..RB-006).
 5. **Preserve evidence**: logs, commit SHA, deploy id, time window; redact secrets.
 6. **Record**: add `RISK-LOG.md` line + post-incident ticket; add check/test if recurrence possible.
 7. **Revisit triggers**: check EU gap register, quota watch, backup drill if incident exposes gap.

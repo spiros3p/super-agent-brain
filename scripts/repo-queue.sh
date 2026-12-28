@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Per-repo dispatch queue. Zero-worktree rule (ADR-009): at most one running
-# ticket per repo; exactly one local executor globally (enforced by
-# opencode-exec.sh flock + orchestrator-jobs.sh). This file is the waiting
+# ticket per repo; local executor count capped at LOCAL_MAX_EXECUTORS (default 1, SABO_LOCAL_WORKERS env wins),
+# enforced by opencode-exec.sh slots (local-slot-<i>.lock) + orchestrator-jobs.sh. This file is the waiting
 # room, not the lock: `start` refuses when the repo already has a running row.
 # State: ${REPO_QUEUE_STATE:-<root>/.opencode-exec}/repo-queue.tsv (flock-guarded)
 #   columns: repo | ticket | lane | task-class | status | enqueued_epoch | updated_epoch | pid | pump_starttime

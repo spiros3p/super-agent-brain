@@ -59,7 +59,7 @@ Stage sequence (default; fork may rename stages, never skip the gate):
 - `tester` lane (`--task-class test`, exclusive): only role that creates/edits/deletes tests, test config, fixtures, snapshots. Pipeline: build -> tester -> review -> merge.
 - Test bug vs code bug flow: `.agents/skills/executor-dispatch/SKILL.md` step 1 (Lane preflight).
 - Screenshots exchanged via gitignored per-ticket state dir (`<state>/<ticket>/`), never committed. Previews noindex.
-- Production read-only credentials: `ACCESS.md` §Token custody.
+- Production read-only credentials: `OPERATIONS.md` §Token custody.
 
 ## Stage-start checklist (orchestrator)
 

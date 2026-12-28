@@ -411,15 +411,14 @@ eq "ph-realtemplate-exit" "$rc" "0"
 if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-realtemplate-warn"; else bad "ph-realtemplate-warn"; fi
 lacks "ph-realtemplate-no-fail-placeholders" "$TMP/out" "FAIL placeholders"
 
-# 33. RUNBOOKS placeholder, instantiated (testslug): FAIL listing the file.
+# 33. Root RUNBOOKS.md placeholder, instantiated (testslug): FAIL listing the file.
 FIX="$TMP/fix-ph-runbooks"; make_fixture "$FIX" match
-mkdir -p "$FIX/RUNBOOKS"
-printf '# RB\nPath [FILL: compose path]\n' >"$FIX/RUNBOOKS/RB-999-test.md"
+printf '# RB\nPath [FILL: compose path]\n' >"$FIX/RUNBOOKS.md"
 printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
 run_doctor "$BIN_OK" "$FIX"
 eq "ph-runbooks-exit" "$rc" "1"
 if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-runbooks-fail"; else bad "ph-runbooks-fail"; fi
-has "ph-runbooks-file" "$TMP/out" "RB-999-test.md"
+has "ph-runbooks-file" "$TMP/out" "RUNBOOKS.md"
 
 # 34. Guidance lines count as unfilled instantiated: FAIL (no FILL present).
 FIX="$TMP/fix-ph-guide-inst"; make_fixture "$FIX" match

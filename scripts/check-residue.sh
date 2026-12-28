@@ -5,7 +5,7 @@
 # Exit: 0 clean, 1 findings, 2 usage/io error (fail-closed; empty scan = 2).
 # Scope (tracked files only, via git ls-files at root):
 #   scripts/*.sh (non-test), scripts/workspace.conf, root *.md, docs/*.md,
-#   RUNBOOKS/*.md, .agents/tools/*.md, .agents/skills/*/SKILL.md
+#   .agents/tools/*.md, .agents/skills/*/SKILL.md
 # Excluded: templates/ (fork templates), IDEAS/raw/ (source evidence),
 #   tests (*.test.sh, test-*.sh, scripts/tests/, *.fixtures/), CHANGELOG.md
 #   (path allowlist by exclusion: historical release record; its contents
@@ -65,7 +65,7 @@ PAT_R2='/usr/local/bin/'"dsh"
 PAT_R3='sudo -n super'"visorctl"
 PAT_R4='['"FILL"
 ALLOW_R4_LINE='You platform orchestrator for **['"FILL: platform name]**. Brain = markdown. Seats/models: \`ROUTING.md\` §Seats (Harnesses); configure during \`SETUP.md\`, swap anytime."
-ALLOW_INIT_LINE='Children: ['"FILL: populated during \`SETUP.md\` from \`SERVICES.md\` and \`scripts/workspace.conf\`]."
+ALLOW_INIT_LINE='Children: ['"FILL: populated during \`SETUP.md\` from \`PLATFORM.md\` §Service index and \`scripts/workspace.conf\`]."
 
 tracked=""
 if ! tracked="$(git -C "$ROOT" ls-files 2>/dev/null)"; then
@@ -98,7 +98,6 @@ while IFS= read -r f; do
     scripts/*.sh) ;;
     scripts/workspace.conf) ;;
     docs/*.md) ;;
-    RUNBOOKS/*.md) ;;
     .agents/tools/*.md) ;;
     .agents/skills/*/SKILL.md) ;;
     *.md)

@@ -101,7 +101,7 @@ comment on GitHub.
 
 The platform root is ${ROOT}. Read the brain in this order: INIT.md,
 ORCHESTRATOR.md, ATTENTION.md, AUTONOMY.md, CHECKS.md, ROUTING.md,
-SERVICES.md, PLATFORM.md.
+PLATFORM.md (§Service index).
 
 Then gather facts:
 - Run ${ROOT}/scripts/quota-meter.sh and include the 5h/week/month table and
