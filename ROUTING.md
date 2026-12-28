@@ -12,7 +12,7 @@
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
 - **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
-  - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell denied via injected `OPENCODE_CONFIG_CONTENT` in `opencode-exec.sh`, sensitive env reads denied; post-run HEAD/tree integrity check fails a plan run that changed the checkout; `GH_TOKEN` stripped from all model children).
+  - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `opencode-exec.sh` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question + webfetch/websearch allowed, so reviewers navigate via the brief's diff/file list; post-run HEAD/content-digest integrity check (tracked diff + untracked contents) fails a plan run that changed the checkout; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
   - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
