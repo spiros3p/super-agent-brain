@@ -6,6 +6,10 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ## [Unreleased]
 
+### Changed
+
+- Env files parsed as data everywhere + secret registry encrypted at rest (audit-p0 B1, IDEA-064, glm5.4 P1-3): new `scripts/env-lib.sh` `load_env_file` (mirrored in `ticket_lib.py`) replaces every env-file sourcing site (`opencode-exec.sh`, `gh-agent.sh`, `remote-opencode-exec.sh`, `token-scope-check.sh`) — command substitution/backticks/bad keys rejected fail-closed (line+key only, never values), plain `KEY=value` files unchanged. `secret-registry.sh` gains encrypted mode (`secrets.tsv.enc`, openssl AES-256-CBC pbkdf2, operator-created `registry.key` 0600; threat model in header: backup/copy protection only, no MAC, not same-UID); migrate existing plaintext with `scripts/secret-registry.sh encrypt` (idempotent; `doctor.sh` WARNs plaintext/missing-key), rotate with `rekey --keyfile <new>`.
+
 ### Fixed
 
 - Fail-closed secret redaction + session storage at rest (audit-p0 A1, IDEA-063, glm5.4 P1-2): `digest.sh` writes no new digest/raw copy when the redactor fails (nonzero exit or empty-for-nonempty; temp+mv only on success, prior file preserved, unredacted `cp` fallback removed); `record-verdict.sh` dies 64 without appending a verdict row on redactor failure (tool absent/missing registry passthrough unchanged); `opencode-exec.sh` creates/chmods the per-ticket state dir 0700 (incl. `data/`) at dispatch and sweeps text transcripts/logs at rest post-run (`*.txt`/`*.md`/`*.jsonl`/`*.log`, `--all`, temp+mv; sqlite `.db` excluded — protected by 0700 + gitignored state only).

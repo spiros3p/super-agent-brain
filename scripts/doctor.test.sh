@@ -448,6 +448,52 @@ run_doctor "$BIN_OK" "$FIX"
 eq "ph-init-excluded-exit" "$rc" "0"
 if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-init-excluded-pass"; else bad "ph-init-excluded-pass"; fi
 
+# 37. Secret registry (B1): plaintext without .enc -> WARN naming encrypt.
+FIX="$TMP/fix-reg-plain"; make_fixture "$FIX" match
+mkdir -p "$FIX/state"; printf '1\tt\ts\n' >"$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^WARN[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-plain-warn"; else bad "reg-plain-warn"; fi
+has "reg-plain-names-encrypt" "$TMP/out" "scripts/secret-registry.sh encrypt"
+
+# 38. Secret registry (B1): .enc without keyfile -> WARN key missing; with
+#     keyfile -> PASS. No crypto is run by doctor either way.
+FIX="$TMP/fix-reg-enc"; make_fixture "$FIX" match
+mkdir -p "$FIX/state"; printf 'Salted__fake' >"$FIX/state/secrets.tsv.enc"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^WARN[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enc-missing-key-warn"; else bad "reg-enc-missing-key-warn"; fi
+has "reg-enc-missing-key-names" "$TMP/out" "keyfile missing"
+mkdir -p "$TMP/xdg-doc/testslug"; printf 'doc-key-material\n' >"$TMP/xdg-doc/testslug/registry.key"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enc-with-key-pass"; else bad "reg-enc-with-key-pass"; fi
+
+# 39. Secret registry (B1 trap): both plaintext and .enc present -> FAIL
+#     naming both files; removing the plaintext restores enc-only PASS.
+printf '1\tt\ts\n' >"$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-both-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-both-fail"; else bad "reg-both-fail"; fi
+has "reg-both-names-plaintext" "$TMP/out" "secrets.tsv and"
+has "reg-both-names-enc" "$TMP/out" "secrets.tsv.enc"
+rm -f "$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-enconly-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

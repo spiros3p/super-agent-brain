@@ -1,0 +1,15 @@
+# shared env-lib fixture (good): asserted by env-lib.test.sh + ticket-lib.test.sh
+
+PLAIN=plain-value
+export EXPORTED=exported-value
+DOUBLE_QUOTED="hello world"
+SINGLE_QUOTED='single quoted'
+EQUALS_VALUE=a=b=c
+EMPTY_VALUE=
+LITERAL_DOLLAR=$100
+BRACED=${HOME}
+UNBALANCED="unterminated
+ SKIPPED_LEADING=should-not-load
+CRLF_LINE=crlf-value
+QUOTED_CRLF="crlf quoted"
+NO_FINAL_NEWLINE=tail

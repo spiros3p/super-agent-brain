@@ -265,6 +265,84 @@ else
 fi
 rm -rf "$CORRUPT_TMP"
 
+# 7. Env-as-data shared fixtures (scripts/env-fixtures/, same files asserted
+#    by env-lib.test.sh shell side): good values intact/unexpanded, bad lines
+#    rejected with line+key only, setdefault precedence preserved, and the
+#    notify-token reader uses the same validated parser.
+FIXDIR="$HERE/env-fixtures"
+if LIBDIR="$HERE" FIXDIR="$FIXDIR" python3 - <<'PY' >"$TMP/envdata.out" 2>&1; then
+import os, pathlib, sys
+sys.path.insert(0, os.environ.get("LIBDIR", "."))
+import ticket_lib
+fix = pathlib.Path(os.environ["FIXDIR"])
+for k in ("PLAIN","EXPORTED","DOUBLE_QUOTED","SINGLE_QUOTED","EQUALS_VALUE",
+          "EMPTY_VALUE","LITERAL_DOLLAR","BRACED","UNBALANCED","CRLF_LINE",
+          "QUOTED_CRLF","NO_FINAL_NEWLINE","SKIPPED_LEADING"):
+    os.environ.pop(k, None)
+vals = ticket_lib._parse_env_file(fix / "good.fixture")
+assert vals == {
+    "PLAIN": "plain-value", "EXPORTED": "exported-value",
+    "DOUBLE_QUOTED": "hello world", "SINGLE_QUOTED": "single quoted",
+    "EQUALS_VALUE": "a=b=c", "EMPTY_VALUE": "", "LITERAL_DOLLAR": "$100",
+    "BRACED": "${HOME}", "UNBALANCED": '"unterminated',
+    "CRLF_LINE": "crlf-value", "QUOTED_CRLF": "crlf quoted",
+    "NO_FINAL_NEWLINE": "tail",
+}, vals
+assert "SKIPPED_LEADING" not in vals, vals
+# setdefault precedence: preset env wins over file via _load_file.
+os.environ["PLAIN"] = "preset-plain"
+ticket_lib._load_file(fix / "good.fixture")
+assert os.environ["PLAIN"] == "preset-plain"
+assert os.environ["DOUBLE_QUOTED"] == "hello world"
+del os.environ["PLAIN"]
+# Bad fixtures: ValueError names line 2 + key, never the value.
+for name, key, leak in [
+    ("bad-substitution.fixture", "BAD_SUB", "touch env-lib-pwned-marker"),
+    ("bad-backtick.fixture", "BAD_BT", "touch env-lib-pwned-marker"),
+    ("bad-key-space.fixture", "BAD KEY", "value-marker-space"),
+    ("bad-key-digit.fixture", "1BAD", "value-marker-digit"),
+]:
+    try:
+        ticket_lib._parse_env_file(fix / name)
+    except ValueError as exc:
+        msg = str(exc)
+        assert "line 2" in msg, msg
+        assert key in msg, msg
+        assert leak not in msg, msg
+    else:
+        raise SystemExit(f"{name} should have raised ValueError")
+# Parser parity (shared fixtures, mirrored by env-lib.test.sh 3b):
+# file-internal duplicates last-wins; lone CR is data, not a separator
+# (lines split on LF only, one trailing CR stripped per line).
+dup = ticket_lib._parse_env_file(fix / "duplicate.fixture")
+assert dup == {"PARITY_DUP": "second-value"}, dup
+lonecr = ticket_lib._parse_env_file(fix / "lone-cr.fixture")
+assert lonecr == {"LONE_CR_VALUE": "before\rafter",
+                  "LONE_CR_NEXT": "next-value"}, lonecr
+# Environ precedence stays python-side setdefault (intentional divergence
+# from shell loaders, where the file wins): preset wins even over the
+# file's last duplicate value.
+os.environ["PARITY_DUP"] = "preset-value"
+ticket_lib._load_file(fix / "duplicate.fixture")
+assert os.environ["PARITY_DUP"] == "preset-value"
+del os.environ["PARITY_DUP"]
+# Folded notify-token parse: quoted token read via the same parser; a
+# leading-space token line is skipped by the parser (not read).
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    p = pathlib.Path(td) / "windmill.env"
+    p.write_text(' WM_NOTIFY_TOKEN=leading-space-skipped\nWM_NOTIFY_TOKEN="quoted notify token"\n')
+    ticket_lib.WINDMILL_ENV = p
+    for k in ("NOTIFY_TOKEN", "WM_NOTIFY_TOKEN"):
+        os.environ.pop(k, None)
+    assert ticket_lib._read_notify_token() == "quoted notify token"
+print("env-as-data shared fixtures ok")
+PY
+  ok "env-as-data shared fixtures (python mirror)"
+else
+  not_ok "env-as-data shared fixtures (python mirror)"; cat "$TMP/envdata.out"
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

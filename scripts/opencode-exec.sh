@@ -23,6 +23,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/owner-confirm.sh"
 # shellcheck source=scripted-commit.sh
 . "$SCRIPT_DIR/scripted-commit.sh"
+# shellcheck source=env-lib.sh
+. "$SCRIPT_DIR/env-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -435,10 +437,9 @@ WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 
 # Agent git identity + credentials: commits and pushes are the bot, never the
-# owner. Source the 0600 bot token; use an isolated gh config per ticket.
+# owner. Parse the 0600 bot token file as data; use an isolated gh config per ticket.
 if [ -f "$GH_AGENT_ENV" ]; then
-  # shellcheck disable=SC1090
-  . "$GH_AGENT_ENV"
+  load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
   if [ -n "${GH_TOKEN:-}" ]; then
     export GH_TOKEN
     GH_DIR="$STATE_ROOT/$TICKET/gh"
