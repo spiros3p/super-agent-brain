@@ -152,7 +152,7 @@ now executes after B8 (VERSION 0.4.0).
 
 | # | Step | Size | INDEX |
 |---|---|---|---|
-| B1 | P1-3 env files parsed as data: shared parser in conf-lib (shell) + ticket_lib (python) replacing EVERY sourcing site (opencode-exec gh-agent.env, remote-opencode-exec opencode-runner.env, gh-agent.sh, token-scope-check.sh); command-substitution/bad lines rejected fail-closed; secret registry encrypted at rest (Qwen-consulted scheme) | M | 064 |
+| B1 | P1-3 env files parsed as data: NEW shared parser `scripts/env-lib.sh` (conf-lib has no load_env; stays untouched) replacing EVERY sourcing site (opencode-exec gh-agent.env, remote-opencode-exec opencode-runner.env, gh-agent.sh, token-scope-check.sh); `ticket_lib.py` hardened to same rules incl. folded `_read_notify_token`; command-substitution/backtick/bad lines rejected fail-closed (line+key only, never values); secret registry encrypted at rest via openssl whole-file `.enc` mode (keyfile `~/.config/<slug>/registry.key` 0600; explicit `encrypt` migration + `rekey`; doctor WARNs plaintext/missing-key; honest threat model: backup-exfil only, no MAC) | M | 064 |
 | B2 | P1-4 single-pass scope matcher (one python process for whole file list; 3000-file cap retained fail-closed) | S/M | 065 |
 | B3 | P1-12 remote concurrency cap + configurable local workers (default 1; ADR-009-compatible) | S/M | 069 |
 | B4 | P1-11 ruff+pytest in offline suite/CI; failed sends exit nonzero + counted (ticket.py/tickets_remind.py) — both halves close on landing (IDEA-015 M7 + IDEA-068 E5; Start-next updated) | M | 015, 068 |
