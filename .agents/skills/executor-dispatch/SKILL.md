@@ -35,17 +35,20 @@ description: >
    `--batch`; the guard requires a `smoke` row for the ticket before batch.
 2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused). Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
 3. **Queue the ticket + local cap (single-local resource guard)**:
-   exactly 1 local executor globally; max 1 active task per repo. Enqueue
+   default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when
+   configured (`SABO_LOCAL_WORKERS` env wins); max 1 active task per repo. Enqueue
    first (`scripts/repo-queue.sh enqueue --repo <name|platform> --ticket
    <short> --lane <lane> --task-class <class> --dir <main-dir>
    --brief "<brief>"`), start when free (`scripts/repo-queue.sh start
    --repo <name|platform> --ticket <short> --pid <pid>` with an explicit
    positive pid; omitted/non-numeric `--pid` dies with exit 64).
-   If the repo is busy or 1 local executor runs, the ticket waits in the
-   queue; second/third waits until current finishes. Reviews count as
-   executors and sort first in the queue. No parallel local runs across
-   repos. Watchdog may kill a stalled job at any time; the kill frees its
-   slot, then requeue; never start a second (concurrent locals crash small VPS).
+   If the repo is busy or all local slots are taken, the ticket waits in the
+   queue; second/third waits until a slot frees. Reviews count as
+   executors and sort first in the queue. No parallel local runs within
+   one repo; parallel across repos only up to the configured cap.
+   Watchdog may kill a stalled job at any time; the kill frees its
+   slot, then requeue; never start an over-cap run (concurrent locals
+   beyond the configured cap crash small VPS).
    Zero worktrees: main checkout (or platform root) on `opencode/<ticket>`.
    Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement: `repo-queue.sh` + in-wrapper per-repo flock (`repo-<slug>.lock`) + global `local-slot-<i>.lock` up to `LOCAL_MAX_EXECUTORS`. The cron pump
    (`scripts/queue-pump.sh`) drains queued tickets in review-first order.
@@ -151,7 +154,7 @@ row. Block on failure; fix via `build`, never direct edit.
 ## Guardrails
 
 - Orchestrator never writes product code or fixes tests directly — dispatches an executor for every task (`AGENTS.md` §Hard rules).
-- Caps, remote priority, zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees slot, then requeue; never start second local. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh` (steps 6/11).
+- Caps, remote priority, zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees slot, then requeue; never start an over-cap local run. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh` (steps 6/11).
 - Production: `AGENTS.md` §Hard rules (owner request in main chat; owner merges).
 - Release prep: template section below (dispatch `build`, never direct edit; transport after guard pass).
 - On restart mid-ticket, the executor gets a recovery note: check the

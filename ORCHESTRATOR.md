@@ -37,7 +37,7 @@ No dispatch without guard. Run before every dispatch:
 2. Run `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>` plus `--dir <main-dir>` (local) or `--remote --repo <owner/repo> --model <lane-model>` (remote). Block on failure; never bypass. Classify brief risk via `scripts/check-brief-risk.sh` at exec (beside secret scan, local + remote): HIGH requires a verified `--owner-confirmation` GitHub reference (`https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>`, `.../pull/<n>#issuecomment-<id>`, or `<owner>/<repo>#<n>`; verified via `scripts/owner-confirm.sh`, free text refused; executors enforce exit 64); `scripts/dispatch-guard.sh` checks the reference shape offline only. Guard alone never blocks missing flag — cannot see brief.
 3. Remote allows `build`/`build-fallback` plus read-only `audits`/`architect` lanes (build runs push+PR); `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local.
 4. Re-check `scripts/quota-meter.sh` before any flagship dispatch; queue when at/above warning.
-5. Confirm caps: 1 local executor globally, 1 active task per repo, 1 ticket / 1 branch / 1 PR.
+5. Confirm caps: default 1 local executor globally (up to `LOCAL_MAX_EXECUTORS` when configured), 1 active task per repo, 1 ticket / 1 branch / 1 PR.
 
 ### Governor loop (classify, dispatch, ledger)
 
