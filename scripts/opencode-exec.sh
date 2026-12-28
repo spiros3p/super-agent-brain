@@ -120,6 +120,82 @@ secret_redact_all() {
   fi
 }
 
+# Sanitized endpoint origin + lowercase host (audit-p0 A4 review): prints
+# "<scheme://host[:port]>\t<host>" with userinfo, path, query and fragment
+# stripped, so endpoint facts never echo embedded URL credentials or query
+# tokens. Host parse mirrors scripts/remote-opencode-exec.sh
+# validate_runner_url() (strip userinfo/path/query/fragment, bracketed IPv6,
+# lowercase host); a non-numeric port is dropped, never printed.
+endpoint_origin_host() {
+  local _url="$1" _scheme="" _rest="" _authority="" _hostport="" _host="" _port="" _after="" _disp_host="" _scheme_lc="" _host_lc=""
+  case "$_url" in
+    *://*) _scheme="${_url%%://*}"; _rest="${_url#*://}" ;;
+    *) _rest="$_url" ;;
+  esac
+  _authority="${_rest%%/*}"
+  _authority="${_authority%%\?*}"
+  _authority="${_authority%%#*}"
+  case "$_authority" in
+    *@*) _hostport="${_authority##*@}" ;;
+    *) _hostport="$_authority" ;;
+  esac
+  case "$_hostport" in
+    \[*\]*)
+      _host="${_hostport#\[}"
+      _host="${_host%%\]*}"
+      _disp_host="[$_host]"
+      _after="${_hostport#*\]}"
+      case "$_after" in
+        :*) _port="${_after#:}" ;;
+      esac
+      ;;
+    *:*)
+      _host="${_hostport%%:*}"
+      _port="${_hostport#*:}"
+      _disp_host="$_host"
+      ;;
+    *) _host="$_hostport"; _disp_host="$_hostport" ;;
+  esac
+  case "$_port" in ''|*[!0-9]*) _port="" ;; esac
+  _scheme_lc="$(printf '%s' "$_scheme" | tr '[:upper:]' '[:lower:]')"
+  _host_lc="$(printf '%s' "$_host" | tr '[:upper:]' '[:lower:]')"
+  _disp_host="$(printf '%s' "$_disp_host" | tr '[:upper:]' '[:lower:]')"
+  if [ -n "$_scheme_lc" ]; then
+    if [ -n "$_port" ]; then
+      printf '%s://%s:%s\t%s\n' "$_scheme_lc" "$_disp_host" "$_port" "$_host_lc"
+    else
+      printf '%s://%s\t%s\n' "$_scheme_lc" "$_disp_host" "$_host_lc"
+    fi
+  elif [ -n "$_port" ]; then
+    printf '%s:%s\t%s\n' "$_disp_host" "$_port" "$_host_lc"
+  else
+    printf '%s\t%s\n' "$_disp_host" "$_host_lc"
+  fi
+}
+
+# YAML scalar cleanup for orchestrator provider/model facts (audit-p0 A4
+# review): strip a trailing " #..." comment, trim surrounding whitespace,
+# and strip one pair of matching surrounding single/double quotes.
+yaml_value_clean() {
+  local _v="$1"
+  _v="${_v%$'\r'}"
+  case "$_v" in
+    *" #"*) _v="${_v%% #*}" ;;
+  esac
+  while case "$_v" in *[[:space:]]) true ;; *) false ;; esac; do
+    _v="${_v%[[:space:]]}"
+  done
+  while case "$_v" in [[:space:]]*) true ;; *) false ;; esac; do
+    _v="${_v#[[:space:]]}"
+  done
+  if [ "${#_v}" -ge 2 ]; then
+    case "${_v:0:1}${_v: -1}" in
+      '""'|"''") _v="${_v:1:${#_v}-2}" ;;
+    esac
+  fi
+  printf '%s' "$_v"
+}
+
 # Runtime-facts block (audit-p0 A4, IDEA-038): local-read snapshot injected
 # into the brief at dispatch (after the sync preamble) so executors stop
 # guessing ports/state, and appended verbatim to last-run.txt post-run.
@@ -131,7 +207,7 @@ secret_redact_all() {
 #   queue: no queue file | queue: unparsed | queue.repos=0 (header only)
 #   quota.max_percent=<n|-> quota.age_sec=<sec|-> quota.stale=true|false
 #   quota: no snapshot | quota: unparsed
-#   endpoint.runner=<url> endpoint.runner_loopback=true|false endpoint.usage=<url>
+#   endpoint.runner=<scheme://host[:port]> endpoint.runner_loopback=true|false endpoint.usage=<scheme://host[:port]>
 #   lane.name=<lane> lane.model=<model> lane.variant=<v|-> lane.agent=<agent>
 #   orchestrator.model=<provider/model|unknown>
 # Sources (local reads only, no network, no quota-meter call): queue
@@ -235,17 +311,25 @@ build_runtime_facts() {
       printf '%s\n' 'quota: unparsed' 'quota.max_percent=-' 'quota.age_sec=-' 'quota.stale=true'
     fi
   fi
-  # Endpoints (env or defaults; loopback = runner URL host is local).
-  local _runner _usage _loopback
+  # Endpoints (env or defaults): display is the sanitized origin only
+  # (scheme://host[:port]; userinfo/path/query/fragment stripped), and
+  # loopback compares the parsed lowercase host exactly (127.0.0.1,
+  # localhost, ::1) — a path containing a loopback string never matches.
+  local _runner _usage _loopback _runner_disp _usage_disp _runner_host _parts
   _runner="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
   _usage="${OPENCODE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}"
   _loopback=false
-  case "$_runner" in
-    *127.0.0.1*|*localhost*|*'[::1]'*) _loopback=true ;;
+  _parts="$(endpoint_origin_host "$_runner")"
+  _runner_disp="${_parts%%$'\t'*}"
+  _runner_host="${_parts#*$'\t'}"
+  case "$_runner_host" in
+    127.0.0.1|localhost|::1) _loopback=true ;;
   esac
-  printf 'endpoint.runner=%s\n' "$_runner"
+  _parts="$(endpoint_origin_host "$_usage")"
+  _usage_disp="${_parts%%$'\t'*}"
+  printf 'endpoint.runner=%s\n' "$_runner_disp"
   printf 'endpoint.runner_loopback=%s\n' "$_loopback"
-  printf 'endpoint.usage=%s\n' "$_usage"
+  printf 'endpoint.usage=%s\n' "$_usage_disp"
   # Resolved lane + orchestrator model.
   printf 'lane.name=%s\n' "${LANE:-unknown}"
   printf 'lane.model=%s\n' "${MODEL:-unknown}"
@@ -255,7 +339,7 @@ build_runtime_facts() {
   if [ -r "$ROOT/dsh/models/orchestrator.yml" ]; then
     _prov="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$ROOT/dsh/models/orchestrator.yml" 2>/dev/null | head -n 1 || true)"
     _omodel="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$ROOT/dsh/models/orchestrator.yml" 2>/dev/null | head -n 1 || true)"
-    _prov="${_prov%$'\r'}"; _omodel="${_omodel%$'\r'}"
+    _prov="$(yaml_value_clean "$_prov")"; _omodel="$(yaml_value_clean "$_omodel")"
     if [ -n "$_prov" ] && [ -n "$_omodel" ]; then
       _orch="$_prov/$_omodel"
     fi
@@ -634,6 +718,11 @@ fi
 # read-only plan agents must not touch the tree. The wrapper restores
 # the base branch afterwards in both cases.
 RUNTIME_FACTS="$(build_runtime_facts || true)"
+# Defense in depth (audit-p0 A4 review): redact the whole facts block
+# before it enters the brief, not only on the last-run append path below.
+# A redaction failure dies 64 like every secret_redact_all call site (the
+# EXIT trap armed at branch-attach restores the start branch).
+RUNTIME_FACTS="$(printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all)"
 if [ "$AGENT" = "plan" ]; then
   TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
 elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
