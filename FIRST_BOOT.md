@@ -55,7 +55,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 
 ## STEP 3 - Verify root AGENTS.md and PLATFORM.md
 
-- Confirm `AGENTS.md` and `PLATFORM.md` match configured children in `SERVICES.md` and `scripts/workspace.conf`, and zero unfilled `[FILL: ...]` markers remain in core brain files.
+- Confirm `AGENTS.md` and `PLATFORM.md` match configured children in `SERVICES.md` and `scripts/workspace.conf`, and zero unfilled FILL markers remain in core brain files (doctor.sh `placeholders` check).
 
 ## STEP 4 - Verify CHECKS.md
 

@@ -22,7 +22,8 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$TMP/scripts/"
+cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
 EOF
@@ -1064,6 +1065,313 @@ fi
 git -C "$SVC" stash drop >/dev/null 2>&1 || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
+
+# (t) A1 session storage: ticket state dir is 0700 after dispatch (incl.
+# data/) and the post-run sweep redacts a planted registered secret in
+# text transcripts/logs in place; sqlite .db files are excluded.
+# Fixtures also cover: nested .md/.jsonl files (redacted in place), a
+# symlink inside the ticket dir pointing OUTSIDE it (not followed: the
+# outside target stays untouched), and a pre-existing 0755 ticket dir
+# (chmodded 0700 at dispatch).
+cat >"$TMP/stub-sweep-ok.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'transcript sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/transcript.txt"
+printf 'log sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/run.log"
+printf 'db sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/session.db"
+mkdir -p "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep"
+printf 'note sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep/note.md"
+printf 'event sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/events.jsonl"
+ln -sfn "${SWEEP_OUTSIDE:?}" "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/link.md"
+exit 0
+EOF
+chmod +x "$TMP/stub-sweep-ok.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
+printf '%s\n' 'sweep-secret-9999' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-sweep-ok >/dev/null 2>&1
+mkdir -p "$TMP/state/t-sweep-ok"
+chmod 755 "$TMP/state/t-sweep-ok"
+printf 'outside sweep-secret-9999 end\n' >"$TMP/outside-target.md"
+sweep_ok_rc=0
+SWEEP_OUTSIDE="$TMP/outside-target.md" OPENCODE_BIN="$TMP/stub-sweep-ok.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-sweep-ok --dir "$SVC" --task-class planning -- "sweep ok check" >/dev/null 2>"$TMP/sweep-ok.err" || sweep_ok_rc=$?
+if [ "$sweep_ok_rc" -eq 0 ]; then echo "ok: sweep-ok (exit 0)"; PASS=$((PASS+1)); else echo "NOT OK: sweep-ok rc=$sweep_ok_rc stderr:"; cat "$TMP/sweep-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+_sweep_mode="$(stat -c '%a' "$TMP/state/t-sweep-ok" 2>/dev/null || true)"
+_sweep_data_mode="$(stat -c '%a' "$TMP/state/t-sweep-ok/data" 2>/dev/null || true)"
+if [ "$_sweep_mode" = "700" ] && [ "$_sweep_data_mode" = "700" ]; then echo "ok: ticket-dir-0700-incl-data"; PASS=$((PASS+1)); else echo "NOT OK: ticket dir modes ticket=[$_sweep_mode] data=[$_sweep_data_mode] (want 700/700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null; then
+  echo "ok: sweep-redacts-transcript-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep transcript not redacted:"; cat "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/run.log" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/run.log" 2>/dev/null; then
+  echo "ok: sweep-redacts-log-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep log not redacted:"; cat "$TMP/state/t-sweep-ok/run.log" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/session.db" 2>/dev/null; then
+  echo "ok: sweep-excludes-db-files"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep touched excluded .db file"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-md-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .md not redacted:"; cat "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-jsonl-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .jsonl not redacted:"; cat "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -L "$TMP/state/t-sweep-ok/link.md" ] \
+    && grep -qF "sweep-secret-9999" "$TMP/outside-target.md" 2>/dev/null \
+    && ! grep -qF "[REDACTED]" "$TMP/outside-target.md" 2>/dev/null; then
+  echo "ok: sweep-symlink-not-followed-outside-untouched"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep followed symlink or touched outside target:"; ls -l "$TMP/state/t-sweep-ok/link.md" 2>/dev/null || true; cat "$TMP/outside-target.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ "$_sweep_mode" = "700" ]; then echo "ok: preexisting-0755-ticket-dir-chmodded-0700"; PASS=$((PASS+1)); else echo "NOT OK: pre-existing 0755 ticket dir mode=[$_sweep_mode] after dispatch (want 700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
+
+# (u) A1 sweep failure: wrapper runs with a marker-gated awk shim on PATH
+# (delegates to real awk until the stub touches $SWEEP_MARKER, then fails
+# registry scans) — pre-exec redaction succeeds (no marker yet), the stub
+# plants a transcript, touches the marker, and exits 7. The post-run sweep
+# redactor now fails: sweep warns loudly, rc 7 preserved, transcript left
+# as-is (best-effort hygiene, dispatch outcome unchanged).
+mkdir -p "$TMP/sweep-shim"
+_real_awk_sweep="$(command -v awk)"
+{
+  printf '#!/bin/sh\n'
+  printf 'case " $* " in *secrets.tsv*) if [ -e "${SWEEP_MARKER:-}" ]; then echo shim-awk-boom >&2; exit 1; fi;; esac\n'
+  printf 'exec "%s" "$@"\n' "$_real_awk_sweep"
+} >"$TMP/sweep-shim/awk"
+chmod +x "$TMP/sweep-shim/awk"
+rm -f "$TMP/sweep-marker"
+cat >"$TMP/stub-sweep-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'transcript sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-fail/transcript.txt"
+: >"${SWEEP_MARKER:?}"
+exit 7
+EOF
+chmod +x "$TMP/stub-sweep-fail.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-fail >/dev/null 2>&1 || true
+printf '%s\n' 'sweep-secret-9999' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-sweep-fail >/dev/null 2>&1
+sweep_fail_rc=0
+SWEEP_MARKER="$TMP/sweep-marker" PATH="$TMP/sweep-shim:$PATH" OPENCODE_BIN="$TMP/stub-sweep-fail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-sweep-fail --dir "$SVC" --task-class planning -- "sweep failure check" >/dev/null 2>"$TMP/sweep-fail.err" || sweep_fail_rc=$?
+if [ "$sweep_fail_rc" -eq 7 ] \
+    && grep -qF "transcript redaction sweep failed" "$TMP/sweep-fail.err" \
+    && grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-fail/transcript.txt" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: sweep-failure-warns-rc-preserved"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep-fail rc=$sweep_fail_rc branch=[$(cur "$SVC")] transcript=[$(cat "$TMP/state/t-sweep-fail/transcript.txt" 2>/dev/null)] stderr:"; cat "$TMP/sweep-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-fail >/dev/null 2>&1 || true
+
+# (v) runtime-facts block (audit-p0 A4, IDEA-038): queue counts/oldest age,
+# quota max/age/stale, endpoints, lane + orchestrator model ride in the
+# brief (after the sync preamble) and are appended to last-run post-run.
+f_has() { if grep -qF -- "$2" "$1"; then echo "ok: $3"; PASS=$((PASS+1)); else echo "NOT OK: $3 (missing [$2] in $1)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi; }
+f_range() { # <file> <key> <lo> <hi> <name>
+  local _fv=""
+  _fv="$(sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 || true)"
+  case "$_fv" in
+    ''|*[!0-9]*) echo "NOT OK: $5 (value [$_fv] not numeric)"; FAIL_COUNT=$((FAIL_COUNT+1)); return 0 ;;
+  esac
+  if [ "$_fv" -ge "$3" ] && [ "$_fv" -le "$4" ]; then echo "ok: $5"; PASS=$((PASS+1)); else echo "NOT OK: $5 (value $_fv outside [$3,$4])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+git -C "$SVC" checkout -q main 2>/dev/null || true
+_now0="$(date +%s)"
+{
+  printf 'repo\tticket\tlane\ttask-class\tstatus\tenqueued_epoch\tupdated_epoch\tpid\tpump_starttime\n'
+  printf 'svc-a\tt-old\tbuild\tbuild\tqueued\t%s\t%s\t-\t-\n' "$((_now0 - 7200))" "$((_now0 - 7200))"
+  printf 'svc-a\tt-run\tbuild\tbuild\trunning\t%s\t%s\t123\t-\n' "$((_now0 - 3600))" "$((_now0 - 3600))"
+  printf 'svc-b\tt-blocked\tbuild\tbuild\tblocked\t%s\t%s\t-\t-\n' "$((_now0 - 100))" "$((_now0 - 100))"
+  printf 'svc-b\tt-done\tbuild\tbuild\tdone\t%s\t%s\t-\t-\n' "$((_now0 - 5000))" "$((_now0 - 5000))"
+  printf 'svc-b\tt-q2\tbuild\tbuild\tqueued\t%s\t%s\t-\t-\n' "$((_now0 - 400))" "$((_now0 - 400))"
+} >"$TMP/state/repo-queue.tsv"
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t42\t-\tok\n' "$((_now0 - 60))"
+  printf '%s\t2026-12-27T00:00:00Z\tweekly\t77\t-\tok\n' "$((_now0 - 60))"
+} >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-fresh" --lane plan --ticket t-facts --dir "$SVC" --task-class planning -- "facts fresh check"
+f_has "$STUB_LOG" '== SABO RUNTIME FACTS (local state, may be stale) ==' "facts-header"
+f_has "$STUB_LOG" 'queue.svc-a.queued=1' "facts-svca-queued"
+f_has "$STUB_LOG" 'queue.svc-a.running=1' "facts-svca-running"
+f_has "$STUB_LOG" 'queue.svc-a.blocked=0' "facts-svca-blocked0"
+f_has "$STUB_LOG" 'queue.svc-a.done=0' "facts-svca-done0"
+f_has "$STUB_LOG" 'queue.svc-b.queued=1' "facts-svcb-queued"
+f_has "$STUB_LOG" 'queue.svc-b.blocked=1' "facts-svcb-blocked"
+f_has "$STUB_LOG" 'queue.svc-b.done=1' "facts-svcb-done"
+f_range "$STUB_LOG" 'queue.oldest_age_sec' 7100 7300 "facts-global-oldest-age"
+f_range "$STUB_LOG" 'queue.svc-a.oldest_age_sec' 7100 7300 "facts-svca-oldest-age"
+f_range "$STUB_LOG" 'queue.svc-b.oldest_age_sec' 300 600 "facts-svcb-oldest-age"
+f_has "$STUB_LOG" 'quota.max_percent=77' "facts-quota-max"
+f_has "$STUB_LOG" 'quota.stale=false' "facts-quota-fresh"
+f_range "$STUB_LOG" 'quota.age_sec' 0 300 "facts-quota-age"
+f_has "$STUB_LOG" 'endpoint.runner=http://127.0.0.1:4096' "facts-endpoint-runner-default"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=true' "facts-endpoint-loopback"
+f_has "$STUB_LOG" 'endpoint.usage=https://opencode.ai' "facts-endpoint-usage-sanitized"
+f_has "$STUB_LOG" 'lane.model=opencode-go/claude-haiku-5-5' "facts-lane-model"
+f_has "$STUB_LOG" 'lane.agent=plan' "facts-lane-agent"
+f_has "$STUB_LOG" 'orchestrator.model=unknown' "facts-orchestrator-unknown"
+_off_pre="$(grep -boF -- 'clean tree; on branch opencode/t-facts' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+_off_fact="$(grep -boF -- '== SABO RUNTIME FACTS' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+_off_task="$(grep -boF -- 'facts fresh check' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+if [ -n "$_off_pre" ] && [ -n "$_off_fact" ] && [ -n "$_off_task" ] && [ "$_off_pre" -le "$_off_fact" ] && [ "$_off_fact" -lt "$_off_task" ]; then
+  echo "ok: facts-after-preamble-before-task"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts injection order pre=$_off_pre fact=$_off_fact task=$_off_task"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$TMP/state/t-facts/last-run.txt" '== SABO RUNTIME FACTS (local state, may be stale) ==' "facts-last-run-header"
+f_has "$TMP/state/t-facts/last-run.txt" 'queue.svc-a.running=1' "facts-last-run-count"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts >/dev/null 2>&1 || true
+# Orchestrator model parsed from dsh/models/orchestrator.yml when readable.
+mkdir -p "$TMP/dsh/models"
+printf '  config:\n    provider: opencode-go\n    model: deepseek-v4.1-flash\n' >"$TMP/dsh/models/orchestrator.yml"
+: >"$STUB_LOG"
+run_exec "facts-orchestrator" --lane plan --ticket t-facts-orch --dir "$SVC" --task-class planning -- "facts orchestrator check"
+f_has "$STUB_LOG" 'orchestrator.model=opencode-go/deepseek-v4.1-flash' "facts-orchestrator-parsed"
+rm -rf "$TMP/dsh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-orch >/dev/null 2>&1 || true
+# Custom runner endpoint: env wins, non-loopback labeled false.
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="https://runner.example:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-endpoint --dir "$SVC" --task-class planning -- "facts endpoint check" >/dev/null 2>"$TMP/facts-endpoint.err"; then
+  echo "ok: facts-endpoint-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-endpoint run failed:"; cat "$TMP/facts-endpoint.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=https://runner.example:4096' "facts-endpoint-custom"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=false' "facts-endpoint-not-loopback"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-endpoint >/dev/null 2>&1 || true
+# Stale quota snapshot flagged stale=true (age past QUOTA_SNAPSHOT_MAX_AGE_SEC).
+_now0="$(date +%s)"
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$((_now0 - 7200))"
+} >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-stale" --lane plan --ticket t-facts-stale --dir "$SVC" --task-class planning -- "facts stale check"
+f_has "$STUB_LOG" 'quota.max_percent=10' "facts-stale-max"
+f_has "$STUB_LOG" 'quota.stale=true' "facts-stale-flag"
+f_range "$STUB_LOG" 'quota.age_sec' 7100 7300 "facts-stale-age"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-stale >/dev/null 2>&1 || true
+# Absent state files: graceful absent lines, dispatch proceeds.
+rm -f "$TMP/state/repo-queue.tsv" "$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-absent" --lane plan --ticket t-facts-absent --dir "$SVC" --task-class planning -- "facts absent check"
+f_has "$STUB_LOG" 'queue: no queue file' "facts-absent-queue"
+f_has "$STUB_LOG" 'quota: no snapshot' "facts-absent-quota"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-absent >/dev/null 2>&1 || true
+# Malformed state files: unparsed lines, dispatch still proceeds.
+printf 'garbage header\nnot\ta\tqueue\n' >"$TMP/state/repo-queue.tsv"
+printf 'nonsense\n' >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-malformed" --lane plan --ticket t-facts-malformed --dir "$SVC" --task-class planning -- "facts malformed check"
+f_has "$STUB_LOG" 'queue: unparsed' "facts-malformed-queue"
+f_has "$STUB_LOG" 'quota: unparsed' "facts-malformed-quota"
+f_has "$STUB_LOG" 'quota.stale=true' "facts-malformed-stale"
+rm -f "$TMP/state/repo-queue.tsv" "$TMP/state/quota-snapshot.tsv"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-malformed >/dev/null 2>&1 || true
+
+# (v2) endpoint credential leak (audit-p0 A4 review Must-fix 1): stub env
+# URLs carrying userinfo + query tokens (stub values in the sweep-secret
+# naming convention) must reach neither the prompt nor last-run; only the
+# sanitized scheme://host[:port] origin survives.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="https://stubuser:facts-secret-9999@runner.example:4096/path?token=facts-token-9999#frag" \
+    OPENCODE_GO_USAGE_URL="https://stubuser:facts-secret-9999@usage.example:8443/v1/usage?token=facts-token-9999" \
+    OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-leak --dir "$SVC" --task-class planning -- "facts leak check" >/dev/null 2>"$TMP/facts-leak.err"; then
+  echo "ok: facts-leak-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-leak run failed:"; cat "$TMP/facts-leak.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=https://runner.example:4096' "facts-endpoint-sanitized-runner"
+f_has "$STUB_LOG" 'endpoint.usage=https://usage.example:8443' "facts-endpoint-sanitized-usage"
+if grep -qF "facts-secret-9999" "$STUB_LOG"; then echo "NOT OK: prompt leaks endpoint password"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: prompt-no-endpoint-password"; PASS=$((PASS+1)); fi
+if grep -qF "facts-token-9999" "$STUB_LOG"; then echo "NOT OK: prompt leaks endpoint query token"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: prompt-no-endpoint-query-token"; PASS=$((PASS+1)); fi
+if grep -qF "stubuser" "$STUB_LOG"; then echo "NOT OK: prompt leaks endpoint userinfo user"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: prompt-no-endpoint-userinfo"; PASS=$((PASS+1)); fi
+f_has "$TMP/state/t-facts-leak/last-run.txt" 'endpoint.runner=https://runner.example:4096' "facts-leak-last-run-sanitized"
+if grep -qF "facts-secret-9999" "$TMP/state/t-facts-leak/last-run.txt"; then echo "NOT OK: last-run leaks endpoint password"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: last-run-no-endpoint-password"; PASS=$((PASS+1)); fi
+if grep -qF "facts-token-9999" "$TMP/state/t-facts-leak/last-run.txt"; then echo "NOT OK: last-run leaks endpoint query token"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: last-run-no-endpoint-query-token"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-leak >/dev/null 2>&1 || true
+
+# (v3) loopback label parses the host exactly (audit-p0 A4 review
+# Should-fix 3): a loopback-looking path is not loopback; uppercase
+# LOCALHOST is; bracketed IPv6 ::1 is.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="https://runner.example/127.0.0.1" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-path --dir "$SVC" --task-class planning -- "facts loopback path check" >/dev/null 2>"$TMP/facts-lb-path.err"; then
+  echo "ok: facts-lb-path-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-path run failed:"; cat "$TMP/facts-lb-path.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=https://runner.example' "facts-lb-path-sanitized"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=false' "facts-lb-path-not-loopback"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-path >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="HTTP://LOCALHOST:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-upper --dir "$SVC" --task-class planning -- "facts loopback uppercase check" >/dev/null 2>"$TMP/facts-lb-upper.err"; then
+  echo "ok: facts-lb-upper-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-upper run failed:"; cat "$TMP/facts-lb-upper.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=http://localhost:4096' "facts-lb-upper-sanitized"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=true' "facts-lb-upper-loopback"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-upper >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="http://[::1]:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-v6 --dir "$SVC" --task-class planning -- "facts loopback ipv6 check" >/dev/null 2>"$TMP/facts-lb-v6.err"; then
+  echo "ok: facts-lb-v6-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-v6 run failed:"; cat "$TMP/facts-lb-v6.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=http://[::1]:4096' "facts-lb-v6-sanitized"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=true' "facts-lb-v6-loopback"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-v6 >/dev/null 2>&1 || true
+
+# (v4) orchestrator YAML values are unquoted and comment-stripped
+# (audit-p0 A4 review Should-fix 2): single-quoted provider, double-quoted
+# model with a trailing comment -> clean orchestrator.model fact.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+mkdir -p "$TMP/dsh/models"
+printf "  config:\n    provider: 'opencode-go'\n    model: \"deepseek-v4.1-flash\" # pinned model\n" >"$TMP/dsh/models/orchestrator.yml"
+: >"$STUB_LOG"
+run_exec "facts-orchestrator-quoted" --lane plan --ticket t-facts-orch-q --dir "$SVC" --task-class planning -- "facts orchestrator quoted check"
+f_has "$STUB_LOG" 'orchestrator.model=opencode-go/deepseek-v4.1-flash' "facts-orchestrator-quoted-clean"
+if grep -qF '# pinned model' "$STUB_LOG"; then echo "NOT OK: orchestrator fact leaks YAML trailing comment"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: orchestrator-no-yaml-comment"; PASS=$((PASS+1)); fi
+if grep -qF '"deepseek' "$STUB_LOG"; then echo "NOT OK: orchestrator fact leaks YAML double quotes"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: orchestrator-no-double-quotes"; PASS=$((PASS+1)); fi
+if grep -qF "'opencode-go'" "$STUB_LOG"; then echo "NOT OK: orchestrator fact leaks YAML single quotes"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: orchestrator-no-single-quotes"; PASS=$((PASS+1)); fi
+rm -rf "$TMP/dsh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-orch-q >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

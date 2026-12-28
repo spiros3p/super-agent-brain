@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Single-slot ledger for local executor jobs. Exactly 1 local executor
-# globally: record refuses a second local while one is active (exit 64).
-# Watchdog-friendly: plain TSV state, `clear` frees the slot after a kill,
+# Local executor job ledger. Up to LOCAL_MAX_EXECUTORS local executors
+# globally (audit-p0 B3): record refuses beyond the cap (exit 64). Cap
+# resolves SABO_LOCAL_WORKERS (env wins) > LOCAL_MAX_EXECUTORS in
+# workspace.conf > 1 (default 1 = ADR-009 serial semantics); invalid
+# (non-integer/<1) fails closed exit 64. The OS slot locks in
+# opencode-exec.sh remain the hard enforcement; this ledger is the
+# orchestration record the pump checks after spawn.
+# Watchdog-friendly: plain TSV state, `clear` frees slots after a kill,
 # dead-pid rows are pruned automatically on record/list.
 # Usage:
 #   orchestrator-jobs.sh record --job-id <id> --ticket <short> [--lane <lane>] [--pid <pid>]
 #   orchestrator-jobs.sh list
 #   orchestrator-jobs.sh clear --job-id <id> | --all
 # State: ${ORCHESTRATOR_JOBS_FILE:-<root>/.opencode-exec/orchestrator-jobs.tsv}
-# Exit 64 on policy violation (second local), 1 on state misuse.
+# Exit 64 on policy violation (over local cap), 1 on state misuse.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -20,6 +25,28 @@ if [ -f "$ROOT/scripts/queue-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$ROOT/scripts/queue-lib.sh"
 fi
+if [ -f "$ROOT/scripts/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/conf-lib.sh"
+fi
+
+# Local cap (audit-p0 B3): SABO_LOCAL_WORKERS env wins, else
+# LOCAL_MAX_EXECUTORS from workspace.conf, else 1. Prints the cap;
+# invalid values print nothing and return 64 (callers fail_policy).
+jobs_local_cap() {
+  local _v=""
+  if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
+    _v="$SABO_LOCAL_WORKERS"
+  elif type conf_value >/dev/null 2>&1; then
+    _v="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
+  fi
+  case "${_v:-1}" in
+    ''|*[!0-9]*) return 64 ;;
+  esac
+  _v="$((10#${_v:-1}))"
+  [ "$_v" -ge 1 ] || return 64
+  printf '%s' "$_v"
+}
 
 # Liveness for a ledger row: with a recorded starttime, pin pid+starttime
 # (a recycled PID or a zombie reads dead); legacy rows without one fall back
@@ -129,18 +156,31 @@ case "$CMD" in
       [[ "$PID" =~ ^[0-9]+$ ]] || fail_policy "--pid must be numeric: $PID"
     fi
     case "$JOB_ID$TICKET$LANE" in *$'\t'*|*$'\n'*) fail_policy "fields must not contain tabs or newlines" ;; esac
+    LOCAL_CAP_RAW="${SABO_LOCAL_WORKERS:-}"
+    if [ -z "$LOCAL_CAP_RAW" ] && type conf_value >/dev/null 2>&1; then
+      LOCAL_CAP_RAW="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
+    fi
+    LOCAL_CAP="$(jobs_local_cap)" || fail_policy "invalid LOCAL_MAX_EXECUTORS '$LOCAL_CAP_RAW' (want integer >=1, or unset for 1)"
     acquire_lock
     ensure_file
     prune_stale
     EXISTING="$(active_row || true)"
+    ACTIVE_COUNT="$(awk -F'\t' 'NR > 1 && $1 != "" { n++ } END { print n + 0 }' "$JOBS_FILE")"
+    # Idempotency checked against ALL active rows before any cap refusal:
+    # re-recording an existing job succeeds even at the cap (e.g. j2 of 2).
+    if awk -F'\t' -v j="$JOB_ID" 'NR > 1 && $1 == j { found=1 } END { exit(found ? 0 : 1) }' "$JOBS_FILE"; then
+      echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
+      exit 0
+    fi
     if [ -n "$EXISTING" ]; then
       EXISTING_JID="$(printf '%s' "$EXISTING" | cut -f1)"
       EXISTING_TICKET="$(printf '%s' "$EXISTING" | cut -f2)"
-      if [ "$EXISTING_JID" = "$JOB_ID" ]; then
-        echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
-        exit 0
+      if [ "$LOCAL_CAP" = "1" ]; then
+        fail_policy "second local denied: active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
       fi
-      fail_policy "second local denied: active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
+      if [ "$ACTIVE_COUNT" -ge "$LOCAL_CAP" ]; then
+        fail_policy "local executor cap reached ($ACTIVE_COUNT active, cap $LOCAL_CAP): active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
+      fi
     fi
     TS_EPOCH="$(date +%s)"
     TS_ISO="$(date -u +%FT%TZ)"
@@ -161,7 +201,7 @@ case "$CMD" in
       exit 0
     fi
     printf '%s\n' "$HEADER"
-    printf '%s\n' "$EXISTING"
+    awk -F'\t' 'NR > 1 && $1 != "" { print }' "$JOBS_FILE"
     ;;
   clear)
     CLEAR_JID=""; CLEAR_ALL=0

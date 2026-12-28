@@ -10,8 +10,8 @@
 - **Steps (provision)**:
   1. Confirm decision + stage ticket approval evidence.
   2. Create per-client DB and role; generate strong credentials into secret store (never print).
-  3. Pin Strapi image tag and plugin versions ([FILL: pinned versions]).
-  4. Start container with env file path `[FILL: env path]`; mount media volume or R2 credentials.
+  3. Pin Strapi image tag and plugin versions (populate during SETUP.md: pinned versions).
+  4. Start container with env file path `(populate during SETUP.md: env path)`; mount media volume or R2 credentials.
   5. Configure admin account (pen-name accounts for editors; MFA per owner acceptance), content types per blueprint (`templates/blueprint.md`).
   6. Put site behind reverse proxy with TLS; block public admin except allowlist/VPN per owner.
   7. Schedule nightly DB dump + media sync to R2; record backup destination and owner.

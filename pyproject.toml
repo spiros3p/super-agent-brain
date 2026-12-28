@@ -1,0 +1,11 @@
+# Tool-only config (audit-p0 B4): scripts/ are loose modules, not a package —
+# no [build-system]/[project] on purpose. Ruff + pytest parity only.
+[tool.ruff]
+# 120 matches the longest existing lines in scripts/*.py (no reflow needed).
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["scripts/tests"]

@@ -2,10 +2,16 @@
 # Launch one opencode executor in a repo main checkout. Keys come from the
 # opencode auth file; state is isolated per ticket so concurrent executors do
 # not share a session database.
+# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): the per-ticket state
+# dir ($STATE_ROOT/<ticket>/, incl. data/) is created/chmod 0700 at dispatch
+# (idempotent on existing dirs); after the session completes a post-run sweep
+# redacts text transcripts/logs under it in place (--all, temp+mv per file;
+# sqlite .db excluded — see secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
-export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
+# SEARXNG_URL is env-only: unset stays unset (no host-local default baked
+# in); hosts with a search service export it in their shell environment.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +23,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/owner-confirm.sh"
 # shellcheck source=scripted-commit.sh
 . "$SCRIPT_DIR/scripted-commit.sh"
+# shellcheck source=env-lib.sh
+. "$SCRIPT_DIR/env-lib.sh"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
@@ -49,7 +59,8 @@ options:
   --session-id <id>       resume an existing opencode session
   --title <text>          session title
   --architect-reason <text> required for --lane architect or any resolved
-                          model containing gemini-4-argon (any lane):
+                          model matching a flagship pattern in
+                          routing.json flagship_models (any lane):
                           the build blocker that justifies the flagship lane
   --flagship-reason <text> alias for --architect-reason (same guard)
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
@@ -114,6 +125,273 @@ secret_redact_all() {
   fi
 }
 
+# Sanitized endpoint origin + lowercase host (audit-p0 A4 review): prints
+# "<scheme://host[:port]>\t<host>" with userinfo, path, query and fragment
+# stripped, so endpoint facts never echo embedded URL credentials or query
+# tokens. Host parse mirrors scripts/remote-opencode-exec.sh
+# validate_runner_url() (strip userinfo/path/query/fragment, bracketed IPv6,
+# lowercase host); a non-numeric port is dropped, never printed.
+endpoint_origin_host() {
+  local _url="$1" _scheme="" _rest="" _authority="" _hostport="" _host="" _port="" _after="" _disp_host="" _scheme_lc="" _host_lc=""
+  case "$_url" in
+    *://*) _scheme="${_url%%://*}"; _rest="${_url#*://}" ;;
+    *) _rest="$_url" ;;
+  esac
+  _authority="${_rest%%/*}"
+  _authority="${_authority%%\?*}"
+  _authority="${_authority%%#*}"
+  case "$_authority" in
+    *@*) _hostport="${_authority##*@}" ;;
+    *) _hostport="$_authority" ;;
+  esac
+  case "$_hostport" in
+    \[*\]*)
+      _host="${_hostport#\[}"
+      _host="${_host%%\]*}"
+      _disp_host="[$_host]"
+      _after="${_hostport#*\]}"
+      case "$_after" in
+        :*) _port="${_after#:}" ;;
+      esac
+      ;;
+    *:*)
+      _host="${_hostport%%:*}"
+      _port="${_hostport#*:}"
+      _disp_host="$_host"
+      ;;
+    *) _host="$_hostport"; _disp_host="$_hostport" ;;
+  esac
+  case "$_port" in ''|*[!0-9]*) _port="" ;; esac
+  _scheme_lc="$(printf '%s' "$_scheme" | tr '[:upper:]' '[:lower:]')"
+  _host_lc="$(printf '%s' "$_host" | tr '[:upper:]' '[:lower:]')"
+  _disp_host="$(printf '%s' "$_disp_host" | tr '[:upper:]' '[:lower:]')"
+  if [ -n "$_scheme_lc" ]; then
+    if [ -n "$_port" ]; then
+      printf '%s://%s:%s\t%s\n' "$_scheme_lc" "$_disp_host" "$_port" "$_host_lc"
+    else
+      printf '%s://%s\t%s\n' "$_scheme_lc" "$_disp_host" "$_host_lc"
+    fi
+  elif [ -n "$_port" ]; then
+    printf '%s:%s\t%s\n' "$_disp_host" "$_port" "$_host_lc"
+  else
+    printf '%s\t%s\n' "$_disp_host" "$_host_lc"
+  fi
+}
+
+# YAML scalar cleanup for orchestrator provider/model facts (audit-p0 A4
+# review): strip a trailing " #..." comment, trim surrounding whitespace,
+# and strip one pair of matching surrounding single/double quotes.
+yaml_value_clean() {
+  local _v="$1"
+  _v="${_v%$'\r'}"
+  case "$_v" in
+    *" #"*) _v="${_v%% #*}" ;;
+  esac
+  while case "$_v" in *[[:space:]]) true ;; *) false ;; esac; do
+    _v="${_v%[[:space:]]}"
+  done
+  while case "$_v" in [[:space:]]*) true ;; *) false ;; esac; do
+    _v="${_v#[[:space:]]}"
+  done
+  if [ "${#_v}" -ge 2 ]; then
+    case "${_v:0:1}${_v: -1}" in
+      '""'|"''") _v="${_v:1:${#_v}-2}" ;;
+    esac
+  fi
+  printf '%s' "$_v"
+}
+
+# Runtime-facts block (audit-p0 A4, IDEA-038): local-read snapshot injected
+# into the brief at dispatch (after the sync preamble) so executors stop
+# guessing ports/state, and appended verbatim to last-run.txt post-run.
+# Format (stable keys, one fact per line, deterministic sorted repos):
+#   == SABO RUNTIME FACTS (local state, may be stale) ==
+#   queue.<repo>.queued=<n> queue.<repo>.running=<n> queue.<repo>.blocked=<n>
+#   queue.<repo>.done=<n> queue.<repo>.oldest_age_sec=<sec|->
+#   queue.oldest_age_sec=<sec|-> (oldest queued|running across all repos)
+#   queue: no queue file | queue: unparsed | queue.repos=0 (header only)
+#   quota.max_percent=<n|-> quota.age_sec=<sec|-> quota.stale=true|false
+#   quota: no snapshot | quota: unparsed
+#   endpoint.runner=<scheme://host[:port]> endpoint.runner_loopback=true|false endpoint.usage=<scheme://host[:port]>
+#   lane.name=<lane> lane.model=<model> lane.variant=<v|-> lane.agent=<agent>
+#   orchestrator.model=<provider/model|unknown>
+# Sources (local reads only, no network, no quota-meter call): queue
+# $STATE_ROOT/repo-queue.tsv per repo-queue.sh header (repo, ticket, lane,
+# task-class, status col5, enqueued_epoch col6, ...; statuses
+# queued|running|blocked|done); quota ${QUOTA_SNAPSHOT_FILE:-$STATE_ROOT/
+# quota-snapshot.tsv} per quota-meter.sh TSV (col1 ts_epoch, col4 percent),
+# stale vs QUOTA_SNAPSHOT_MAX_AGE_SEC (default 3600) as in dispatch-guard.sh;
+# endpoints OPENCODE_RUNNER_URL (default http://127.0.0.1:4096) and
+# OPENCODE_GO_USAGE_URL (default https://opencode.ai/zen/go/v1/usage);
+# lane vars already resolved; orchestrator from dsh/models/orchestrator.yml
+# provider/model lines. Advisory only: missing/malformed inputs degrade to
+# absent/unparsed lines and never fail dispatch (guard stays enforcement).
+build_runtime_facts() {
+  local _now _qfile _hdr _lines _repo _nq _nr _nb _nd _oldest _age _global_oldest=""
+  _now="$(date +%s 2>/dev/null || printf '0')"
+  case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+  printf '%s\n' '== SABO RUNTIME FACTS (local state, may be stale) =='
+  _qfile="$STATE_ROOT/repo-queue.tsv"
+  if [ ! -r "$_qfile" ]; then
+    printf '%s\n' 'queue: no queue file'
+  else
+    _hdr="$(head -n 1 "$_qfile" 2>/dev/null || true)"
+    if [ "$_hdr" != "$(printf 'repo\tticket\tlane\ttask-class\tstatus\tenqueued_epoch\tupdated_epoch\tpid\tpump_starttime')" ]; then
+      printf '%s\n' 'queue: unparsed'
+    else
+      _lines="$(awk -F'\t' '
+        NR == 1 { next }
+        NF >= 6 && $1 != "" && ($5 == "queued" || $5 == "running" || $5 == "blocked" || $5 == "done") {
+          r = $1; gsub(/[^A-Za-z0-9_.-]/, "_", r)
+          seen[r] = 1
+          if ($5 == "queued") q[r]++
+          else if ($5 == "running") u[r]++
+          else if ($5 == "blocked") b[r]++
+          else d[r]++
+          if (($5 == "queued" || $5 == "running") && $6 ~ /^[0-9]+$/) {
+            if (!(r in old) || $6 + 0 < old[r]) old[r] = $6 + 0
+          }
+        }
+        END { for (r in seen) printf "%s\t%d\t%d\t%d\t%d\t%d\n", r, q[r] + 0, u[r] + 0, b[r] + 0, d[r] + 0, (r in old) ? old[r] : -1 }
+      ' "$_qfile" 2>/dev/null | LC_ALL=C sort 2>/dev/null || true)"
+      if [ -z "$_lines" ]; then
+        printf '%s\n' 'queue.repos=0' 'queue.oldest_age_sec=-'
+      else
+        while IFS="$(printf '\t')" read -r _repo _nq _nr _nb _nd _oldest; do
+          [ -n "${_repo:-}" ] || continue
+          printf 'queue.%s.queued=%s\n' "$_repo" "$_nq"
+          printf 'queue.%s.running=%s\n' "$_repo" "$_nr"
+          printf 'queue.%s.blocked=%s\n' "$_repo" "$_nb"
+          printf 'queue.%s.done=%s\n' "$_repo" "$_nd"
+          if [ "${_oldest:-}" != "-1" ] && [ -n "${_oldest:-}" ]; then
+            _age=$((_now - _oldest))
+            [ "$_age" -lt 0 ] && _age=0
+            printf 'queue.%s.oldest_age_sec=%s\n' "$_repo" "$_age"
+            if [ -z "$_global_oldest" ] || [ "$_oldest" -lt "$_global_oldest" ]; then
+              _global_oldest="$_oldest"
+            fi
+          else
+            printf 'queue.%s.oldest_age_sec=-\n' "$_repo"
+          fi
+        done <<<"$_lines"
+        if [ -n "$_global_oldest" ]; then
+          _age=$((_now - _global_oldest))
+          [ "$_age" -lt 0 ] && _age=0
+          printf 'queue.oldest_age_sec=%s\n' "$_age"
+        else
+          printf '%s\n' 'queue.oldest_age_sec=-'
+        fi
+      fi
+    fi
+  fi
+  # Quota snapshot (guard-compatible parse; never calls quota-meter/HTTP).
+  local _quota_file _max_age _parsed _ts="" _qmax="" _stale _qage
+  _quota_file="${QUOTA_SNAPSHOT_FILE:-$STATE_ROOT/quota-snapshot.tsv}"
+  _max_age="${QUOTA_SNAPSHOT_MAX_AGE_SEC:-3600}"
+  case "$_max_age" in ''|*[!0-9]*) _max_age=3600 ;; esac
+  if [ ! -r "$_quota_file" ]; then
+    printf '%s\n' 'quota: no snapshot'
+  else
+    _parsed="$(awk -F'\t' '
+      /^#/ { next }
+      $1 == "ts_epoch" { next }
+      NF >= 4 {
+        if (ts == "" && $1 ~ /^[0-9]+$/) ts = $1
+        if ($4 ~ /^[0-9]+(\.[0-9]+)?$/) { v = int($4); if (max == "" || v > max) max = v }
+      }
+      END { if (ts != "" || max != "") printf "%s %s\n", ts, max }
+    ' "$_quota_file" 2>/dev/null || true)"
+    { read -r _ts _qmax <<<"$_parsed" || true; }
+    case "${_ts:-}" in ''|*[!0-9]*) _ts="" ;; esac
+    case "${_qmax:-}" in ''|*[!0-9]*) _qmax="" ;; esac
+    if [ -n "$_ts" ] && [ -n "$_qmax" ]; then
+      _qage=$((_now - _ts))
+      [ "$_qage" -lt 0 ] && _qage=0
+      _stale=false
+      [ "$_qage" -gt "$_max_age" ] && _stale=true
+      printf 'quota.max_percent=%s\n' "$_qmax"
+      printf 'quota.age_sec=%s\n' "$_qage"
+      printf 'quota.stale=%s\n' "$_stale"
+    else
+      printf '%s\n' 'quota: unparsed' 'quota.max_percent=-' 'quota.age_sec=-' 'quota.stale=true'
+    fi
+  fi
+  # Endpoints (env or defaults): display is the sanitized origin only
+  # (scheme://host[:port]; userinfo/path/query/fragment stripped), and
+  # loopback compares the parsed lowercase host exactly (127.0.0.1,
+  # localhost, ::1) — a path containing a loopback string never matches.
+  local _runner _usage _loopback _runner_disp _usage_disp _runner_host _parts
+  _runner="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
+  _usage="${OPENCODE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}"
+  _loopback=false
+  _parts="$(endpoint_origin_host "$_runner")"
+  _runner_disp="${_parts%%$'\t'*}"
+  _runner_host="${_parts#*$'\t'}"
+  case "$_runner_host" in
+    127.0.0.1|localhost|::1) _loopback=true ;;
+  esac
+  _parts="$(endpoint_origin_host "$_usage")"
+  _usage_disp="${_parts%%$'\t'*}"
+  printf 'endpoint.runner=%s\n' "$_runner_disp"
+  printf 'endpoint.runner_loopback=%s\n' "$_loopback"
+  printf 'endpoint.usage=%s\n' "$_usage_disp"
+  # Resolved lane + orchestrator model.
+  printf 'lane.name=%s\n' "${LANE:-unknown}"
+  printf 'lane.model=%s\n' "${MODEL:-unknown}"
+  printf 'lane.variant=%s\n' "${VARIANT:--}"
+  printf 'lane.agent=%s\n' "${AGENT:-unknown}"
+  local _orch="unknown" _prov="" _omodel=""
+  if [ -r "$ROOT/dsh/models/orchestrator.yml" ]; then
+    _prov="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$ROOT/dsh/models/orchestrator.yml" 2>/dev/null | head -n 1 || true)"
+    _omodel="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$ROOT/dsh/models/orchestrator.yml" 2>/dev/null | head -n 1 || true)"
+    _prov="$(yaml_value_clean "$_prov")"; _omodel="$(yaml_value_clean "$_omodel")"
+    if [ -n "$_prov" ] && [ -n "$_omodel" ]; then
+      _orch="$_prov/$_omodel"
+    fi
+  fi
+  printf 'orchestrator.model=%s\n' "$_orch"
+  return 0
+}
+
+# Post-run transcript sweep (audit-p0 A1, IDEA-063/P1-2): redact text
+# artifacts at rest under $STATE (per-ticket dir) in place — transcripts/
+# logs (*.txt *.md *.jsonl *.log) NOT sqlite .db files — via
+# secret-registry.sh redact --all (a session may echo any ticket's secret)
+# through temp+mv per file. Best-effort hygiene layer over the already
+# fail-closed evidence surfaces: a per-file failure (nonzero exit OR
+# empty output for nonempty input, same detection as secret_redact_all)
+# warns loudly on stderr and never changes the dispatch outcome/rc.
+# Called immediately after the executor exits (success or failure), before
+# every post-exec restore/exit path below.
+sweep_session_transcripts() {
+  [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
+  local _state="${STATE:-$STATE_ROOT/$TICKET}"
+  [ -d "$_state" ] || return 0
+  local _f _tmp _rc _destdir
+  while IFS= read -r -d '' _f; do
+    # Same-dir temp: mv onto $_f is then a same-filesystem atomic rename,
+    # never a cross-device copy+unlink that truncates $_f if interrupted.
+    _destdir="$(dirname "$_f")"
+    _tmp="$(mktemp "$_destdir/.redact.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_tmp" ]; then
+      echo "opencode-exec: WARN: transcript redaction sweep: cannot create temp file for $_f; dispatch outcome unchanged" >&2
+      continue
+    fi
+    _rc=0
+    "$ROOT/scripts/secret-registry.sh" redact --all <"$_f" >"$_tmp" || _rc=$?
+    if [ "$_rc" -ne 0 ] || { [ -s "$_f" ] && [ ! -s "$_tmp" ]; }; then
+      echo "opencode-exec: WARN: transcript redaction sweep failed for $_f (helper exit $_rc); dispatch outcome unchanged" >&2
+      rm -f "$_tmp"
+      continue
+    fi
+    if ! mv "$_tmp" "$_f"; then
+      echo "opencode-exec: WARN: transcript redaction sweep: cannot move redacted temp into place for $_f; dispatch outcome unchanged" >&2
+      rm -f "$_tmp"
+    fi
+  done < <(find "$_state" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
+  return 0
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --lane) LANE="${2:?--lane needs a value}"; shift 2 ;;
@@ -144,17 +422,49 @@ TASK="$*"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
-# Single-local hard gate: exclusive flock on local.lock, held for the
-# lifetime of the executor (fd inherited across exec below). Checked
-# first so a second local launch refuses with exit 64 before touching
-# any state. The ledger (orchestrator-jobs.sh) is the orchestration
-# record only; this lock is the enforcement.
-command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce single-local"
-LOCK_FILE="$STATE_ROOT/local.lock"
+# Local worker slots hard gate (audit-p0 B3 / IDEA-069): exclusive
+# flock on local-slot-<i>.lock (i=1..N), first free slot wins, held
+# for the lifetime of the executor (fd inherited across exec below).
+# N from SABO_LOCAL_WORKERS (env wins) else LOCAL_MAX_EXECUTORS in
+# workspace.conf (conf_value) else 1. Default/unset = 1 = today
+# byte-identical behavior (slot-1 only). Invalid (non-integer/<1)
+# dies 64 fail-closed before touching any state. Checked first so an
+# over-cap launch refuses with exit 64 before touching any state.
+# The ledger (orchestrator-jobs.sh) is the orchestration record only;
+# these locks are the enforcement. Non-goals: no two executors in one
+# checkout ever (per-repo lock below still refuses the second), no
+# worktree/clone-per-worker (ADR-009).
+command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce local worker slots"
+LOCAL_N=""
+if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
+  LOCAL_N="$SABO_LOCAL_WORKERS"
+else
+  LOCAL_N="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
+fi
+case "${LOCAL_N:-1}" in
+  ''|*[!0-9]*) die "invalid LOCAL_MAX_EXECUTORS '${LOCAL_N:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
+esac
+LOCAL_N="$((10#${LOCAL_N:-1}))"
+[ "$LOCAL_N" -ge 1 ] \
+  || die "invalid LOCAL_MAX_EXECUTORS '$LOCAL_N' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
 mkdir -p "$STATE_ROOT"
-exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
-flock -n "$LOCAL_LOCK_FD" \
-  || die "second local executor denied: $LOCK_FILE is held; one local executor globally (kill then clear the active run first)"
+LOCAL_LOCK_FD=""
+LOCK_FILE=""
+_local_i=1
+while [ "$_local_i" -le "$LOCAL_N" ]; do
+  LOCK_FILE="$STATE_ROOT/local-slot-${_local_i}.lock"
+  # Rollout: drain old executors before upgrade; N=1 uses local-slot-1.lock, stale legacy local.lock ignored.
+  exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
+  if flock -n "$LOCAL_LOCK_FD"; then
+    break
+  fi
+  exec {LOCAL_LOCK_FD}>&-
+  LOCAL_LOCK_FD=""
+  _local_i=$((_local_i + 1))
+done
+if [ "$_local_i" -gt "$LOCAL_N" ]; then
+  die "second local executor denied: all $LOCAL_N local slot(s) held ($STATE_ROOT/local-slot-*.lock); up to $LOCAL_N local executor(s) globally (kill then clear the active run first)"
+fi
 # No explicit unlock: the fd closes (releasing the lock) when the
 # executor exits. The lock file itself stays as a marker.
 
@@ -162,10 +472,9 @@ WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 
 # Agent git identity + credentials: commits and pushes are the bot, never the
-# owner. Source the 0600 bot token; use an isolated gh config per ticket.
+# owner. Parse the 0600 bot token file as data; use an isolated gh config per ticket.
 if [ -f "$GH_AGENT_ENV" ]; then
-  # shellcheck disable=SC1090
-  . "$GH_AGENT_ENV"
+  load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
   if [ -n "${GH_TOKEN:-}" ]; then
     export GH_TOKEN
     GH_DIR="$STATE_ROOT/$TICKET/gh"
@@ -196,7 +505,7 @@ git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
   || die "not a git checkout: $REAL_DIR"
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
-# lifetime of the executor (same pattern as local.lock). The queue
+# lifetime of the executor (same pattern as local-slot locks). The queue
 # (repo-queue.sh) is the waiting room; this lock is the enforcement:
 # at most one running executor per repo.
 repo_slug() {
@@ -223,13 +532,14 @@ dr_model_shape_ok "opencode-exec:" exec "$LANE" "$MODEL" || exit 64
 dr_variant_hash_ok "opencode-exec:" "$VARIANT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
 dr_model_provider_ok "opencode-exec:" exec "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
-# Incident 2026-11-19: architect (gemini-4-argon) was used for routine build,
-# config, research, and review-fix work. Guard the RESOLVED model, not just
-# the lane: --lane architect OR any resolved model containing gemini-4-argon
-# (any lane, including planning) requires a reason.
+# Incident 2026-11-19: the flagship/architect model was used for routine
+# build, config, research, and review-fix work. Guard the RESOLVED model,
+# not just the lane: --lane architect OR any resolved model matching a
+# routing.json flagship_models pattern (any lane, incl. planning) needs a
+# reason.
 # Task-class/lane pairing + flagship guard come from dispatch-rules.sh.
-# Incident 2026-11-19: review stays a separate lane/agent, and architect
-# (gemini-4-argon) is guarded on the RESOLVED model, not just the lane.
+# Incident 2026-11-19: review stays a separate lane/agent, and architect is
+# guarded on the RESOLVED model, not just the lane.
 # Call order preserves this wrapper's historical check sequence (incl. the
 # exec-only Scope: and TSV-safety checks interleaved here).
 dr_task_class_ok "opencode-exec:" "$TASK_CLASS" || exit 64
@@ -444,17 +754,28 @@ fi
 # commits/pushes post-session via scripted-commit.sh, audit-p0 G7);
 # read-only plan agents must not touch the tree. The wrapper restores
 # the base branch afterwards in both cases.
+RUNTIME_FACTS="$(build_runtime_facts || true)"
+# Defense in depth (audit-p0 A4 review): redact the whole facts block
+# before it enters the brief, not only on the last-run append path below.
+# A redaction failure dies 64 like every secret_redact_all call site (the
+# EXIT trap armed at branch-attach restores the start branch).
+RUNTIME_FACTS="$(printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all)"
 if [ "$AGENT" = "plan" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
+  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
 elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
+  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
 else
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
+  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
 STATE="$STATE_ROOT/$TICKET"
 mkdir -p "$STATE/data/opencode" "$STATE/state" "$STATE/cache"
+# 0700 session storage at rest (audit-p0 A1): tighten the ticket dir, its
+# data/ subdir (XDG_DATA_HOME below, holds the opencode session DB), and the
+# sibling state/cache dirs on every dispatch — idempotent for existing dirs
+# created loose by older runs. (gh dir above is already chmod 700.)
+chmod 700 "$STATE" "$STATE/data" "$STATE/state" "$STATE/cache"
 ln -sfn "$AUTH_FILE" "$STATE/data/opencode/auth.json"
 
 export XDG_DATA_HOME="$STATE/data"
@@ -474,8 +795,13 @@ export OPENCODE_AGENT="$AGENT"
 export OPENCODE_MODEL="$MODEL"
 export OPENCODE_VARIANT="${VARIANT:--}"
 export OPENCODE_TICKET="$TICKET"
-export OPENCODE_ORCHESTRATOR_MODEL="opencode-go/deepseek-v4.1-flash"
-export OPENCODE_ORCHESTRATOR_VARIANT="high"
+# Orchestrator slug/variant from routing.json (single home; dispatch-rules.sh
+# getters return empty on missing/malformed config — no built-in fallback
+# defaults; check-model-routing.sh fails closed on bad config).
+OPENCODE_ORCHESTRATOR_MODEL="$(dr_routing_orchestrator_model)"
+export OPENCODE_ORCHESTRATOR_MODEL
+OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"
+export OPENCODE_ORCHESTRATOR_VARIANT
 
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
   "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
@@ -486,11 +812,18 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
 fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
+# Ledger rotation + ticket index (audit-p0 B8, ledger-lib.sh): append
+# under the dispatch-log flock; rotate by size BEFORE appending (die
+# loud on rotation failure, never append to an oversized ledger);
+# index the row best-effort after append (index never gates evidence).
+ledger_lock_acquire "$LOG_FILE" || die "cannot lock dispatch ledger $LOG_FILE; refusing dispatch"
 if [ ! -f "$LOG_FILE" ]; then
   printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk\n' >"$LOG_FILE"
 fi
-TS_EPOCH="$(date +%s)"
-TS_ISO="$(date -u +%FT%TZ)"
+ledger_rotate_if_needed "$LOG_FILE" $'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk' \
+  || die "dispatch ledger rotation failed for $LOG_FILE; refusing to append to oversized unrotated ledger"
+TS_EPOCH="$(ledger_close_lock_fds; date +%s)"
+TS_ISO="$(ledger_close_lock_fds; date -u +%FT%TZ)"
 REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
 # Optional trailing columns (10/11/12): repo slug + main dir + brief risk
 # (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
@@ -503,7 +836,9 @@ else
 fi
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
-  | secret_redact_all >>"$LOG_FILE"
+  | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
+ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
+ledger_lock_release
 
 if [ -n "$VARIANT" ]; then
   args=(run --agent "$AGENT" -m "${MODEL}#${VARIANT}")
@@ -522,6 +857,18 @@ cd "$REAL_DIR"
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
+# Transcript sweep at rest (audit-p0 A1): immediately after the session
+# completes — success or failure — before every post-exec restore/exit
+# path below, so no exit branch (review-outcome, scripted-commit, restore
+# failure, final rc) can skip it. Best-effort: warns only, rc preserved.
+sweep_session_transcripts || true
+# Runtime-facts (audit-p0 A4): append the same pre-exec block to last-run
+# post-run (advisory evidence copy; redaction failure warns only and never
+# changes the dispatch outcome/rc, like the transcript sweep above).
+if [ -n "${RUNTIME_FACTS:-}" ]; then
+  printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all >>"$STATE/last-run.txt" \
+    || echo "opencode-exec: WARN: could not append runtime facts to $STATE/last-run.txt; dispatch outcome unchanged" >&2
+fi
 # Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6): after a successful
 # (exit 0) review-lane run (lane review|review-fallback, agent plan), append
 # one ok row to <state>/review-outcomes.tsv binding ticket + executed model

@@ -87,12 +87,13 @@ esac
 # Token source: mirror gh-agent.sh. Never fall back to the ambient gh session.
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=env-lib.sh
+. "$SCRIPT_DIR/env-lib.sh"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 _preset_token="${GH_TOKEN:-}"
 if [ -f "$ENV_FILE" ]; then
-  # shellcheck disable=SC1090
-  . "$ENV_FILE"
+  load_env_file "$ENV_FILE" || { echo "token-scope-check: cannot parse $ENV_FILE as data; no snapshot written" >&2; exit 4; }
   if [ -z "${GH_TOKEN:-}" ] && [ -n "$_preset_token" ]; then
     GH_TOKEN="$_preset_token"
   fi

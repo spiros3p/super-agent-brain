@@ -10,3 +10,5 @@
 3. **Queued serial execution**: locally, max 1 executor runs globally (`.opencode-exec/local.lock`) and max 1 active task per repo. Additional tickets queue in `scripts/repo-queue.sh` (reviews sorted first) and drain via `scripts/queue-pump.sh`.
 
 **Consequences**: Predictable memory footprint, zero worktree drift, and deterministic per-repo queuing.
+
+**Amendment 2026-12-28 (audit-p0 B3 / IDEA-069)**: the local cap is now configurable — `LOCAL_MAX_EXECUTORS` in `scripts/workspace.conf` (`SABO_LOCAL_WORKERS` env wins), default/unset = 1, which is exactly the ADR-009 serial semantics above (`.opencode-exec/local-slot-1.lock`, one ticket at a time). Raising N above 1 is an explicit owner choice: the pump stays singleton, same-repo tickets still never run in parallel (per-repo lock + queue running-row skip), and zero worktrees is unchanged. Remote dispatch gains the analogous optional cap `OPENCODE_RUNNER_MAX_CONCURRENT` (unset = uncapped, per-repo lock only; over-cap refuses, never queues).

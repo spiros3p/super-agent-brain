@@ -1,6 +1,6 @@
 # Releasing
 
-> Brain-native release rules. `scripts/release-guard.sh` is child-repo/npm-oriented — NOT used for this brain repo.
+> Brain-native release rules. `scripts/release-guard.sh` is child-repo oriented with an npm-oriented default path (`package.json` version checks) — NOT used for this brain repo; non-Node repos take the per-repo `RELEASE_CMD_<SLUG>` path (audit-p0 B7, `scripts/workspace.conf`) instead.
 
 ## Version source
 

@@ -44,13 +44,57 @@ FIELDS = [
 HEADER = "| " + " | ".join(FIELDS) + " |\n|" + "---|" * len(FIELDS) + "\n"
 
 
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_env_file(path: Path) -> dict[str, str]:
+    """Parse an env file as data (mirror of scripts/env-lib.sh load_env_file).
+
+    Canonical rules (see env-lib.sh header): skip blank/leading-space and
+    comment lines; strip one optional "export " prefix; key must match
+    ^[A-Za-z_][A-Za-z0-9_]*$; split at the first '=' only; strip one
+    trailing CR; strip one matching outer quote layer iff first+last chars
+    match (unbalanced quotes stay literal); reject values containing "$("
+    or a backtick (literal dollars and ${...} text pass unexpanded).
+    Lines split on LF only (a lone CR is data, not a separator); the
+    last occurrence of a duplicate key in the file wins.
+    Environ precedence (intentional divergence from env-lib.sh, pinned
+    by ticket-lib tests): this parser returns the file's last-wins dict,
+    but _load_file applies it via setdefault, so a pre-existing environ
+    value wins over the file. Shell loaders instead let the file win
+    (gh-agent.env must override the harness env).
+    Raises ValueError naming line number + key only, never the value.
+    Caller decides whether a missing file is ok (see _load_file).
+    """
+    parsed: dict[str, str] = {}
+    # read_bytes+decode avoids text-mode universal-newline translation
+    # (which would turn a lone CR into a line boundary); split("\n")
+    # mirrors the shell LF-only read.
+    for lineno, raw in enumerate(path.read_bytes().decode().split("\n"), start=1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line or line[0] in (" ", "\t") or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        if "=" not in line:
+            raise ValueError(f"env file {path} line {lineno}: missing '=' (no key)")
+        key, value = line.split("=", 1)
+        if not _ENV_KEY_RE.match(key):
+            raise ValueError(f"env file {path} line {lineno}: invalid key {key!r}")
+        if "$(" in value or "`" in value:
+            raise ValueError(
+                f"env file {path} line {lineno}: key {key}: "
+                "value contains command substitution or backtick"
+            )
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        parsed[key] = value  # file-internal duplicates: last wins
+    return parsed
+
+
 def _load_file(path: Path) -> None:
     if path.exists():
-        for raw in path.read_text().splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
+        for key, value in _parse_env_file(path).items():
             os.environ.setdefault(key, value)
 
 
@@ -62,18 +106,9 @@ def _read_notify_token() -> str:
     token = os.environ.get("NOTIFY_TOKEN", "") or os.environ.get("WM_NOTIFY_TOKEN", "")
     if token:
         return token
-    try:
-        text = WINDMILL_ENV.read_text()
-    except OSError:
+    if not WINDMILL_ENV.exists():
         return ""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        if key.strip() == "WM_NOTIFY_TOKEN":
-            return value.strip()
-    return ""
+    return _parse_env_file(WINDMILL_ENV).get("WM_NOTIFY_TOKEN", "")
 
 
 def now() -> datetime:
@@ -267,6 +302,64 @@ def send(envelope: dict[str, object]) -> dict[str, object]:
     if not isinstance(data, dict) or not data.get("sent"):
         raise RuntimeError(f"notify returned {data}")
     return data
+
+
+# Send-failure classification (audit-p0 B4): transport = send-layer failures
+# (HTTPError is a URLError is an OSError; TimeoutError is an OSError;
+# RuntimeError is how send() normalizes HTTP/URLError, not-sent replies and
+# a missing notify token). Data = ticket-row handling (JSONDecodeError is a
+# ValueError; KeyError/TypeError from row fields / envelope encoding).
+TRANSPORT_EXCEPTIONS = (urllib.error.URLError, TimeoutError, OSError, RuntimeError)
+DATA_EXCEPTIONS = (ValueError, KeyError, TypeError)
+
+
+def classify_send_error(exc: BaseException) -> str:
+    """Return 'transport' or 'data' for a send-attempt exception."""
+    if isinstance(exc, TRANSPORT_EXCEPTIONS):
+        return "transport"
+    if isinstance(exc, DATA_EXCEPTIONS):
+        return "data"
+    return "transport"  # unknown: send() normalizes its failures; assume send-layer
+
+
+class SendFailures:
+    """Counts failed send attempts by class. Summary format (stable,
+    digest-readable): 'sends failed=N (transport=T data=D)'."""
+
+    def __init__(self) -> None:
+        self.transport = 0
+        self.data = 0
+
+    @property
+    def total(self) -> int:
+        return self.transport + self.data
+
+    def record(self, exc: BaseException) -> str:
+        kind = classify_send_error(exc)
+        if kind == "transport":
+            self.transport += 1
+        else:
+            self.data += 1
+        return kind
+
+    def summary(self) -> str:
+        return f"sends failed={self.total} (transport={self.transport} data={self.data})"
+
+
+def send_counted(build_envelope, send_fn, failures: SendFailures, ticket: str, label: str):
+    """Build the envelope and make one send attempt. On any Exception:
+    record it (classify_send_error fallback: unknown -> transport), print
+    '<ticket> <label>: <kind> (<ExcType>)' to stderr (ticket id + outcome +
+    class + exception type only; never the exception message, which can
+    echo ticket payloads/server detail), return None so remaining tickets
+    process. On success return send_fn's data dict."""
+    try:
+        envelope = build_envelope()
+        return send_fn(envelope)
+    except Exception as exc:
+        kind = failures.record(exc)
+        print(f"{ticket} {label}: {kind} ({type(exc).__name__})", file=sys.stderr)
+        return None
 
 
 def make_envelope(

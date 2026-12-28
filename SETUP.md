@@ -47,7 +47,7 @@ Follow script phase by phase.
      > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and default model routing table, or customize any harness, provider, or per-lane model?"*
 6. **Apply harness and model choices**:
    - User customize models/providers → update `dsh/models/*.yml`, `opencode/models/*.json`, `ROUTING.md` (ensure default `review` model family differs from default `build` model family per `DECISIONS/ADR-005-reviewer-diversity.md`).
-   - Run `scripts/check-model-routing.sh`, confirm outputs `model routing OK`. Also checks `ROUTING.md` routing table + lane files agree, any `minimax-m3.1-flash` lane use variant `thinking` in `opencode/models/*.json`.
+   - Run `scripts/check-model-routing.sh`, confirm outputs `model routing OK`. Also checks `ROUTING.md` routing table + lane files agree, any lane whose model matches a `routing.json` `thinking_variant_models` pattern uses variant `thinking` in `opencode/models/*.json`.
    - Check credentials without printing keys (`jq 'keys' ~/.local/share/opencode/auth.json` and `gh auth status`). `gh` unauthenticated → ask user run `gh auth login` in terminal.
    - User choose custom providers outside `opencode-go` / `nvidia` → record `# ALLOWED_PROVIDERS=<comma-separated-providers>` at top of `scripts/workspace.conf`.
 
@@ -88,9 +88,9 @@ Follow script phase by phase.
 ## Phase 5 - Materialize Brain, Onboard Child Repo Skills & Boot
 
 11. **Write all workspace files**:
-    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines).
+    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); for each non-Node repo also declare `# VERIFY_CMD_<SLUG>=<command>` / `# RELEASE_CMD_<SLUG>=<command>` (slug = dir basename uppercased, non-alnum→`_`) so `scripts/executor-preflight.sh` and `scripts/release-guard.sh` run the repo's own commands instead of npm/`package.json` defaults.
     - Update `.gitignore` to ignore every child repo directory at the workspace root.
-    - Populate `AGENTS.md`, `INIT.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `GLOSSARY.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled `[FILL: ...]` markers remain in active sections.
+    - Populate `AGENTS.md`, `INIT.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `GLOSSARY.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled FILL markers remain in active sections (doctor.sh `placeholders` check).
     - Initialize `TICKETS.json` from `TICKETS.example.json` (verify `git check-ignore TICKETS.json` succeeds).
 12. **Child repository skill onboarding (optional, recommended)**:
     - If `~/.agents/SKILL_DIRECTORY.md` is present, offer to run `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md` on each child repository that lacks an `AGENTS.md` managed skills section.

@@ -4,12 +4,15 @@
 # an unattended prompt from blocking.
 set -euo pipefail
 
-export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
+# SEARXNG_URL is env-only: unset stays unset (no host-local default baked
+# in); hosts with a search service export it in their shell environment.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 cd "$ROOT"
 
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
@@ -21,14 +24,19 @@ SESSION_FILE="$STATE/digest-session"
 OUT_DIR="$STATE/digests"
 LOCK_FILE="$STATE/digest.lock"
 PATCH="$ROOT/dsh/models/digest.yml"
-PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo opencode-go)"
-PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo deepseek-v4.1-flash)"
-PATCH_EFFORT="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo high)"
+# When digest.yml is unreadable, fields come from routing.json via
+# dispatch-rules.sh getters: orchestrator provider / bare model id /
+# variant (getters return empty on missing/malformed config; no
+# built-in fallback defaults).
+PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_PROVIDER" ] || PATCH_PROVIDER="$(dr_routing_orchestrator_provider)"
+PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_MODEL" ] || PATCH_MODEL="$(dr_routing_orchestrator_model_id)"
+PATCH_EFFORT="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_EFFORT" ] || PATCH_EFFORT="$(dr_routing_orchestrator_variant)"
 MODEL_LABEL="${PATCH_PROVIDER}/${PATCH_MODEL} ${PATCH_EFFORT} (dsh/models/digest.yml)"
+# PATH/env only: no hard-coded harness path fallback (audit-p0 A2).
 DSH_BIN="${DSH_BIN:-$(command -v dsh || true)}"
-if [ -z "$DSH_BIN" ] && [ -x /usr/local/bin/dsh ]; then
-  DSH_BIN=/usr/local/bin/dsh
-fi
 MODE="daily"
 DRY_RUN=0
 
@@ -105,6 +113,7 @@ Then gather facts:
 - Read ATTENTION.md and list every open item with its owner and blocking state.
 - List checks that are enabled and due/overdue; do not run check actions.
 - Run ${ROOT}/scripts/stuck-detect.sh and report any STUCK lines as active blockers.
+- Read repo-queue.tsv under \$OPENCODE_EXEC_STATE (default ${ROOT}/.opencode-exec/): report per-repo queue depth + oldest-ticket age.
 EOF
 )"
 
@@ -149,7 +158,10 @@ fi
 TMP="$(mktemp)"
 ERR="$(mktemp)"
 TEXT_TMP="$(mktemp)"
-trap 'rm -f "$TMP" "$ERR" "$TEXT_TMP"' EXIT
+OUT_TMP=""
+RAW_TMP=""
+cleanup_digest_tmp() { rm -f "$TMP" "$ERR" "$TEXT_TMP" ${OUT_TMP:+"$OUT_TMP"} ${RAW_TMP:+"$RAW_TMP"}; }
+trap cleanup_digest_tmp EXIT
 
 run_dsh() {
   local create="$1"
@@ -196,31 +208,49 @@ FINAL_REASON="$(jq -r 'select(.type == "final") | .reason.kind // empty' "$TMP" 
 jq -r 'select(.type == "final") | .text // empty' "$TMP" 2>/dev/null >"$TEXT_TMP" || true
 
 # Redact registered secrets from the final text before it is composed into
-# OUT (IDEA-047); absent tool/registry leaves the text unchanged.
-# Deliberate fail-open: if the redactor itself fails, warn loudly on stderr
-# and proceed with the unredacted final text (digest never blocks on it).
+# OUT (IDEA-047); absent tool/registry leaves the text unchanged (missing
+# registry = passthrough per secret-registry contract).
+# Fail-closed (audit-p0 A1, IDEA-063/P1-2): redactor failure — nonzero exit
+# OR empty output for nonempty input (same detection as opencode-exec.sh
+# secret_redact_all) — writes NO new digest: OUT is composed to a temp file
+# and mv'd into place only after successful redaction (see below), a prior
+# OUT (if any) stays untouched, temps are cleaned, exit is nonzero loud.
+# An unredacted digest must never reach disk to keep the daily job alive.
 if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
   _redact_tmp="$(mktemp)"
-  if "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TEXT_TMP" >"$_redact_tmp"; then
-    cat "$_redact_tmp" >"$TEXT_TMP"
-  else
-    echo "digest: WARNING: secret redaction failed for final text; proceeding unredacted (deliberate fail-open)" >&2
+  _redact_rc=0
+  "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TEXT_TMP" >"$_redact_tmp" || _redact_rc=$?
+  if [ "$_redact_rc" -ne 0 ] || { [ -s "$TEXT_TMP" ] && [ ! -s "$_redact_tmp" ]; }; then
+    echo "digest: FAIL: secret redaction failed for final text (helper exit $_redact_rc); refusing to write digest unredacted" >&2
+    rm -f "$_redact_tmp"
+    exit 1
   fi
+  cat "$_redact_tmp" >"$TEXT_TMP"
   rm -f "$_redact_tmp"
 fi
 
 if [[ "$FINAL_REASON" != "completed" || ! -s "$TEXT_TMP" ]]; then
   RAW="$OUT_DIR/${STAMP}-${MODE}.raw.jsonl"
   # Pipe the raw copy through the secret registry too (IDEA-047); plain cp
-  # is the fallback when the tool is absent or redaction fails.
-  # Deliberate fail-open: warn loudly on stderr, then fall back to plain cp.
+  # only when the tool is absent. Fail-closed (audit-p0 A1): redaction
+  # failure (nonzero OR empty-for-nonempty) writes NO raw copy (temp+mv
+  # only on success; prior RAW untouched) and exits nonzero loud — the
+  # cp-fallback unredacted copy is removed.
   if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
-    if "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TMP" >"$RAW"; then
-      :
-    else
-      echo "digest: WARNING: secret redaction failed for raw copy; falling back to unredacted copy (deliberate fail-open)" >&2
-      cp "$TMP" "$RAW"
+    # Same-dir temp in $OUT_DIR (tracked by cleanup_digest_tmp): the mv
+    # below is a same-filesystem atomic rename, never a cross-device
+    # copy+unlink that truncates a prior RAW if interrupted.
+    RAW_TMP="$(mktemp "$OUT_DIR/.digest-raw.XXXXXX")"
+    _raw_rc=0
+    "$SCRIPT_DIR/secret-registry.sh" redact --all <"$TMP" >"$RAW_TMP" || _raw_rc=$?
+    if [ "$_raw_rc" -ne 0 ] || { [ -s "$TMP" ] && [ ! -s "$RAW_TMP" ]; }; then
+      echo "digest: FAIL: secret redaction failed for raw copy (helper exit $_raw_rc); refusing to write raw copy unredacted" >&2
+      rm -f "$RAW_TMP"
+      RAW_TMP=""
+      exit 1
     fi
+    mv "$RAW_TMP" "$RAW"
+    RAW_TMP=""
   else
     cp "$TMP" "$RAW"
   fi
@@ -229,13 +259,16 @@ if [[ "$FINAL_REASON" != "completed" || ! -s "$TEXT_TMP" ]]; then
 fi
 
 OUT="$OUT_DIR/${STAMP}-${MODE}.md"
+OUT_TMP="$(mktemp "$OUT_DIR/.digest.XXXXXX")"
 {
   echo "# ${WORKSPACE_SLUG} ${MODE} digest - ${NOW}"
   echo
   echo "Session: \`${SESSION:-unknown}\`  Model: \`${MODEL_LABEL}\`"
   echo
   cat "$TEXT_TMP"
-} >"$OUT"
+} >"$OUT_TMP"
+mv "$OUT_TMP" "$OUT"
+OUT_TMP=""
 
 printf '%s\n' "$OUT"
 cat "$OUT"

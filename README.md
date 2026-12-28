@@ -114,7 +114,7 @@ Every architecture/governing claim above maps to evidence path below, or marked 
 | Deterministic guardrails in `scripts/`; offline suite, zero keys/network | `scripts/README.md`; `scripts/run-tests.sh` + `scripts/generate-suite-list.test.sh` |
 | Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md` §Steps step 4; `scripts/main-dir.sh` + `scripts/repo-queue.test.sh` |
 | Front door `sabo doctor|demo|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/demo.test.sh`, `scripts/init.test.sh` |
-| Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md` (procedure docs — `roadmap`: no automated setup-completeness checker) |
+| Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md`; residue lint `scripts/check-residue.sh` + `scripts/check-residue.test.sh`; doctor `placeholders` check (`scripts/doctor.sh` + `scripts/doctor.test.sh`) (`roadmap`: no full automated setup-completeness checker) |
 | Bundled skills ship in `.agents/skills/` | `.agents/skills/`; provenance `.agents/SKILL_SOURCES.md`; drift check `scripts/check-skills-drift.sh` (`CHECKS.md` U15, default-disabled — owner enables per-check) |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |
 | Attention economy act/speak rules | `ORCHESTRATOR.md` §The attention constitution (`roadmap`: policy doc, no automated guard) |

@@ -1,0 +1,2 @@
+GOOD_BEFORE=ok
+BAD_SUB=$(touch env-lib-pwned-marker)

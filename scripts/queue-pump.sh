@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Cron entrypoint that drains scripts/repo-queue.sh, one ticket at a time.
+# Cron entrypoint that drains scripts/repo-queue.sh in batches of up to
+# LOCAL_MAX_EXECUTORS (audit-p0 B3; default 1 = one ticket at a time,
+# byte-identical to today). Non-goals: this pump itself stays SINGLETON
+# (flock below untouched, never parallelized), no two executors ever run
+# in one checkout (next_queued running-row skip + per-repo locks), and
+# no worktree/clone-per-worker (ADR-009). N>1 is an explicit owner
+# choice via SABO_LOCAL_WORKERS (env wins) or LOCAL_MAX_EXECUTORS in
+# workspace.conf; invalid values fail closed exit 64 here.
 # Zero-worktree rule (ADR-009): executors run in the repo main checkout on
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
 # safe-attaches before exec. Per ready repo, in order: repo-queue start,
@@ -15,7 +22,10 @@
 # transitions only, never across exec. Pickup-only: the pump never invents
 # scope, it only runs what enqueue stored.
 # Singleton: a non-blocking flock on queue-pump.lock; a second pump exits 0.
-# Memory floor (ROUTING.md): under 500MB available stops the whole pump.
+# Memory floor (ROUTING.md): under 500MB available stops the whole pump;
+# with N>1 and LOCAL_WORKER_RAM_EST_MB set, each spawn additionally
+# requires 500MB + estimate x already-alive spawned workers this batch
+# (below that: stop spawning this drain, never kill running workers).
 # State rule (single rule): the pump's resolved STATE (--state or
 # REPO_QUEUE_STATE or <root>/.opencode-exec) is always exported as
 # OPENCODE_EXEC_STATE, so launched executors, stuck scans, and dispatch
@@ -65,6 +75,41 @@ MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/conf-lib.sh"
+
+# Local worker cap (audit-p0 B3 / IDEA-069): SABO_LOCAL_WORKERS env wins,
+# else LOCAL_MAX_EXECUTORS (commented conf key), else 1. Invalid
+# (non-integer/<1) fails closed exit 64 before any drain. The resolved
+# value is exported so executors (opencode-exec.sh slot locks) and the
+# jobs ledger resolve the identical N. RAM estimate is conf-only:
+# unset/empty = no scaling (today behavior); set = per-alive-worker MB.
+LOCAL_MAX_EXECUTORS=""
+if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
+  LOCAL_MAX_EXECUTORS="$SABO_LOCAL_WORKERS"
+else
+  LOCAL_MAX_EXECUTORS="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
+fi
+case "${LOCAL_MAX_EXECUTORS:-1}" in
+  ''|*[!0-9]*) fail "invalid LOCAL_MAX_EXECUTORS '${LOCAL_MAX_EXECUTORS:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
+esac
+LOCAL_MAX_EXECUTORS="$((10#${LOCAL_MAX_EXECUTORS:-1}))"
+[ "$LOCAL_MAX_EXECUTORS" -ge 1 ] \
+  || fail "invalid LOCAL_MAX_EXECUTORS '$LOCAL_MAX_EXECUTORS' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
+export SABO_LOCAL_WORKERS="$LOCAL_MAX_EXECUTORS"
+LOCAL_WORKER_RAM_EST_MB="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_WORKER_RAM_EST_MB)"
+case "$LOCAL_WORKER_RAM_EST_MB" in
+  '') ;;
+  *[!0-9]*) fail "invalid LOCAL_WORKER_RAM_EST_MB '$LOCAL_WORKER_RAM_EST_MB' (want integer MB, or unset for no scaling)" ;;
+  *) LOCAL_WORKER_RAM_EST_MB="$((10#$LOCAL_WORKER_RAM_EST_MB))" ;;
+esac
+
+# Batch state (main-owned; run_one_prepare fills PREP_*, main snapshots
+# them into B_* arrays per spawned ticket, run_one_finalize restores).
+declare -a B_SUP_PIDS=() B_CODES=() B_REPOS=() B_TICKETS=() B_LANES=() \
+  B_DIRS=() B_TIPS=() B_PIDFILES=() B_JOB_IDS=() B_EXEC_PIDS=() B_STARTS=()
+PREP_REPO=""; PREP_TICKET=""; PREP_LANE=""; PREP_HAVE_DIR=""; PREP_TIP_BEFORE=""
+PREP_PIDFILE=""; PREP_JOB_ID=""; PREP_EXEC_PID=""; PREP_START_TS=""
 
 # Tickets parked by THIS pump process on a quota refusal (M1c):
 # "repo<TAB>ticket" -> 1. next_queued() excludes them so a parked row
@@ -84,16 +129,43 @@ if ! flock -n "$PUMP_LOCK_FD"; then
   exit 0
 fi
 
-mem_ok() {
+avail_mem_mb() { # prints available MB from free -m; nonzero when unavailable/invalid
   local avail
   avail="$(free -m 2>/dev/null | awk '/^Mem:/ { print $7 }' || true)"
   case "$avail" in
-    ''|*[!0-9]*)
-      echo "queue-pump: WARN free -m unavailable or invalid" >&2
-      return 1 ;;
+    ''|*[!0-9]*) return 1 ;;
   esac
+  printf '%s' "$avail"
+}
+
+mem_ok() {
+  local avail
+  if ! avail="$(avail_mem_mb)"; then
+    echo "queue-pump: WARN free -m unavailable or invalid" >&2
+    return 1
+  fi
   if [ "$avail" -lt 500 ]; then
     echo "queue-pump: WARN low memory (${avail}MB available < 500MB)" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Memory admission before each spawn (audit-p0 B3): require available
+# >= 500MB floor + LOCAL_WORKER_RAM_EST_MB x already-alive spawned
+# workers this batch. Unset estimate = plain 500MB floor (today).
+# Below the bar the caller stops spawning this drain (break); running
+# workers are never killed for admission.
+mem_admission_ok() { # <alive spawned this batch>
+  local alive="${1:-0}" avail need=500
+  [ -n "$LOCAL_WORKER_RAM_EST_MB" ] || { mem_ok; return $?; }
+  need=$((500 + LOCAL_WORKER_RAM_EST_MB * alive))
+  if ! avail="$(avail_mem_mb)"; then
+    echo "queue-pump: WARN free -m unavailable or invalid" >&2
+    return 1
+  fi
+  if [ "$avail" -lt "$need" ]; then
+    echo "queue-pump: WARN low memory for spawn (${avail}MB available < ${need}MB = 500MB floor + ${LOCAL_WORKER_RAM_EST_MB}MB x ${alive} alive); stopping spawns this drain" >&2
     return 1
   fi
   return 0
@@ -172,7 +244,7 @@ write_sidecar_marker() { # <pidfile> <pid> <start> <job> <marker>: atomic (tmp+m
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >"$tmp" && mv "$tmp" "$1"
 }
 
-run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
+run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 continue loop
   local repo="$1" ticket="$2" brief
   if ! read_args "$repo" "$ticket"; then
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: missing/malformed args file" >/dev/null 2>&1 || true; return 2
@@ -276,7 +348,7 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
   # /proc starttime (never the pump's own $$): stale-sweep requeueing a live
   # executor was the audit-#11 double-run window. If the pump dies here, the
   # child still runs and the sidecar + job row keep the ticket un-sweepable.
-  local exec_pid start_ts pidfile exec_code=0 JOB_ID
+  local exec_pid start_ts pidfile JOB_ID
   JOB_ID="queue-pump-$$-$(date +%s)"
   # Sidecar path computed BEFORE spawn and handed to the supervisor via env:
   # it records itself there before spawning the executor, so even a pump
@@ -323,11 +395,24 @@ run_one() { # <repo> <ticket> -> 0 done, 1 stop pump, 2 continue loop
     wait "$exec_pid" 2>/dev/null || true
     rm -f "$pidfile"
     bash "$QUEUE_BIN" requeue --repo "$repo" --ticket "$ticket" >/dev/null
-    echo "queue-pump: jobs record refused (second local); requeued $ticket, stopping" >&2
+    echo "queue-pump: jobs record refused (local cap); requeued $ticket, stopping" >&2
     return 1
   fi
 
-  wait "$exec_pid" || exec_code=$?
+  # Spawned + recorded: hand the identity to the batch waiter/finalizer.
+  # The supervisor runs detached (setsid, own pidfile namespace), so the
+  # caller may spawn further batch members before waiting on this one.
+  PREP_REPO="$repo"; PREP_TICKET="$ticket"; PREP_LANE="${lane:-}"
+  PREP_HAVE_DIR="$have_dir"; PREP_TIP_BEFORE="$tip_before"
+  PREP_PIDFILE="$pidfile"; PREP_JOB_ID="$JOB_ID"; PREP_EXEC_PID="$exec_pid"
+  PREP_START_TS="$start_ts"
+  return 0
+}
+
+run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored by caller)
+  local exec_code="${1:-0}" repo="$PREP_REPO" ticket="$PREP_TICKET" lane="$PREP_LANE"
+  local have_dir="$PREP_HAVE_DIR" tip_before="$PREP_TIP_BEFORE" pidfile="$PREP_PIDFILE"
+  local JOB_ID="$PREP_JOB_ID" exec_pid="$PREP_EXEC_PID" start_ts="$PREP_START_TS"
 
   # Outcome marker BEFORE clearing the job slot: normally the supervisor
   # already wrote it (executor pid, atomic). Only when it died before
@@ -487,7 +572,8 @@ main() {
     exit 0
   fi
   bash "$QUEUE_BIN" stale-sweep >/dev/null
-  local done_count=0 next repo ticket rc
+  local done_count=0 next repo ticket rc batch_cap remaining
+  local batch_stop mem_stop bi bcode fin_rc
   while true; do
     if [ "$MAX" != "0" ] && [ "$done_count" -ge "$MAX" ]; then
       break
@@ -496,19 +582,86 @@ main() {
       echo "queue-pump: stopping mid-drain" >&2
       break
     fi
-    next="$(next_queued || true)"
-    [ -n "$next" ] || { echo "queue-pump: queue drained (done: $done_count)"; break; }
-    repo="${next%%$'\t'*}"
-    ticket="${next#*$'\t'}"
-    run_one "$repo" "$ticket" || rc=$?
-    rc=${rc:-0}
-    if [ "$rc" -eq 1 ]; then
+    # Batch admission (audit-p0 B3): up to LOCAL_MAX_EXECUTORS spawns
+    # (bounded by --max remaining), admission order = next_queued order
+    # (reviews first preserved). Same-repo tickets never parallelize:
+    # run_one_prepare starts the queue row (running) before the next
+    # pick, so next_queued's running-row skip excludes that repo for
+    # the rest of the batch. Default N=1: exactly today's serial loop.
+    batch_cap="$LOCAL_MAX_EXECUTORS"
+    if [ "$MAX" != "0" ]; then
+      remaining=$((MAX - done_count))
+      if [ "$remaining" -lt "$batch_cap" ]; then batch_cap="$remaining"; fi
+    fi
+    B_SUP_PIDS=(); B_CODES=(); B_REPOS=(); B_TICKETS=(); B_LANES=()
+    B_DIRS=(); B_TIPS=(); B_PIDFILES=(); B_JOB_IDS=(); B_EXEC_PIDS=(); B_STARTS=()
+    batch_stop=0; mem_stop=0
+    while [ "${#B_SUP_PIDS[@]}" -lt "$batch_cap" ]; do
+      next="$(next_queued || true)"
+      [ -n "$next" ] || break
+      repo="${next%%$'\t'*}"
+      ticket="${next#*$'\t'}"
+      if ! mem_admission_ok "${#B_SUP_PIDS[@]}"; then
+        mem_stop=1
+        break
+      fi
+      rc=0
+      run_one_prepare "$repo" "$ticket" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        B_SUP_PIDS+=("$PREP_EXEC_PID"); B_CODES+=("0")
+        B_REPOS+=("$PREP_REPO"); B_TICKETS+=("$PREP_TICKET"); B_LANES+=("$PREP_LANE")
+        B_DIRS+=("$PREP_HAVE_DIR"); B_TIPS+=("$PREP_TIP_BEFORE")
+        B_PIDFILES+=("$PREP_PIDFILE"); B_JOB_IDS+=("$PREP_JOB_ID")
+        B_EXEC_PIDS+=("$PREP_EXEC_PID"); B_STARTS+=("$PREP_START_TS")
+      elif [ "$rc" -eq 1 ]; then
+        batch_stop=1
+        break
+      fi
+      # rc==2: ticket consumed without spawn (blocked/parked/busy-skip);
+      # keep picking within the batch (parked tickets stay skip-listed).
+    done
+    if [ "${#B_SUP_PIDS[@]}" -eq 0 ]; then
+      if [ "$mem_stop" = "1" ]; then
+        echo "queue-pump: memory admission stopped spawns; stopping drain" >&2
+        break
+      fi
+      if [ "$batch_stop" = "1" ]; then
+        break
+      fi
+      echo "queue-pump: queue drained (done: $done_count)"
       break
     fi
-    if [ "$rc" -eq 0 ]; then
-      done_count=$((done_count + 1))
+    # Wait the whole batch before the next batch (never kill running
+    # workers for admission/stop reasons; prepare-stop above only
+    # stops further spawns, spawned members are waited + finalized).
+    for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+      bcode=0
+      wait "${B_SUP_PIDS[bi]}" || bcode=$?
+      B_CODES[bi]="$bcode"
+    done
+    for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+      PREP_REPO="${B_REPOS[bi]}"; PREP_TICKET="${B_TICKETS[bi]}"
+      PREP_LANE="${B_LANES[bi]}"; PREP_HAVE_DIR="${B_DIRS[bi]}"
+      PREP_TIP_BEFORE="${B_TIPS[bi]}"; PREP_PIDFILE="${B_PIDFILES[bi]}"
+      PREP_JOB_ID="${B_JOB_IDS[bi]}"; PREP_EXEC_PID="${B_EXEC_PIDS[bi]}"
+      PREP_START_TS="${B_STARTS[bi]}"
+      fin_rc=0
+      run_one_finalize "${B_CODES[bi]}" || fin_rc=$?
+      if [ "$fin_rc" -eq 0 ]; then
+        done_count=$((done_count + 1))
+      fi
+      if [ "$fin_rc" -eq 1 ]; then
+        batch_stop=1
+        break
+      fi
+    done
+    if [ "$mem_stop" = "1" ]; then
+      echo "queue-pump: memory admission stopped spawns; stopping drain" >&2
+      break
     fi
-    rc=0
+    if [ "$batch_stop" = "1" ]; then
+      break
+    fi
   done
 }
 

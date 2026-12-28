@@ -360,6 +360,140 @@ env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
 eq "runner-zero-exit" "$rc" "0"
 if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-zero-warn"; else bad "runner-zero-warn"; fi
 
+# 27. Placeholders, template state (no slug, no service lines): WARN, file listed.
+FIX="$TMP/fix-ph-template"; make_fixture "$FIX" noslug
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-template-warn"; else bad "ph-template-warn"; fi
+has "ph-template-file" "$TMP/out" "AGENTS.md"
+
+# 28. Placeholders, instantiated via WORKSPACE_SLUG: FAIL, exit 1, files listed.
+FIX="$TMP/fix-ph-inst"; make_fixture "$FIX" match
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+printf '# Other\n[FILL: x] and [FILL: y]\n' >"$FIX/OTHER.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-inst-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-inst-fail"; else bad "ph-inst-fail"; fi
+has "ph-inst-file-agents" "$TMP/out" "AGENTS.md"
+has "ph-inst-file-other" "$TMP/out" "OTHER.md"
+
+# 29. Placeholders, instantiated via a workspace.conf service line (no slug): FAIL.
+FIX="$TMP/fix-ph-svc"; make_fixture "$FIX" noslug
+printf '%s\n' 'svc-app|git@github.com:example/svc-app.git' >>"$FIX/scripts/workspace.conf"
+printf '# Brain\n[FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-svc-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-svc-fail"; else bad "ph-svc-fail"; fi
+
+# 30. Placeholders, filled (instantiated, no markers): PASS, exit 0.
+FIX="$TMP/fix-ph-filled"; make_fixture "$FIX" match
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-filled-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-filled-pass"; else bad "ph-filled-pass"; fi
+
+# 31. Placeholders: CHANGELOG.md markers are excluded from the scan.
+FIX="$TMP/fix-ph-changelog"; make_fixture "$FIX" match
+printf '# Changelog\n[FILL: old entry]\n' >"$FIX/CHANGELOG.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-changelog-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pass"; else bad "ph-changelog-pass"; fi
+
+# 32. Real-template fixture (shipped workspace.conf verbatim: commented
+# template slug super-agent-brain + no services) + AGENTS [FILL]: WARN, not
+# FAIL; exit 0 (WARNs allowed).
+FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
+cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-realtemplate-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-realtemplate-warn"; else bad "ph-realtemplate-warn"; fi
+lacks "ph-realtemplate-no-fail-placeholders" "$TMP/out" "FAIL placeholders"
+
+# 33. RUNBOOKS placeholder, instantiated (testslug): FAIL listing the file.
+FIX="$TMP/fix-ph-runbooks"; make_fixture "$FIX" match
+mkdir -p "$FIX/RUNBOOKS"
+printf '# RB\nPath [FILL: compose path]\n' >"$FIX/RUNBOOKS/RB-999-test.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-runbooks-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-runbooks-fail"; else bad "ph-runbooks-fail"; fi
+has "ph-runbooks-file" "$TMP/out" "RB-999-test.md"
+
+# 34. Guidance lines count as unfilled instantiated: FAIL (no FILL present).
+FIX="$TMP/fix-ph-guide-inst"; make_fixture "$FIX" match
+printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-guide-inst-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-guide-inst-fail"; else bad "ph-guide-inst-fail"; fi
+has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
+
+# 35. Guidance lines on template clone: WARN (count includes guidance only).
+FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
+cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-guide-template-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-guide-template-warn"; else bad "ph-guide-template-warn"; fi
+has "ph-guide-template-file" "$TMP/out" "BUSINESS.md"
+
+# 36. INIT.md excluded from placeholders scan (human-owned): instantiated
+# fixture with only an INIT [FILL] line PASSes placeholders, exit 0.
+FIX="$TMP/fix-ph-init-excluded"; make_fixture "$FIX" match
+printf '# INIT\nChildren: [FILL: populated during SETUP]\n' >"$FIX/INIT.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-init-excluded-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-init-excluded-pass"; else bad "ph-init-excluded-pass"; fi
+
+# 37. Secret registry (B1): plaintext without .enc -> WARN naming encrypt.
+FIX="$TMP/fix-reg-plain"; make_fixture "$FIX" match
+mkdir -p "$FIX/state"; printf '1\tt\ts\n' >"$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^WARN[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-plain-warn"; else bad "reg-plain-warn"; fi
+has "reg-plain-names-encrypt" "$TMP/out" "scripts/secret-registry.sh encrypt"
+
+# 38. Secret registry (B1): .enc without keyfile -> WARN key missing; with
+#     keyfile -> PASS. No crypto is run by doctor either way.
+FIX="$TMP/fix-reg-enc"; make_fixture "$FIX" match
+mkdir -p "$FIX/state"; printf 'Salted__fake' >"$FIX/state/secrets.tsv.enc"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^WARN[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enc-missing-key-warn"; else bad "reg-enc-missing-key-warn"; fi
+has "reg-enc-missing-key-names" "$TMP/out" "keyfile missing"
+mkdir -p "$TMP/xdg-doc/testslug"; printf 'doc-key-material\n' >"$TMP/xdg-doc/testslug/registry.key"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enc-with-key-pass"; else bad "reg-enc-with-key-pass"; fi
+
+# 39. Secret registry (B1 trap): both plaintext and .enc present -> FAIL
+#     naming both files; removing the plaintext restores enc-only PASS.
+printf '1\tt\ts\n' >"$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-both-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-both-fail"; else bad "reg-both-fail"; fi
+has "reg-both-names-plaintext" "$TMP/out" "secrets.tsv and"
+has "reg-both-names-enc" "$TMP/out" "secrets.tsv.enc"
+rm -f "$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-enconly-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

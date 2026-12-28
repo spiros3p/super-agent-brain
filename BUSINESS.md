@@ -4,16 +4,16 @@
 
 ## The brief
 
-[FILL: Platform do what? Primary users/customers who? Business model what?]
+(populate during SETUP.md: Platform do what? Primary users/customers who? Business model what?)
 
 ## Derived facts the orchestrator uses
 
-- **Current state**: [FILL: stage, markets, scale, active platforms]
-- **Audiences**: [FILL: primary user/customer segments]
-- **KPIs that matter**: [FILL: 3-5 core product/business metrics matter, not vanity]
+- **Current state**: (populate during SETUP.md: stage, markets, scale, active platforms)
+- **Audiences**: (populate during SETUP.md: primary user/customer segments)
+- **KPIs that matter**: (populate during SETUP.md: 3-5 core product/business metrics matter, not vanity)
 
 ## Hard business rules (never violate, never "optimize" around)
 
-1. [FILL: Hard rule 1 — e.g. core trust, privacy, pricing invariant]
-2. [FILL: Hard rule 2 — e.g. data integrity, customer boundary]
-3. [FILL: Hard rule 3 — proposal touching invariants requires explicit human decision in `DECISIONS/`]
+1. (populate during SETUP.md: Hard rule 1 — e.g. core trust, privacy, pricing invariant)
+2. (populate during SETUP.md: Hard rule 2 — e.g. data integrity, customer boundary)
+3. (populate during SETUP.md: Hard rule 3 — proposal touching invariants requires explicit human decision in `DECISIONS/`)

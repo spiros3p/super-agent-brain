@@ -8,7 +8,7 @@ Populate during `SETUP.md` after inspecting moved/cloned child repos:
 
 | Repo | Default branch | Prod branch | Dev deploy | Prod deploy |
 |---|---|---|---|---|
-| [FILL: e.g. web-app] | `dev` (or `main`) | `production` (or `main`) | [FILL: e.g. push `dev` -> dev workflow] | [FILL: e.g. merged-PR guard + push `production`] |
+| (populate during SETUP.md: e.g. web-app) | `dev` (or `main`) | `production` (or `main`) | (populate during SETUP.md: e.g. push `dev` -> dev workflow) | (populate during SETUP.md: e.g. merged-PR guard + push `production`) |
 
 Repos without live dev deploy stay `L1` (propose PRs only; human merges).
 

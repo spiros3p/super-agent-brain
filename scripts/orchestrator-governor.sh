@@ -31,6 +31,9 @@ fail() {
 }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 ACTION=""
 TICKET=""
 TASK_CLASS=""
@@ -145,7 +148,10 @@ case "$CLASS" in
       GOV_STATE="$OPENCODE_EXEC_STATE"
     fi
     GOV_LOG="$GOV_STATE/dispatch-log.tsv"
-    if ! { [ -f "$GOV_LOG" ] && awk -F'\t' -v t="$TICKET" '$3=="build" || $3=="build-fallback" { if ($7==t) f=1 } END { exit !f }' "$GOV_LOG"; }; then
+    # Scan across rotated generations via ledger_rows (ledger-lib.sh,
+    # B8): current + .1.gz..3.gz, so a build row that rotated out of
+    # the current file still counts as merge/transport evidence.
+    if ! ledger_rows "$GOV_LOG" 2>/dev/null | awk -F'\t' -v t="$TICKET" '$3=="build" || $3=="build-fallback" { if ($7==t) f=1 } END { exit !f }'; then
       deny_evidence "no build dispatch-log evidence for ticket $TICKET in $GOV_LOG"
     fi
     echo "orchestrator-governor: ALLOW: class=$CLASS reason=$REASON (dispatch-log evidence for $TICKET)$CTX"

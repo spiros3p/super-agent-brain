@@ -1,11 +1,11 @@
 # Epic: AGPL + commercial license, then GLM audit P0
 
-Status: complete pending owner merge + tag (phase 1 via PR #61 v0.2.0; glm5.4
-extension G1-G7 landed; VERSION 0.3.0 + CHANGELOG promoted; final whole-epic
-ponytail-review round before handoff).
+Status: complete pending owner merge + tag (phase 1 PR #61 v0.2.0; extension
+PR #69 v0.3.0; Batch A+B1-B8 landed; VERSION 0.4.0 + CHANGELOG promoted;
+final whole-epic ponytail-review round before handoff).
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
-Tagging: owner-gated per `docs/RELEASING.md` (v0.2.0 shipped phase 1; v0.3.0 at extension end).
+Tagging: owner-gated per `docs/RELEASING.md` (v0.4.0 at F3, after owner merges).
 
 ## Goal
 
@@ -122,3 +122,59 @@ admin/org-scoped token; fallback reviewer certified vs executed model +
 deleting the duplicated family functions keeps tests green;
 free-text confirmation refused + remote HIGH classified; non-loopback
 http refused without opt-in).
+
+## Extension 2: Batch A small wins (2026-12-28)
+
+Owner directive: start with Batch A (small-effort wins woven from glm5.4 P1
++ older INDEX rows) before the P1 core. Same workflow: feature PRs into
+`epic/audit-p0`, standing reviewer (ponytail-review format) per step,
+final PR left for owner merge.
+
+| # | Step | Size | INDEX |
+|---|---|---|---|
+| A1 | P1-2 fail-closed redaction (digest produces nothing on redactor failure; verdict-note likewise) + session storage moved under 0600 state dir and transcripts redacted at rest | S | 063 |
+| A2 | P1-8 residue lint in offline suite: fails on internal hostnames, hard-coded `/usr/local/bin/dsh`, passwordless-sudo supervisor calls, and placeholder leftovers; replace sudo supervisor calls with a config-held service command; doctor refuses workspace with placeholders | S | 067 |
+| A3 | State-dir self-audit U14 (orphan locks, stale queue rows, unknown dispatch lanes; zero-token) as CHECKS row default-disabled + checker script/test | S | 007 |
+| A4 | Runtime-facts block injected at dispatch (queue depth/age, quota snapshot, endpoints, lane models) into brief context; queue depth+age digest facts (IDEA-008) only if naturally same block, else separate follow-up | S | 038 (+008?) |
+| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG fresh `[Unreleased]` (A1-A4 + B1-B8 entries)→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
+
+Deferred after Batch A (P1 core, separate decision): P1-1 hooks, P1-3
+env-as-data, P1-4 scope matcher, P1-5 ledger rotation (after A3),
+P1-6 runner split, P1-7 routing config, P1-9 per-repo verify, P1-11
+python parity + failed-send exits, P1-12 concurrency cap. Skipped:
+P1-10/IDEA-050 (owner-gated conflict, recorded), P1-13 (speculative).
+
+## Extension 3: Batch B — glm5.4 P1 core minus P1-1 (2026-12-28)
+
+Owner directive: proceed Batch B, skip P1-1 (in-harness hooks) for now.
+Same workflow: feature PRs into `epic/audit-p0`, standing reviewer
+(ponytail-review format) per step, concerns to Qwen session. F3 above
+now executes after B8 (VERSION 0.4.0).
+
+| # | Step | Size | INDEX |
+|---|---|---|---|
+| B1 | P1-3 env files parsed as data: NEW shared parser `scripts/env-lib.sh` (conf-lib has no load_env; stays untouched) replacing EVERY sourcing site (opencode-exec gh-agent.env, remote-opencode-exec opencode-runner.env, gh-agent.sh, token-scope-check.sh); `ticket_lib.py` hardened to same rules incl. folded `_read_notify_token`; command-substitution/backtick/bad lines rejected fail-closed (line+key only, never values); secret registry encrypted at rest via openssl whole-file `.enc` mode (keyfile `~/.config/<slug>/registry.key` 0600; explicit `encrypt` migration + `rekey`; doctor WARNs plaintext/missing-key; honest threat model: backup-exfil only, no MAC) | M | 064 |
+| B2 | P1-4 single-pass scope matcher (one python process for whole file list; 3000-file cap retained fail-closed) | S/M | 065 |
+| B3 | P1-12 remote concurrency cap + configurable local workers (default 1; ADR-009-compatible) | S/M | 069 |
+| B4 | P1-11 ruff+pytest in offline suite/CI; failed sends exit nonzero + counted (ticket.py/tickets_remind.py) — both halves close on landing (IDEA-015 M7 + IDEA-068 E5; Start-next updated) | M | 015, 068 |
+| B5 | P1-7 one routing configuration file; ROUTING.md table generated; drift check; hard-coded slugs removed from scripts | M | 014 |
+| B6 | P1-6 remote runner split (API library + push flow + maintenance flow; test file split same seams) | L | 013 |
+| B7 | P1-9 per-repository verify/release commands (workspace.conf-configured, consumed by preflight/release guards); IDEA-033 narrowed on landing to remaining setup/teardown hooks half (stays open) | M | 033 (narrow) |
+| B8 | P1-5 ledger rotation + ticket index (size-based rotation; lane checks read index) | M | 066 |
+
+Skipped this epic: P1-1 hooks (owner: for now), P1-10/IDEA-050 (owner-gated
+conflict stands), P1-13 (speculative second seat).
+
+Acceptance per brief §4.2 verbatim, incl.: B1 env substitution rejected;
+B2 3,000-file PR classified by one interpreter start; B3 burst of queued
+tasks runs at the configured limit (+ memory check per IDEA-069); B4 lint
+and tests run in CI, failed reminder/resend ends nonzero with count line;
+B6 no production script above 600 lines — exception noted at final
+review: the remote files meet the 600 cap (`remote-api.sh` 525,
+`remote-payload.sh` 449, `remote-push.sh` 454, `remote-maintenance.sh`
+374, `remote-opencode-exec.sh` 287), but `opencode-exec.sh` (1089 lines,
+tracked by IDEA-092) and `queue-pump.sh` (668 lines, tracked by
+IDEA-093) remain above cap (`wc -l` at final review); B7 a Python repository passes
+preflight and release guard with its own commands. F3 row above updates:
+its `[Unreleased]` is created by A1-A4 + B1-B8 entries and promotes to
+`[0.4.0]`.

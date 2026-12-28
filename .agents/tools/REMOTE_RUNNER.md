@@ -21,6 +21,16 @@ scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model 
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```
 
+File layout (audit-p0 B6): `remote-opencode-exec.sh` is a thin entry
+(usage + dispatch). It sources, into the same shell process,
+`remote-api.sh` (URL gate, auth/curl transport, session create/poll/
+interrupt, permission/form gates, marker parsing, lock/slot helpers),
+`remote-payload.sh` (prompt gates, body builders, reply parsing,
+lane/model/variant resolution, dispatch-log state), `remote-push.sh`
+(finish-session push flow + `cmd_run`), and `remote-maintenance.sh`
+(fetch-repo, main-dir prep, review-handoff, health/fetch). CLI surface,
+exit codes, and lock-FD discipline are unchanged.
+
 Env: `OPENCODE_RUNNER_MODEL` sets the required model (`--model`
 flag wins; no lane-file default). `OPENCODE_RUNNER_VARIANT` sets the default variant (`--variant`
 flag wins, then lane file `.variant`; empty omitted). Model is required for
@@ -31,7 +41,9 @@ session age: the effective deadline is `min(WAIT_TIMEOUT, MAX_SESSION_SEC)`
 even when the caller timeout is larger (invalid/non-positive cap falls
 back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback poll seconds.
 `OPENCODE_RUNNER_LOCK_DIR` (default `$TMPDIR` or `/tmp`) holds per-repo
-`flock -n` locks. `OPENCODE_EXEC_STATE` (default
+`flock -n` locks (and the remote slot lockfiles below). `OPENCODE_RUNNER_MAX_CONCURRENT`
+(default unset = uncapped) caps concurrent `fetch`/`run` wrappers; see §Remote concurrency cap.
+`OPENCODE_EXEC_STATE` (default
 `<platform-root>/.opencode-exec`) holds dispatch log + last-run files.
 
 - `health`: GET `/api/session` probe. Fail closed. Exit 2 if password
@@ -96,6 +108,21 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   footer: `OPENCODE_AGENT` + `OPENCODE_MODEL` required); audit with
   `scripts/check-pr-provenance.sh --last 10 <owner/repo>`.
 
+## Remote concurrency cap
+
+- Knob: `OPENCODE_RUNNER_MAX_CONCURRENT`. Unset/empty = uncapped (today's
+  behavior: per-repo lock only). Integer >= 1 activates the cap.
+  `0`, negative, or non-integer values exit 64 fail-closed pre-session.
+- Mechanism: numbered slot lockfiles `remote-slot-<i>.lock` (i = 1..N)
+  in `OPENCODE_RUNNER_LOCK_DIR` — the same lock dir that holds the
+  per-repo locks, so one directory carries both lock families.
+  `fetch`/`run` acquire the per-repo `flock -n` lock first, then try
+  the slots in order (`flock -n`, fd held for process life); first win
+  holds. A slot is never held while failing repo-busy.
+- Over-cap: refuse exit 1 with `remote concurrency cap reached (N
+  active); retry` — distinct from the repo-busy message. There is NO
+  waiting/queueing in this runner: retry is the caller's job.
+
 ## API contract (exact)
 
 - `POST /api/session` body `{location:{directory}}` (no title, no model).
@@ -148,7 +175,8 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
 - Poll loop also checks `GET /api/session/{id}/permission` and
   `/api/session/{id}/form` (`data` arrays) each round. Any pending id
   aborts nonzero and prints session id + request ids. Remote never
-  auto-approves. Manual recovery: `POST
+  auto-approves. Manual recovery is direct API calls (e.g. curl; the
+  wrapper has no reply subcommand): `POST
   .../permission/{id}/reply` `{decision:once|always|reject}`, `POST
   .../form/{id}/reply` `{answer:{...}}`,
   `DELETE .../form/{id}?message=...`.
@@ -184,6 +212,8 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   commands.
 - Locks: one `flock -n` lock per repo (`owner_repo` slug) in
   `OPENCODE_RUNNER_LOCK_DIR`; second holder fails fast (exit 1).
+  Optional global cap: `OPENCODE_RUNNER_MAX_CONCURRENT` slot lockfiles
+  in the same dir (see §Remote concurrency cap).
 - Logging: one TSV line per fetch/run in
   `<state>/dispatch-log.tsv` (11 columns remote-written: `ts_epoch ts_iso
   lane agent model variant ticket task_class reason repo dir`, variant `-`
@@ -229,14 +259,17 @@ Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
   `GET /api/session/{id}` state verification (see wait bullet above).
 - Hard max session age: `OPENCODE_RUNNER_MAX_SESSION_SEC` (default 3600)
   caps the effective wait deadline at `min(caller, cap)`. Concurrency:
-  the runner is still one session at a time by dispatch design (per-repo
-  `flock -n` lock, serial fetch → prep → build → push); no queue is
-  invented here — a remote concurrency cap remains a separate item.
+  per-repo `flock -n` lock, serial fetch → prep → build → push per
+  wrapper; the optional global cap is `OPENCODE_RUNNER_MAX_CONCURRENT`
+  (unset = uncapped beyond the per-repo lock; refuse-not-queue — see
+  §Remote concurrency cap).
 
 ## Offline tests
 
 ```sh
-bash scripts/test-remote-opencode-exec.sh
+bash scripts/test-remote-api.test.sh
+bash scripts/test-remote-push.test.sh
+bash scripts/test-remote-maintenance.test.sh
 ```
 
 No network. Fixtures in `scripts/remote-opencode-exec.fixtures/` cover
@@ -268,9 +301,11 @@ and unset the password so they can never hit the real runner.
 Remote runner is priority for task work when `health` passes (2 attempts x
 5s). Remote build sessions are capped by the hard max session age
 (`OPENCODE_RUNNER_MAX_SESSION_SEC`, default 3600) and interrupted on
-timeout/abort; the runner stays one session at a time by dispatch design
-(per-repo lock, serial flow — no queue). Remote runs build/build-fallback plus the read-only audits/architect lanes (plan agent). Local
-opencode stays max 1 globally, max 1 per repo. Fallback to local only on
+timeout/abort; global remote concurrency is capped only when
+`OPENCODE_RUNNER_MAX_CONCURRENT` is set (per-repo lock, serial flow —
+no queue; over-cap refuses). Remote runs build/build-fallback plus the read-only audits/architect lanes (plan agent). Local
+opencode runs up to `LOCAL_MAX_EXECUTORS` globally (default 1),
+max 1 per repo. Fallback to local only on
 unreachable/auth failure. Never run both as priority for one ticket. Local
 path: `scripts/executor-mode.sh ensure-local`, then local opencode CLI
 (`scripts/opencode-exec.sh`); after terminal state/merge run

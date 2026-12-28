@@ -196,6 +196,18 @@ if OPENCODE_EXEC_STATE="$TMP/.opencode-exec/alt-state" bash "$GUARD" --lane buil
 else
   echo "NOT OK: batch-alt-state should PASS via OPENCODE_EXEC_STATE log:"; cat "$TMP/batch-alt-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# 19g. Rotated-only smoke row (B8): smoke row only in .1.gz admits --batch.
+mkdir -p "$TMP/.opencode-exec/alt-state-rot"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/alt-state-rot/dispatch-log.tsv"
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trot-smoke-ticket\tbuild\t-\n' "$(date +%s)"
+} | gzip >"$TMP/.opencode-exec/alt-state-rot/dispatch-log.tsv.1.gz"
+if OPENCODE_EXEC_STATE="$TMP/.opencode-exec/alt-state-rot" bash "$GUARD" --lane build --ticket rot-smoke-ticket --task-class build --dir "$REPO" --batch >/dev/null 2>"$TMP/batch-rot-state.err"; then
+  echo "ok: batch-rotated-smoke-ok"; PASS=$((PASS+1))
+else
+  echo "NOT OK: batch-rotated-smoke should PASS via .1.gz smoke row:"; cat "$TMP/batch-rot-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp
 # 21. platform root passes (brain tickets run at the root)

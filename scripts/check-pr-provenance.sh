@@ -27,6 +27,8 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 . "$ROOT/role-scope.sh"
 # shellcheck disable=SC1091
 . "$ROOT/dispatch-rules.sh"
+# shellcheck disable=SC1091
+. "$ROOT/ledger-lib.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 
@@ -227,22 +229,15 @@ reviewer_ok() { # <reviewer value>: present and not "none yet"
 }
 
 log_has_review_row() { # <log> <ticket>: true when a review|review-fallback row exists
-  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
-  awk -F'\t' -v t="$2" '
-    NR==1 && $1=="ts_epoch" { next }
-    ($3=="review" || $3=="review-fallback") && $7==t { found=1 }
-    END { exit !found }
-  ' "$1"
+  # Index-first with ledger_rows scan fallback (ledger-lib.sh, B8).
+  [ -n "${2:-}" ] || return 1
+  ledger_has_review "${1:-}" "$2"
 }
 
 log_has_ticket() { # <ticket>
   LOG="$(log_file)"
-  [ -f "$LOG" ] || return 1
-  awk -F'\t' -v t="$1" '
-    NR==1 && $1=="ts_epoch" { next }
-    $7==t { found=1 }
-    END { exit !found }
-  ' "$LOG"
+  [ -n "${1:-}" ] || return 1
+  ledger_has_ticket "$LOG" "$1"
 }
 
 check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 infra

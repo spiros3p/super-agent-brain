@@ -79,6 +79,13 @@ expect_exit "merge-forged-state-ignored" 64 pat:"no build dispatch-log evidence 
   env -u GOVERNOR_ALLOW_TESTS OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
 expect_exit "merge-forged-state-testmode" 0 pat:ALLOW \
   env GOVERNOR_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
+# 6b3c. Rotated-only build row (B8): build evidence only in .1.gz allows merge.
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\trot-gov-1\tbuild\t-\n'
+} | gzip >"$OPENCODE_EXEC_STATE/dispatch-log.tsv.1.gz"
+expect_exit "merge-rotated-only-evidence" 0 pat:ALLOW \
+  bash "$GOVERNOR" --action merge --ticket rot-gov-1
 # 6b4. transport without ticket denied at the evidence gate.
 expect_exit "transport-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action transport
@@ -244,6 +251,30 @@ else
   echo "NOT OK: concurrent first records corrupted missing ledger:"; cat "$miss_file" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 rm -f "$miss_file"
+
+# 23. Cap N=2 idempotent re-record (audit-p0 B3 review Should-fix): with
+# j1+j2 active at cap 2, re-recording j2 (not the first row) is idempotent
+# exit 0, while a new j3 hits the cap refusal.
+expect_exit "cap2-clear-all" 0 pat:"cleared all" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
+expect_exit "cap2-record-j1" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j1 --ticket cap2-1 --lane build
+expect_exit "cap2-record-j2" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
+expect_exit "cap2-rerecord-j2-idempotent" 0 pat:idempotent \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
+expect_exit "cap2-record-j3-refused" 64 pat:"cap reached" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
+expect_exit "cap2-list-shows-j1" 0 pat:j1 \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
+expect_exit "cap2-list-shows-j2" 0 pat:j2 \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
+expect_exit "cap2-clear-j2" 0 pat:cleared \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --job-id j2
+expect_exit "cap2-record-j3-after-clear" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
+expect_exit "cap2-clear-all-final" 0 pat:"cleared all" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

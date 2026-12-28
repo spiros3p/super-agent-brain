@@ -3,15 +3,14 @@
 # Keys are loaded from the opencode auth file; nothing is printed.
 set -euo pipefail
 
-export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
+# SEARXNG_URL is env-only: unset stays unset (no host-local default baked
+# in); hosts with a search service export it in their shell environment.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 PROFILE="${DSH_PROFILE:-web}"
+# PATH/env only: no hard-coded harness path fallback (audit-p0 A2).
 DSH_BIN="${DSH_BIN:-$(command -v dsh || true)}"
-if [ -z "$DSH_BIN" ] && [ -x /usr/local/bin/dsh ]; then
-  DSH_BIN=/usr/local/bin/dsh
-fi
 [ -n "$DSH_BIN" ] || { echo "dsh-orchestrator: dsh not found in PATH" >&2; exit 4; }
 PATCH="$ROOT/dsh/models/orchestrator.yml"
 if [ "${1:-}" = "--fallback" ]; then

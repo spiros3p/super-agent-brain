@@ -12,7 +12,7 @@
 #   * lane file must exist in <root>/opencode/models/<lane>.json
 #   * model/agent are lane-derived: --agent always rejected; --model rejected
 #     locally, required remotely and must equal the lane file .model
-#   * task-class allowlist + flagship reason on resolved gemini-4-argon
+#   * task-class allowlist + flagship reason on resolved flagship model
 #   * review protocol both directions (review lane <-> review class)
 #   * remote review forbidden: review/planning/decisions stay local (remote allows build plus read-only audits/architect)
 #   * remote needs --repo + --model, forbids --dir (remote has no local dir)
@@ -34,6 +34,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$SCRIPT_DIR/conf-lib.sh"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 LANE=""
 TICKET=""
 TASK_CLASS="unknown"
@@ -230,7 +232,9 @@ if [ "$BATCH" = "1" ]; then
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
   LOG_FILE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-log.tsv"
-  [ -f "$LOG_FILE" ] || fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
+  if [ ! -f "$LOG_FILE" ] && [ ! -f "$LOG_FILE.1.gz" ] && [ ! -f "$LOG_FILE.2.gz" ] && [ ! -f "$LOG_FILE.3.gz" ]; then
+    fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
+  fi
   _smoke_repo=""
   if [ "$REMOTE" = "1" ]; then
     # Smoke runs are local-only and stamp col 10 with the workspace-relative
@@ -256,9 +260,12 @@ if [ "$BATCH" = "1" ]; then
   # repo slug; legacy rows (no col 10 / empty) admit by ticket+recency.
   # An UNRESOLVED remote repo (repo="") therefore admits only legacy rows —
   # never another repo's stamped smoke row (fail closed, review #18).
-  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
+  # Scan across rotated generations via ledger_rows (ledger-lib.sh, B8):
+  # current + .1.gz..3.gz, so a smoke row that rotated out of the
+  # current file still satisfies smoke-then-batch.
+  if ! ledger_rows "$LOG_FILE" | awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
     $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
-    END { exit(found ? 0 : 1) }' "$LOG_FILE"; then
+    END { exit(found ? 0 : 1) }'; then
     fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
   fi
 fi

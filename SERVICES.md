@@ -5,28 +5,28 @@
 
 | Service | Stack | Domain / entry point | Deploys via | Agent entry |
 |---|---|---|---|---|
-| [FILL: e.g. web-app] | [FILL: e.g. Next.js / Angular / React] | [FILL: e.g. app.example.com] | [FILL: e.g. GitHub Actions (dev + prod)] | `<service>/AGENTS.md` |
-| [FILL: e.g. api-service] | [FILL: e.g. Node / Python / Go] | [FILL: e.g. api.example.com] | [FILL: e.g. GitHub Actions (dev + prod)] | `<service>/AGENTS.md` |
+| (populate during SETUP.md: e.g. web-app) | (populate during SETUP.md: e.g. Next.js / Angular / React) | (populate during SETUP.md: e.g. app.example.com) | (populate during SETUP.md: e.g. GitHub Actions (dev + prod)) | `<service>/AGENTS.md` |
+| (populate during SETUP.md: e.g. api-service) | (populate during SETUP.md: e.g. Node / Python / Go) | (populate during SETUP.md: e.g. api.example.com) | (populate during SETUP.md: e.g. GitHub Actions (dev + prod)) | `<service>/AGENTS.md` |
 
 ## Infrastructure
 
 | Piece | Notes |
 |---|---|
-| Database | [FILL: e.g. Postgres / MySQL / Supabase] |
-| Cache / Queue | [FILL: e.g. Redis / BullMQ] |
-| CDN / DNS / WAF | [FILL: e.g. Cloudflare] |
-| Error tracking | [FILL: e.g. Sentry org/project] |
-| Uptime monitoring | [FILL: e.g. Uptime Kuma / BetterStack] |
-| CI/CD | [FILL: e.g. GitHub Actions] |
+| Database | (populate during SETUP.md: e.g. Postgres / MySQL / Supabase) |
+| Cache / Queue | (populate during SETUP.md: e.g. Redis / BullMQ) |
+| CDN / DNS / WAF | (populate during SETUP.md: e.g. Cloudflare) |
+| Error tracking | (populate during SETUP.md: e.g. Sentry org/project) |
+| Uptime monitoring | (populate during SETUP.md: e.g. Uptime Kuma / BetterStack) |
+| CI/CD | (populate during SETUP.md: e.g. GitHub Actions) |
 
 ## Remotes and paths
 
 `SETUP.md` populates this section and `scripts/workspace.conf` automatically:
 
-- [FILL: `<service-dir>: <git-remote-url>`]
-- Server SSH alias: [FILL: optional]
-- Error tracker org/project slugs: [FILL: optional]
-- Uptime monitor URL: [FILL: optional]
+- (populate during SETUP.md: `<service-dir>: <git-remote-url>`)
+- Server SSH alias: (populate during SETUP.md: optional)
+- Error tracker org/project slugs: (populate during SETUP.md: optional)
+- Uptime monitor URL: (populate during SETUP.md: optional)
 
 ## Conventions
 

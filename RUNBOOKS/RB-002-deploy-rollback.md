@@ -7,7 +7,7 @@
 - **Steps**:
   1. Confirm correlation: spike starts after deploy timestamp.
   2. Re-run GitHub Actions production workflow for service with
-     previous green ref [FILL: exact workflow dispatch procedure at init].
+     previous green ref (populate during SETUP.md: exact workflow dispatch procedure).
   3. Watch healthcheck + error rate for 10 minutes.
 - **Verification**: error rate returns to baseline; rolled-back version serves traffic (version endpoint or build hash).
 - **Rollback of the rollback**: none - if previous green also fails, declare human incident immediately.

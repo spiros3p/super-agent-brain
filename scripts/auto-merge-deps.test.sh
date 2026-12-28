@@ -264,6 +264,21 @@ fi
 check_contains "nolog-not-admitted" "$TMP/nolog.txt" "SKIP #101 no-dispatch-log (not-admitted)"
 check_absent "nolog-no-ready" "$TMP/nolog.txt" "READY #101"
 
+# 5. Rotated-only evidence (B8): dep-a build+review rows only in .1.gz.
+mkdir -p "$TMP/rotlog"
+printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/rotlog/dispatch-log.tsv"
+{
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
+  printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\thigh\tdep-a\tbuild\t-\n'
+  printf '1763630001\t2026-11-20T00:00:01Z\treview\tplan\topencode-go/glm-5.3-flash\thigh\tdep-a\treview\t-\n'
+} | gzip >"$TMP/rotlog/dispatch-log.tsv.1.gz"
+if DISPATCH_LOG="$TMP/rotlog/dispatch-log.tsv" bash "$GATE" --repo acme/app >"$TMP/rot.txt" 2>&1; then
+  echo "ok: rotated-only-evidence exits 0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: rotated-only-evidence should exit 0:"; cat "$TMP/rot.txt"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+check_contains "rotated-only-evidence-ready-101" "$TMP/rot.txt" "READY #101"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

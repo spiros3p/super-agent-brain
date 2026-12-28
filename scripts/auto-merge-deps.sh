@@ -204,7 +204,7 @@ PY
   # machine-safe line: READY <branch> <headOid> or SKIP <reason>. Title/body
   # (multi-line, tabs, Agents footer) never leave JSON.
   VERDICT="$(BASE="$BASE" MAX_LINES="$MAX_LINES" DISPATCH_LOG="$DISPATCH_LOG" DETAIL_FILE="$DETAIL_FILE" PATCH_FILE="$PATCH_FILE" python3 <<'PY'
-import json, os, re
+import gzip, json, os, re
 base = os.environ["BASE"]
 max_lines = int(os.environ["MAX_LINES"])
 log = os.environ["DISPATCH_LOG"]
@@ -257,24 +257,30 @@ admitted = False
 has_build = False
 has_review = False
 if short and re.fullmatch(r"[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*", short):
-    try:
-        with open(log, encoding="utf-8") as fh:
-            for line in fh:
-                cols = line.rstrip("\n").split("\t")
-                if len(cols) >= 7 and cols[6] == short:
-                    admitted = True
-                    if cols[2] in ("build", "build-fallback"):
-                        has_build = True
-                    elif cols[2] in ("review", "review-fallback"):
-                        has_review = True
-    except FileNotFoundError:
-        admitted = False
+    # Scan across rotated generations (.3.gz/.2.gz/.1.gz/current), the
+    # same retained set ledger-lib.sh ledger_rows reads, so build/
+    # review evidence that rotated out of the current file still admits.
+    for suffix in (".3.gz", ".2.gz", ".1.gz", ""):
+        path = log + suffix
+        if not os.path.isfile(path):
+            continue
+        try:
+            opener = gzip.open if suffix else open
+            with opener(path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    cols = line.rstrip("\n").split("\t")
+                    if len(cols) >= 7 and cols[6] == short:
+                        admitted = True
+                        if cols[2] in ("build", "build-fallback"):
+                            has_build = True
+                        elif cols[2] in ("review", "review-fallback"):
+                            has_review = True
+        except (OSError, EOFError):
+            continue
 if not admitted:
-    try:
-        with open(log, encoding="utf-8"):
-            pass
+    if any(os.path.isfile(log + s) for s in (".3.gz", ".2.gz", ".1.gz", "")):
         print(f"SKIP not-admitted (branch {branch or '?'})")
-    except FileNotFoundError:
+    else:
         print("SKIP no-dispatch-log (not-admitted)")
     raise SystemExit(0)
 # pr-merge.sh (the --apply path) requires build+review dispatch evidence for
