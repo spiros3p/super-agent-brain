@@ -419,17 +419,49 @@ TASK="$*"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
-# Single-local hard gate: exclusive flock on local.lock, held for the
-# lifetime of the executor (fd inherited across exec below). Checked
-# first so a second local launch refuses with exit 64 before touching
-# any state. The ledger (orchestrator-jobs.sh) is the orchestration
-# record only; this lock is the enforcement.
-command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce single-local"
-LOCK_FILE="$STATE_ROOT/local.lock"
+# Local worker slots hard gate (audit-p0 B3 / IDEA-069): exclusive
+# flock on local-slot-<i>.lock (i=1..N), first free slot wins, held
+# for the lifetime of the executor (fd inherited across exec below).
+# N from SABO_LOCAL_WORKERS (env wins) else LOCAL_MAX_EXECUTORS in
+# workspace.conf (conf_value) else 1. Default/unset = 1 = today
+# byte-identical behavior (slot-1 only). Invalid (non-integer/<1)
+# dies 64 fail-closed before touching any state. Checked first so an
+# over-cap launch refuses with exit 64 before touching any state.
+# The ledger (orchestrator-jobs.sh) is the orchestration record only;
+# these locks are the enforcement. Non-goals: no two executors in one
+# checkout ever (per-repo lock below still refuses the second), no
+# worktree/clone-per-worker (ADR-009).
+command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce local worker slots"
+LOCAL_N=""
+if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
+  LOCAL_N="$SABO_LOCAL_WORKERS"
+else
+  LOCAL_N="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
+fi
+case "${LOCAL_N:-1}" in
+  ''|*[!0-9]*) die "invalid LOCAL_MAX_EXECUTORS '${LOCAL_N:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
+esac
+LOCAL_N="$((10#${LOCAL_N:-1}))"
+[ "$LOCAL_N" -ge 1 ] \
+  || die "invalid LOCAL_MAX_EXECUTORS '$LOCAL_N' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
 mkdir -p "$STATE_ROOT"
-exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
-flock -n "$LOCAL_LOCK_FD" \
-  || die "second local executor denied: $LOCK_FILE is held; one local executor globally (kill then clear the active run first)"
+LOCAL_LOCK_FD=""
+LOCK_FILE=""
+_local_i=1
+while [ "$_local_i" -le "$LOCAL_N" ]; do
+  LOCK_FILE="$STATE_ROOT/local-slot-${_local_i}.lock"
+  # Rollout: drain old executors before upgrade; N=1 uses local-slot-1.lock, stale legacy local.lock ignored.
+  exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
+  if flock -n "$LOCAL_LOCK_FD"; then
+    break
+  fi
+  exec {LOCAL_LOCK_FD}>&-
+  LOCAL_LOCK_FD=""
+  _local_i=$((_local_i + 1))
+done
+if [ "$_local_i" -gt "$LOCAL_N" ]; then
+  die "second local executor denied: all $LOCAL_N local slot(s) held ($STATE_ROOT/local-slot-*.lock); up to $LOCAL_N local executor(s) globally (kill then clear the active run first)"
+fi
 # No explicit unlock: the fd closes (releasing the lock) when the
 # executor exits. The lock file itself stays as a marker.
 
@@ -470,7 +502,7 @@ git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
   || die "not a git checkout: $REAL_DIR"
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
-# lifetime of the executor (same pattern as local.lock). The queue
+# lifetime of the executor (same pattern as local-slot locks). The queue
 # (repo-queue.sh) is the waiting room; this lock is the enforcement:
 # at most one running executor per repo.
 repo_slug() {

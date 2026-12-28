@@ -245,6 +245,30 @@ else
 fi
 rm -f "$miss_file"
 
+# 23. Cap N=2 idempotent re-record (audit-p0 B3 review Should-fix): with
+# j1+j2 active at cap 2, re-recording j2 (not the first row) is idempotent
+# exit 0, while a new j3 hits the cap refusal.
+expect_exit "cap2-clear-all" 0 pat:"cleared all" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
+expect_exit "cap2-record-j1" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j1 --ticket cap2-1 --lane build
+expect_exit "cap2-record-j2" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
+expect_exit "cap2-rerecord-j2-idempotent" 0 pat:idempotent \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
+expect_exit "cap2-record-j3-refused" 64 pat:"cap reached" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
+expect_exit "cap2-list-shows-j1" 0 pat:j1 \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
+expect_exit "cap2-list-shows-j2" 0 pat:j2 \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
+expect_exit "cap2-clear-j2" 0 pat:cleared \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --job-id j2
+expect_exit "cap2-record-j3-after-clear" 0 pat:recorded \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
+expect_exit "cap2-clear-all-final" 0 pat:"cleared all" \
+  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

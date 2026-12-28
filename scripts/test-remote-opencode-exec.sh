@@ -808,6 +808,51 @@ else
   check "lock-second-holder-fast" "$((end_s - start_s))" "<=5s"
 fi
 
+# 27b. Remote concurrency cap (audit-p0 B3): cap=2 with both slots held
+# externally -> third dispatch refused exit 1 with the cap message
+# (distinct from repo-busy); invalid caps (0/abc/-1) exit 64 pre-session;
+# unset cap passes the slot gate unchanged; a released slot is acquired
+# by the next dispatch (proven by reaching the password gate, exit 2).
+tmp_capdir="$(mktemp -d)"
+touch "$tmp_capdir/remote-slot-1.lock" "$tmp_capdir/remote-slot-2.lock"
+bash -c 'exec {H}>>"$1"; flock "$H" || exit 1; : >"$2"; exec sleep 30' _ "$tmp_capdir/remote-slot-1.lock" "$tmp_capdir/remote-slot-1.ready" &
+cap_holder1=$!
+bash -c 'exec {H}>>"$1"; flock "$H" || exit 1; : >"$2"; exec sleep 30' _ "$tmp_capdir/remote-slot-2.lock" "$tmp_capdir/remote-slot-2.ready" &
+cap_holder2=$!
+for _ in $(seq 1 50); do
+  if [ -f "$tmp_capdir/remote-slot-1.ready" ] && [ -f "$tmp_capdir/remote-slot-2.ready" ]; then break; fi
+  sleep 0.1
+done
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT=2 bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-over-limit-exit1" "$code" "1"
+case "$out" in
+  *"remote concurrency cap reached (2 active); retry"*) check "cap-message" "yes" "yes" ;;
+  *) check "cap-message" "$out" "*remote concurrency cap reached (2 active); retry*" ;;
+esac
+case "$out" in
+  *"repo busy"*) check "cap-message-distinct-from-repobusy" "repo-busy" "cap-only" ;;
+  *) check "cap-message-distinct-from-repobusy" "yes" "yes" ;;
+esac
+set +e
+for badcap in 0 abc -1; do
+  out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT="$badcap" bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+  check "cap-invalid-$badcap-exit64" "$code" "64"
+done
+out="$(env -u OPENCODE_RUNNER_PASSWORD -u OPENCODE_RUNNER_MAX_CONCURRENT OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-unset-uncapped-passes-slot-gate" "$code" "2"  # 2 = password missing, slot gate passed
+kill "$cap_holder1" 2>/dev/null || true
+wait "$cap_holder1" 2>/dev/null || true
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT=2 bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-released-slot-acquired" "$code" "2"  # slot acquired, then password gate exit 2
+kill "$cap_holder2" 2>/dev/null || true
+wait "$cap_holder2" 2>/dev/null || true
+rm -rf "$tmp_capdir"
+
 # 28. Logging: one TSV line per fetch/run, existing columns, per-ticket last-run.
 tmp_state="$(mktemp -d)"
 (
@@ -3119,6 +3164,65 @@ for _g7_sc in 10 22 23 24; do
   esac
   rm -rf "$g7_root_sc" "$g7_state_sc"
 done
+
+# 41. Lock-fd inheritance (audit-p0 B3 review Must-fix): every child spawn
+# after lock acquisition runs with REMOTE_LOCK_FD/REMOTE_SLOT_FD closed, so
+# SIGKILLing the wrapper frees both locks immediately even while an orphan
+# sleep / slow curl lingers. Parent-held fds stay open in the wrapper.
+tmp_lockfd="$(mktemp -d)"
+lockfd_repo="$(OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" repo_lock_file "owner/repo")"
+lockfd_slot="$(OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" remote_slot_lock_file 1)"
+# Kill-during-poll-sleep: stub api_get (empty replies), poll sleeps 4s.
+(
+  export OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" OPENCODE_RUNNER_MAX_CONCURRENT=1
+  acquire_repo_lock "owner/repo"
+  acquire_remote_slot
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) : >"$tmp_lockfd/ready-sleep"; printf '{}' ;;
+    esac
+  }
+  POLL_INTERVAL=4 poll_for_reply "sess-lockfd-sleep" 60 >/dev/null 2>&1
+) &
+lockfd_pid=$!
+for _ in $(seq 1 50); do [ -f "$tmp_lockfd/ready-sleep" ] && break; sleep 0.1; done
+sleep 0.5
+set +e
+flock -n "$lockfd_repo" true; _held_repo=$?
+flock -n "$lockfd_slot" true; _held_slot=$?
+set -e
+check "lockfd-sleep-repolock-held-while-running" "$([ "$_held_repo" -ne 0 ] && printf held || printf free)" "held"
+check "lockfd-sleep-slotlock-held-while-running" "$([ "$_held_slot" -ne 0 ] && printf held || printf free)" "held"
+kill -9 "$lockfd_pid" 2>/dev/null || true
+wait "$lockfd_pid" 2>/dev/null || true
+set +e
+flock -n "$lockfd_repo" true; _free_repo=$?
+flock -n "$lockfd_slot" true; _free_slot=$?
+set -e
+check "lockfd-sleep-repolock-freed-on-wrapper-kill" "$_free_repo" "0"
+check "lockfd-sleep-slotlock-freed-on-wrapper-kill" "$_free_slot" "0"
+# Kill-during-api_get: slow stub curl inside the production $(close; api_get)
+# pattern; the substitution shell itself must hold no locks during the call.
+(
+  export OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" OPENCODE_RUNNER_MAX_CONCURRENT=1
+  acquire_repo_lock "owner/repo"
+  acquire_remote_slot
+  curl() { : >"$tmp_lockfd/ready-apiget"; sleep 4; }
+  _msg="$(close_lock_fds_in_child; api_get "/api/session/sess-lockfd" 2>/dev/null | last_assistant_text)"
+) &
+lockfd_pid2=$!
+for _ in $(seq 1 50); do [ -f "$tmp_lockfd/ready-apiget" ] && break; sleep 0.1; done
+sleep 0.5
+kill -9 "$lockfd_pid2" 2>/dev/null || true
+wait "$lockfd_pid2" 2>/dev/null || true
+set +e
+flock -n "$lockfd_repo" true; _free2_repo=$?
+flock -n "$lockfd_slot" true; _free2_slot=$?
+set -e
+check "lockfd-apiget-repolock-freed-on-wrapper-kill" "$_free2_repo" "0"
+check "lockfd-apiget-slotlock-freed-on-wrapper-kill" "$_free2_slot" "0"
+rm -rf "$tmp_lockfd"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

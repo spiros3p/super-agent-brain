@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tests for the single-local OS lock in scripts/opencode-exec.sh.
-# A second local launch while the lock is held must refuse with exit 64
-# before touching state or logs; a launch after release must succeed.
+# Tests for the local worker slot locks in scripts/opencode-exec.sh.
+# A launch while every slot is held must refuse with exit 64 before
+# touching state or logs; with N=2 the first held slot falls through to
+# slot 2; a launch after release must succeed. N resolves from
+# SABO_LOCAL_WORKERS (env) else LOCAL_MAX_EXECUTORS conf else 1.
 # Hermetic: runs against a temp platform root + bare origin in /tmp.
 set -euo pipefail
 
@@ -11,7 +13,8 @@ REAL_ROOT="$(cd "$HERE/.." && pwd -P)"
 
 TMP="$(mktemp -d /tmp/opencode-exec-lock-test.XXXXXX)"
 HOLDER=""
-trap '[ -n "$HOLDER" ] && kill "$HOLDER" 2>/dev/null || true; rm -rf "$TMP"' EXIT INT TERM
+HOLDER2=""
+trap '[ -n "$HOLDER" ] && kill "$HOLDER" 2>/dev/null || true; [ -n "$HOLDER2" ] && kill "$HOLDER2" 2>/dev/null || true; rm -rf "$TMP"' EXIT INT TERM
 
 ROOT="$TMP/root"
 mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"
@@ -47,7 +50,8 @@ export OPENCODE_BIN="/bin/true"
 printf '{}' >"$OPENCODE_AUTH_FILE"
 mkdir -p "$OPENCODE_EXEC_STATE"
 
-LOCK="$OPENCODE_EXEC_STATE/local.lock"
+LOCK="$OPENCODE_EXEC_STATE/local-slot-1.lock"
+LOCK2="$OPENCODE_EXEC_STATE/local-slot-2.lock"
 BRIEF="test lock task"
 ARGS=(--lane build --ticket lock-test-1 --dir "$ROOT" --task-class build -- "$BRIEF")
 
@@ -85,6 +89,38 @@ else
   not_ok "refused-launch-clean (refused run wrote state or logs)"
 fi
 
+# 2b. N=2: slot 1 held externally -> launch acquires slot 2 and proceeds.
+if out="$(SABO_LOCAL_WORKERS=2 bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" 2>&1)"; then
+  ok "n2-falls-through-to-slot2 (exit 0)"
+else
+  not_ok "n2-falls-through-to-slot2 failed: $out"
+fi
+
+# 2c. N=2 with both slots held -> refused exit 64 (slot-aware wording).
+: >"$LOCK2"
+rm -f "$LOCK2.ready"
+bash -c 'exec {H}>>"$0"; flock "$H" || exit 1; : >"$0.ready"; exec sleep 120' "$LOCK2" 2>"$TMP/holder2.err" &
+HOLDER2=$!
+READY=0
+for _ in $(seq 1 50); do
+  if [ -f "$LOCK2.ready" ]; then READY=1; break; fi
+  sleep 0.1
+done
+if [ "$READY" != "1" ]; then
+  not_ok "holder2-setup (slot-2 holder never signalled ready)"
+else
+  ok "holder2-setup (slot-2 held)"
+fi
+out="$(SABO_LOCAL_WORKERS=2 bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 64 ] && grep -qF "second local executor denied" <<<"$out" && grep -qF "local slot" <<<"$out"; then
+  ok "n2-both-held-refused (exit 64)"
+else
+  not_ok "n2-both-held-refused wanted exit 64 + slot denial, got rc=$rc: $out"
+fi
+kill "$HOLDER2" 2>/dev/null || true
+wait "$HOLDER2" 2>/dev/null || true
+HOLDER2=""
+
 # 3. release the holder; launch succeeds with stub executor.
 kill "$HOLDER" 2>/dev/null || true
 wait "$HOLDER" 2>/dev/null || true
@@ -101,6 +137,16 @@ if bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" >/dev/null 2>&1; then
 else
   not_ok "sequential-launch (lock still held after exit)"
 fi
+
+# 5. invalid worker counts die 64 fail-closed (non-integer and zero).
+for badn in abc 0; do
+  out="$(SABO_LOCAL_WORKERS="$badn" bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" 2>&1)" && rc=0 || rc=$?
+  if [ "$rc" -eq 64 ] && grep -qF "invalid LOCAL_MAX_EXECUTORS" <<<"$out"; then
+    ok "invalid-workers-$badn-refused (exit 64)"
+  else
+    not_ok "invalid-workers-$badn wanted exit 64 + invalid message, got rc=$rc: $out"
+  fi
+done
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
