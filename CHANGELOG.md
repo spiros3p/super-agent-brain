@@ -4,6 +4,12 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [Unreleased]
+
+### Fixed
+
+- Fail-closed secret redaction + session storage at rest (audit-p0 A1, IDEA-063, glm5.4 P1-2): `digest.sh` writes no new digest/raw copy when the redactor fails (nonzero exit or empty-for-nonempty; temp+mv only on success, prior file preserved, unredacted `cp` fallback removed); `record-verdict.sh` dies 64 without appending a verdict row on redactor failure (tool absent/missing registry passthrough unchanged); `opencode-exec.sh` creates/chmods the per-ticket state dir 0700 (incl. `data/`) at dispatch and sweeps text transcripts/logs at rest post-run (`*.txt`/`*.md`/`*.jsonl`/`*.log`, `--all`, temp+mv; sqlite `.db` excluded — protected by 0700 + gitignored state only).
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

@@ -16,8 +16,11 @@
 # flock-guarded append (secrets.lock sibling, like record-verdict.sh).
 # NEVER prints secret values: stdout/stderr/errors carry counts/names only.
 # KNOWN GAPS (by design, out of scope):
-# - Raw opencode session storage is NOT redacted by this tool; only the
-#   wired evidence surfaces (dispatch-log/last-run, verdicts, digest).
+# - Session storage at rest: opencode-exec.sh post-run sweep redacts text
+#   transcripts/logs under the per-ticket state dir (*.txt *.md *.jsonl
+#   *.log, --all, temp+mv) and the ticket dir is 0700; remaining gap =
+#   sqlite/open session DB files (.db etc.) excluded from the sweep —
+#   protected by 0700 dir + gitignored state ONLY, not content-redacted.
 # - The registry itself is plaintext at rest (0600, gitignored state dir);
 #   anyone who can read it owns the secrets.
 set -Eeuo pipefail
@@ -57,7 +60,7 @@ cmd_add() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; TICKET="$2"; shift 2 ;;
-      -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -97,7 +100,7 @@ cmd_redact() {
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; FILTER="$2"; SAW_TICKET=1; shift 2 ;;
       --all) ALL=1; SAW_ALL=1; shift ;;
-      -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -179,6 +182,6 @@ SUB="$1"; shift
 case "$SUB" in
   add) cmd_add "$@" ;;
   redact) cmd_redact "$@" ;;
-  -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
   *) die "unknown subcommand $SUB (want add|redact)" ;;
 esac

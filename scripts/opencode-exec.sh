@@ -2,6 +2,11 @@
 # Launch one opencode executor in a repo main checkout. Keys come from the
 # opencode auth file; state is isolated per ticket so concurrent executors do
 # not share a session database.
+# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): the per-ticket state
+# dir ($STATE_ROOT/<ticket>/, incl. data/) is created/chmod 0700 at dispatch
+# (idempotent on existing dirs); after the session completes a post-run sweep
+# redacts text transcripts/logs under it in place (--all, temp+mv per file;
+# sqlite .db excluded — see secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
@@ -112,6 +117,45 @@ secret_redact_all() {
   else
     cat
   fi
+}
+
+# Post-run transcript sweep (audit-p0 A1, IDEA-063/P1-2): redact text
+# artifacts at rest under $STATE (per-ticket dir) in place — transcripts/
+# logs (*.txt *.md *.jsonl *.log) NOT sqlite .db files — via
+# secret-registry.sh redact --all (a session may echo any ticket's secret)
+# through temp+mv per file. Best-effort hygiene layer over the already
+# fail-closed evidence surfaces: a per-file failure (nonzero exit OR
+# empty output for nonempty input, same detection as secret_redact_all)
+# warns loudly on stderr and never changes the dispatch outcome/rc.
+# Called immediately after the executor exits (success or failure), before
+# every post-exec restore/exit path below.
+sweep_session_transcripts() {
+  [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
+  local _state="${STATE:-$STATE_ROOT/$TICKET}"
+  [ -d "$_state" ] || return 0
+  local _f _tmp _rc _destdir
+  while IFS= read -r -d '' _f; do
+    # Same-dir temp: mv onto $_f is then a same-filesystem atomic rename,
+    # never a cross-device copy+unlink that truncates $_f if interrupted.
+    _destdir="$(dirname "$_f")"
+    _tmp="$(mktemp "$_destdir/.redact.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_tmp" ]; then
+      echo "opencode-exec: WARN: transcript redaction sweep: cannot create temp file for $_f; dispatch outcome unchanged" >&2
+      continue
+    fi
+    _rc=0
+    "$ROOT/scripts/secret-registry.sh" redact --all <"$_f" >"$_tmp" || _rc=$?
+    if [ "$_rc" -ne 0 ] || { [ -s "$_f" ] && [ ! -s "$_tmp" ]; }; then
+      echo "opencode-exec: WARN: transcript redaction sweep failed for $_f (helper exit $_rc); dispatch outcome unchanged" >&2
+      rm -f "$_tmp"
+      continue
+    fi
+    if ! mv "$_tmp" "$_f"; then
+      echo "opencode-exec: WARN: transcript redaction sweep: cannot move redacted temp into place for $_f; dispatch outcome unchanged" >&2
+      rm -f "$_tmp"
+    fi
+  done < <(find "$_state" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
+  return 0
 }
 
 while [ "$#" -gt 0 ]; do
@@ -455,6 +499,11 @@ fi
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
 STATE="$STATE_ROOT/$TICKET"
 mkdir -p "$STATE/data/opencode" "$STATE/state" "$STATE/cache"
+# 0700 session storage at rest (audit-p0 A1): tighten the ticket dir, its
+# data/ subdir (XDG_DATA_HOME below, holds the opencode session DB), and the
+# sibling state/cache dirs on every dispatch — idempotent for existing dirs
+# created loose by older runs. (gh dir above is already chmod 700.)
+chmod 700 "$STATE" "$STATE/data" "$STATE/state" "$STATE/cache"
 ln -sfn "$AUTH_FILE" "$STATE/data/opencode/auth.json"
 
 export XDG_DATA_HOME="$STATE/data"
@@ -522,6 +571,11 @@ cd "$REAL_DIR"
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
 rc=0
 "$OPENCODE_BIN" "${args[@]}" || rc=$?
+# Transcript sweep at rest (audit-p0 A1): immediately after the session
+# completes — success or failure — before every post-exec restore/exit
+# path below, so no exit branch (review-outcome, scripted-commit, restore
+# failure, final rc) can skip it. Best-effort: warns only, rc preserved.
+sweep_session_transcripts || true
 # Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6): after a successful
 # (exit 0) review-lane run (lane review|review-fallback, agent plan), append
 # one ok row to <state>/review-outcomes.tsv binding ticket + executed model

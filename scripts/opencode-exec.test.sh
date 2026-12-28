@@ -1065,6 +1065,117 @@ git -C "$SVC" stash drop >/dev/null 2>&1 || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
 
+# (t) A1 session storage: ticket state dir is 0700 after dispatch (incl.
+# data/) and the post-run sweep redacts a planted registered secret in
+# text transcripts/logs in place; sqlite .db files are excluded.
+# Fixtures also cover: nested .md/.jsonl files (redacted in place), a
+# symlink inside the ticket dir pointing OUTSIDE it (not followed: the
+# outside target stays untouched), and a pre-existing 0755 ticket dir
+# (chmodded 0700 at dispatch).
+cat >"$TMP/stub-sweep-ok.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'transcript sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/transcript.txt"
+printf 'log sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/run.log"
+printf 'db sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/session.db"
+mkdir -p "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep"
+printf 'note sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/deep/note.md"
+printf 'event sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-ok/nested/events.jsonl"
+ln -sfn "${SWEEP_OUTSIDE:?}" "${OPENCODE_EXEC_STATE:?}/t-sweep-ok/link.md"
+exit 0
+EOF
+chmod +x "$TMP/stub-sweep-ok.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
+printf '%s\n' 'sweep-secret-9999' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-sweep-ok >/dev/null 2>&1
+mkdir -p "$TMP/state/t-sweep-ok"
+chmod 755 "$TMP/state/t-sweep-ok"
+printf 'outside sweep-secret-9999 end\n' >"$TMP/outside-target.md"
+sweep_ok_rc=0
+SWEEP_OUTSIDE="$TMP/outside-target.md" OPENCODE_BIN="$TMP/stub-sweep-ok.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-sweep-ok --dir "$SVC" --task-class planning -- "sweep ok check" >/dev/null 2>"$TMP/sweep-ok.err" || sweep_ok_rc=$?
+if [ "$sweep_ok_rc" -eq 0 ]; then echo "ok: sweep-ok (exit 0)"; PASS=$((PASS+1)); else echo "NOT OK: sweep-ok rc=$sweep_ok_rc stderr:"; cat "$TMP/sweep-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+_sweep_mode="$(stat -c '%a' "$TMP/state/t-sweep-ok" 2>/dev/null || true)"
+_sweep_data_mode="$(stat -c '%a' "$TMP/state/t-sweep-ok/data" 2>/dev/null || true)"
+if [ "$_sweep_mode" = "700" ] && [ "$_sweep_data_mode" = "700" ]; then echo "ok: ticket-dir-0700-incl-data"; PASS=$((PASS+1)); else echo "NOT OK: ticket dir modes ticket=[$_sweep_mode] data=[$_sweep_data_mode] (want 700/700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null; then
+  echo "ok: sweep-redacts-transcript-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep transcript not redacted:"; cat "$TMP/state/t-sweep-ok/transcript.txt" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/run.log" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/run.log" 2>/dev/null; then
+  echo "ok: sweep-redacts-log-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep log not redacted:"; cat "$TMP/state/t-sweep-ok/run.log" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/session.db" 2>/dev/null; then
+  echo "ok: sweep-excludes-db-files"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep touched excluded .db file"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-md-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .md not redacted:"; cat "$TMP/state/t-sweep-ok/nested/deep/note.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "[REDACTED]" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null; then
+  echo "ok: sweep-redacts-nested-jsonl-in-place"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep nested .jsonl not redacted:"; cat "$TMP/state/t-sweep-ok/nested/events.jsonl" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -L "$TMP/state/t-sweep-ok/link.md" ] \
+    && grep -qF "sweep-secret-9999" "$TMP/outside-target.md" 2>/dev/null \
+    && ! grep -qF "[REDACTED]" "$TMP/outside-target.md" 2>/dev/null; then
+  echo "ok: sweep-symlink-not-followed-outside-untouched"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep followed symlink or touched outside target:"; ls -l "$TMP/state/t-sweep-ok/link.md" 2>/dev/null || true; cat "$TMP/outside-target.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ "$_sweep_mode" = "700" ]; then echo "ok: preexisting-0755-ticket-dir-chmodded-0700"; PASS=$((PASS+1)); else echo "NOT OK: pre-existing 0755 ticket dir mode=[$_sweep_mode] after dispatch (want 700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-ok >/dev/null 2>&1 || true
+
+# (u) A1 sweep failure: wrapper runs with a marker-gated awk shim on PATH
+# (delegates to real awk until the stub touches $SWEEP_MARKER, then fails
+# registry scans) — pre-exec redaction succeeds (no marker yet), the stub
+# plants a transcript, touches the marker, and exits 7. The post-run sweep
+# redactor now fails: sweep warns loudly, rc 7 preserved, transcript left
+# as-is (best-effort hygiene, dispatch outcome unchanged).
+mkdir -p "$TMP/sweep-shim"
+_real_awk_sweep="$(command -v awk)"
+{
+  printf '#!/bin/sh\n'
+  printf 'case " $* " in *secrets.tsv*) if [ -e "${SWEEP_MARKER:-}" ]; then echo shim-awk-boom >&2; exit 1; fi;; esac\n'
+  printf 'exec "%s" "$@"\n' "$_real_awk_sweep"
+} >"$TMP/sweep-shim/awk"
+chmod +x "$TMP/sweep-shim/awk"
+rm -f "$TMP/sweep-marker"
+cat >"$TMP/stub-sweep-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'transcript sweep-secret-9999 end\n' >"${OPENCODE_EXEC_STATE:?}/t-sweep-fail/transcript.txt"
+: >"${SWEEP_MARKER:?}"
+exit 7
+EOF
+chmod +x "$TMP/stub-sweep-fail.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-fail >/dev/null 2>&1 || true
+printf '%s\n' 'sweep-secret-9999' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-sweep-fail >/dev/null 2>&1
+sweep_fail_rc=0
+SWEEP_MARKER="$TMP/sweep-marker" PATH="$TMP/sweep-shim:$PATH" OPENCODE_BIN="$TMP/stub-sweep-fail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-sweep-fail --dir "$SVC" --task-class planning -- "sweep failure check" >/dev/null 2>"$TMP/sweep-fail.err" || sweep_fail_rc=$?
+if [ "$sweep_fail_rc" -eq 7 ] \
+    && grep -qF "transcript redaction sweep failed" "$TMP/sweep-fail.err" \
+    && grep -qF "sweep-secret-9999" "$TMP/state/t-sweep-fail/transcript.txt" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: sweep-failure-warns-rc-preserved"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sweep-fail rc=$sweep_fail_rc branch=[$(cur "$SVC")] transcript=[$(cat "$TMP/state/t-sweep-fail/transcript.txt" 2>/dev/null)] stderr:"; cat "$TMP/sweep-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sweep-fail >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

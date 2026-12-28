@@ -137,6 +137,30 @@ chmod 644 "$STATE/secrets.tsv"
 printf '%s\n' 'loose-mode-secret-1' | bash "$SR" add --ticket tick-a >/dev/null 2>&1
 check loose-mode-tightened "$(stat -c '%a' "$STATE/secrets.tsv")" "600"
 
+# 14. record-verdict redactor failure is fail-closed (audit-p0 A1):
+# selective PATH shim fails awk only for the registry scan (secrets.tsv),
+# so the real redactor exits nonzero while record-verdict's own dispatch-
+# log awk check still passes. Expect die 64 and NO verdict row appended.
+printf '1700000200\t2026-12-01T01:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-rv-fail\tresearch\t\n' >>"$RV_STATE/dispatch-log.tsv"
+printf '%s\n' 'verdict-fail-secret-1' | OPENCODE_EXEC_STATE="$RV_STATE" bash "$SR" add --ticket tick-rv-fail >/dev/null 2>&1
+_rv_rows_before="$(wc -l <"$RV_STATE/verdicts.tsv" | tr -d ' ')"
+mkdir -p "$TMP/rv-shim"
+_real_awk_rv="$(command -v awk)"
+{
+  printf '#!/bin/sh\n'
+  printf 'case " $* " in *secrets.tsv*) echo shim-awk-boom >&2; exit 1;; esac\n'
+  printf 'exec "%s" "$@"\n' "$_real_awk_rv"
+} >"$TMP/rv-shim/awk"
+chmod +x "$TMP/rv-shim/awk"
+rc=0
+PATH="$TMP/rv-shim:$PATH" ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$RV_STATE" bash "$HERE/record-verdict.sh" \
+  --ticket tick-rv-fail --audit-ref 1700000200 --path 'tests/**' \
+  --note 'leak verdict-fail-secret-1 end' >"$TMP/rv-fail-out" 2>"$TMP/rv-fail-err" || rc=$?
+check record-verdict-redact-fail-exit "$rc" "64"
+assert_present record-verdict-redact-fail-msg 'secret redaction failed' "$TMP/rv-fail-err"
+check record-verdict-redact-fail-row-count "$(wc -l <"$RV_STATE/verdicts.tsv" | tr -d ' ')" "$_rv_rows_before"
+assert_absent record-verdict-redact-fail-no-row 'tick-rv-fail' "$RV_STATE/verdicts.tsv"
+
 echo "---"
 echo "passed: $pass, failed expectations: $fail"
 [ "$fail" -eq 0 ]
