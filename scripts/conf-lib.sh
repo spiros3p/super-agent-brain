@@ -4,15 +4,24 @@
 # scripts. Sourcing must stay side-effect free: function definitions only.
 
 conf_value() { # <file> <key>: last non-empty commented "# KEY=value", trimmed; empty if absent
+  # First '=' splits key/value: values (shell commands) may contain
+  # spaces and further '=' chars, preserved verbatim after the first '='.
   [ -r "$1" ] || return 0
-  awk -F= -v k="$2" '
+  awk -v k="$2" '
     $0 ~ "^[[:space:]]*#[[:space:]]*" k "=" {
-      v = $2
+      v = substr($0, index($0, "=") + 1)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
       if (v != "") last = v
     }
     END { if (last != "") print last }
   ' "$1" 2>/dev/null
+}
+
+conf_slug_of() { # <path|name>: basename uppercased, non-alnum -> '_'; empty input -> empty
+  [ -n "$1" ] || return 0
+  _cs_v="$(basename -- "$1" 2>/dev/null || printf '%s' "$1")"
+  printf '%s' "$_cs_v" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_'
+  printf '\n'
 }
 
 workspace_slug() { # <root>: WORKSPACE_SLUG from conf, else basename(root)

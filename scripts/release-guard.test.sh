@@ -333,6 +333,63 @@ git -C "$R28" mv olddir newdir
 git -C "$R28" commit -qm "bulk rename"
 expect_fail "large-rename-range" "$R28" "rename/copy not allowed"
 
+# 29-30. Python fixture repo (no package.json) passes/fails the release
+# guard with its own RELEASE_CMD_<SLUG> (audit-p0 B7 / P1-9 acceptance).
+# Fixture brain platform root: copied guard + conf-lib, stub ORCHESTRATOR.md,
+# workspace.conf carrying the RELEASE_CMD key, own dispatch-log.tsv.
+# The stub asserts RELEASE_VERSION env == 0.15.0 (expected without v).
+make_pyplat() { # $1=name $2=workspace.conf line -> prints dir
+  local dir="$TMP/$1"
+  mkdir -p "$dir/scripts" "$dir/.opencode-exec"
+  cp "$REAL_GUARD" "$PLATFORM_ROOT/scripts/conf-lib.sh" "$dir/scripts/"
+  printf '# stub platform root\n' >"$dir/ORCHESTRATOR.md"
+  printf '%s\n' "$2" >"$dir/scripts/workspace.conf"
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' \
+    >"$dir/.opencode-exec/dispatch-log.tsv"
+  printf '%s' "$dir"
+}
+
+make_py_repo() { # $1=name $2=release-check.sh body line -> prints dir (no package.json)
+  local dir="$TMP/$1"
+  mkdir -p "$dir/docs"
+  git -C "$TMP" init -q -b dev "$1" 2>/dev/null || { git init -q "$dir"; git -C "$dir" checkout -q -b dev; }
+  git -C "$dir" config user.email "test@example.com"
+  git -C "$dir" config user.name "test"
+  git -C "$dir" config commit.gpgsign false
+  printf '[project]\nname = "%s"\nversion = "0.15.0"\n' "$1" >"$dir/pyproject.toml"
+  printf 'x = 1\n' >"$dir/main.py"
+  printf '#!/usr/bin/env bash\n%s\n' "$2" >"$dir/release-check.sh"
+  chmod +x "$dir/release-check.sh"
+  printf '# Changelog\n\n## [0.15.0] - 2026-11-20\n\n- entry\n' >"$dir/CHANGELOG.md"
+  printf '# Runbook\n' >"$dir/docs/RELEASE_RUNBOOK.md"
+  git -C "$dir" add -A
+  git -C "$dir" commit -qm "base"
+  git -C "$dir" update-ref refs/remotes/origin/dev HEAD
+  printf '%s' "$dir"
+}
+
+# 29. RELEASE_CMD stub asserting RELEASE_VERSION == expected -> guard passes
+# the version gate with no package.json (other gates satisfied as above).
+# The conf value carries a further '=' (RELEASE_CHECK=1) to prove
+# first-'=' conf_value parsing end to end.
+PYPLAT="$(make_pyplat pyplat '# RELEASE_CMD_PYREL=RELEASE_CHECK=1 bash release-check.sh')"
+# shellcheck disable=SC2016 # stub body text: $RELEASE_VERSION expands in the stub, not here
+PYREL="$(make_py_repo pyrel '[ "$RELEASE_VERSION" = "0.15.0" ]')"
+write_log_row "$PYPLAT/.opencode-exec/dispatch-log.tsv" "$(ticket_for "$PYREL")"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$PYREL/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLAT/scripts/release-guard.sh"
+expect_pass "py-release-cmd-pass" "$PYREL"
+
+# 30. RELEASE_CMD stub exits 1 -> guard FAILs naming the release command.
+PYPLATBAD="$(make_pyplat pyplatbad '# RELEASE_CMD_PYRELBAD=bash release-check.sh')"
+# shellcheck disable=SC2016 # stub body text: $RELEASE_VERSION expands in the stub, not here
+PYRELBAD="$(make_py_repo pyrelbad '[ "$RELEASE_VERSION" = "0.0.0" ]')"
+write_log_row "$PYPLATBAD/.opencode-exec/dispatch-log.tsv" "$(ticket_for "$PYRELBAD")"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$PYRELBAD/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLATBAD/scripts/release-guard.sh"
+expect_fail "py-release-cmd-fail" "$PYRELBAD" "release command failed"
+GUARD="$REAL_GUARD"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

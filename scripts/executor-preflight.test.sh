@@ -84,6 +84,71 @@ chmod +x "$STUB/gh"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$STUB/node"
 chmod +x "$STUB/node"
 expect_fail "node-fail" "node" --dir "$WT1"
+# restore node stub green for the per-repo verify cases below
+printf '#!/usr/bin/env bash\nexit 0\n' >"$STUB/node"
+chmod +x "$STUB/node"
+
+# 11. conf-lib slugify + first-'=' value parsing (audit-p0 B7 unit cases)
+# shellcheck source=conf-lib.sh
+# shellcheck disable=SC1091
+. "$HERE/conf-lib.sh"
+slug_case() { # <name> <input> <want>
+  if [ "$(conf_slug_of "$2")" = "$3" ]; then
+    echo "ok: $1 (pass as expected)"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $1 slugify [$2] -> [$(conf_slug_of "$2")] want [$3]"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+slug_case "slug-dots-dashes" "my-py.app" "MY_PY_APP"
+slug_case "slug-path-dots-dashes-spaces" "/some/path/a.b-c d" "A_B_C_D"
+slug_case "slug-plain" "plain" "PLAIN"
+printf '# VERIFY_CMD_X=CHECK=a=b python3 -m py_compile main.py\n' >"$TMP/unit.conf"
+if [ "$(conf_value "$TMP/unit.conf" VERIFY_CMD_X)" = "CHECK=a=b python3 -m py_compile main.py" ]; then
+  echo "ok: conf-value-first-eq (pass as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: conf-value-first-eq -> [$(conf_value "$TMP/unit.conf" VERIFY_CMD_X)]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 12. unset VERIFY_CMD -> skipped pass line, existing behavior unchanged
+if bash "$PREFLIGHT" --dir "$WT1" >"$TMP/unset.out" 2>&1 \
+  && grep -qF "no repo verify command configured (skipped" "$TMP/unset.out" \
+  && grep -qF "PASS: all checks green" "$TMP/unset.out"; then
+  echo "ok: verify-unset-skipped (pass as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: verify-unset-skipped:"; cat "$TMP/unset.out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 13. Python fixture repo passes preflight with its own VERIFY_CMD (P1-9):
+# fixture brain root (copied preflight + conf-lib + workspace.conf) whose
+# VERIFY_CMD_PY_APP runs py_compile in the py-app repo top. The value
+# carries a further '=' (CHECK=1) to prove first-'=' parsing end to end.
+PYREPO="$TMP/py-app"
+git init -q "$PYREPO" 2>/dev/null
+git -C "$PYREPO" config user.email "test@example.com"
+git -C "$PYREPO" config user.name "test"
+printf '[project]\nname = "py-app"\nversion = "0.1.0"\n' >"$PYREPO/pyproject.toml"
+printf 'x = 1\n' >"$PYREPO/main.py"
+BRAIN="$TMP/brain"
+mkdir -p "$BRAIN/scripts"
+cp "$PREFLIGHT" "$HERE/conf-lib.sh" "$BRAIN/scripts/"
+printf '# VERIFY_CMD_PY_APP=CHECK=1 python3 -m py_compile main.py\n' >"$BRAIN/scripts/workspace.conf"
+if bash "$BRAIN/scripts/executor-preflight.sh" --dir "$PYREPO" >"$TMP/py-ok.out" 2>&1 \
+  && grep -qF "PASS: repo verify command" "$TMP/py-ok.out" \
+  && grep -qF "PASS: all checks green" "$TMP/py-ok.out"; then
+  echo "ok: py-verify-pass (pass as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: py-verify-pass:"; cat "$TMP/py-ok.out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 14. failing VERIFY_CMD -> FAIL exit 1 naming the check
+printf '# VERIFY_CMD_PY_APP=false\n' >"$BRAIN/scripts/workspace.conf"
+if bash "$BRAIN/scripts/executor-preflight.sh" --dir "$PYREPO" >"$TMP/py-bad.out" 2>&1; then
+  echo "NOT OK: py-verify-fail should FAIL but passed"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "FAIL: repo verify command" "$TMP/py-bad.out"; then
+  echo "ok: py-verify-fail (failed as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: py-verify-fail failed without expected message:"; cat "$TMP/py-bad.out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
