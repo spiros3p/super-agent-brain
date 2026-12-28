@@ -1,6 +1,6 @@
 # Web search — local SearXNG instance (optional integration)
 
-If run private SearXNG metasearch instance (URL `$SEARXNG_URL`, default `http://searxng:8080`), prefer in order:
+If run private SearXNG metasearch instance (URL `$SEARXNG_URL` from env only, no default; if unset, no SearXNG URL is available — state unreachable and continue without web results), prefer in order:
 
 1. **MCP search tools** (structured tool calls):
    - dsh: `mcp__searxng__searxng_web_search` (`{query}`) and `mcp__searxng__web_url_read` (`{url}`)

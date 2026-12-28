@@ -400,6 +400,54 @@ run_doctor "$BIN_OK" "$FIX"
 eq "ph-changelog-exit" "$rc" "0"
 if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pass"; else bad "ph-changelog-pass"; fi
 
+# 32. Real-template fixture (shipped workspace.conf verbatim: commented
+# template slug super-agent-brain + no services) + AGENTS [FILL]: WARN, not
+# FAIL; exit 0 (WARNs allowed).
+FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
+cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-realtemplate-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-realtemplate-warn"; else bad "ph-realtemplate-warn"; fi
+lacks "ph-realtemplate-no-fail-placeholders" "$TMP/out" "FAIL placeholders"
+
+# 33. RUNBOOKS placeholder, instantiated (testslug): FAIL listing the file.
+FIX="$TMP/fix-ph-runbooks"; make_fixture "$FIX" match
+mkdir -p "$FIX/RUNBOOKS"
+printf '# RB\nPath [FILL: compose path]\n' >"$FIX/RUNBOOKS/RB-999-test.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-runbooks-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-runbooks-fail"; else bad "ph-runbooks-fail"; fi
+has "ph-runbooks-file" "$TMP/out" "RB-999-test.md"
+
+# 34. Guidance lines count as unfilled instantiated: FAIL (no FILL present).
+FIX="$TMP/fix-ph-guide-inst"; make_fixture "$FIX" match
+printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-guide-inst-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-guide-inst-fail"; else bad "ph-guide-inst-fail"; fi
+has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
+
+# 35. Guidance lines on template clone: WARN (count includes guidance only).
+FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
+cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-guide-template-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-guide-template-warn"; else bad "ph-guide-template-warn"; fi
+has "ph-guide-template-file" "$TMP/out" "BUSINESS.md"
+
+# 36. INIT.md excluded from placeholders scan (human-owned): instantiated
+# fixture with only an INIT [FILL] line PASSes placeholders, exit 0.
+FIX="$TMP/fix-ph-init-excluded"; make_fixture "$FIX" match
+printf '# INIT\nChildren: [FILL: populated during SETUP]\n' >"$FIX/INIT.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-init-excluded-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-init-excluded-pass"; else bad "ph-init-excluded-pass"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -4,7 +4,8 @@
 # Usage: check-residue.sh [--root DIR]   (CHECK_RESIDUE_ROOT env overrides default)
 # Exit: 0 clean, 1 findings, 2 usage/io error (fail-closed; empty scan = 2).
 # Scope (tracked files only, via git ls-files at root):
-#   scripts/*.sh (non-test), root *.md, docs/*.md, .agents/skills/*/SKILL.md
+#   scripts/*.sh (non-test), root *.md, docs/*.md, RUNBOOKS/*.md,
+#   .agents/tools/*.md, .agents/skills/*/SKILL.md
 # Excluded: templates/ (fork templates), IDEAS/raw/ (source evidence),
 #   tests (*.test.sh, test-*.sh, scripts/tests/, *.fixtures/), CHANGELOG.md
 #   (path allowlist by exclusion: historical release record; its contents
@@ -24,6 +25,13 @@
 #     template repo itself cannot carry a filled name, and doctor.sh's
 #     placeholders check refuses instantiated workspaces that leave it.
 #     No other AGENTS.md fill line is allowlisted.
+#   - R4, INIT.md, the Children fill line: human-owned template; owner
+#     fills (INIT.md is human-owned, never agent-rewritten; doctor.sh
+#     excludes INIT.md from its placeholders scan entirely). No other
+#     INIT.md fill line is allowlisted.
+# R4 stays FILL-only: '(populate during SETUP.md:' guidance lines are
+# lint-clean template state (doctor.sh placeholders counts them as
+# unfilled in instantiated workspaces; R4 does not).
 set -euo pipefail
 
 fail_usage() { echo "check-residue: FAIL: $*" >&2; exit 2; }
@@ -57,6 +65,7 @@ PAT_R2='/usr/local/bin/'"dsh"
 PAT_R3='sudo -n super'"visorctl"
 PAT_R4='['"FILL"
 ALLOW_R4_SUB='['"FILL: platform name]"
+ALLOW_INIT_SUB='Children: ['"FILL: populated during \`SETUP.md\` from \`SERVICES.md\` and \`scripts/workspace.conf\`]."
 
 tracked=""
 if ! tracked="$(git -C "$ROOT" ls-files 2>/dev/null)"; then
@@ -88,6 +97,8 @@ while IFS= read -r f; do
   case "$f" in
     scripts/*.sh) ;;
     docs/*.md) ;;
+    RUNBOOKS/*.md) ;;
+    .agents/tools/*.md) ;;
     .agents/skills/*/SKILL.md) ;;
     *.md)
       case "$f" in
@@ -115,11 +126,17 @@ while IFS= read -r f; do
     esac
     case "$line" in
       *"$PAT_R4"*)
-        # Allowlisted exact template line (see header): AGENTS.md only.
+        # Allowlisted exact template lines (see header): AGENTS.md, INIT.md.
         case "$f" in
           AGENTS.md)
             case "$line" in
               *"$ALLOW_R4_SUB"*) ;;
+              *) report "R4-placeholder" "$f" "$lineno" ;;
+            esac
+            ;;
+          INIT.md)
+            case "$line" in
+              *"$ALLOW_INIT_SUB"*) ;;
               *) report "R4-placeholder" "$f" "$lineno" ;;
             esac
             ;;

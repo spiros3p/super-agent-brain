@@ -103,5 +103,16 @@ check "running-ensure-exit" "$code" "0"
 check "running-ensure-stop-once" "$(PATH="$STUB/bin:$PATH" stop_calls)" "1"
 check "running-ensure-web-stopped" "$(cat "$STUB_STATE/web")" "STOPPED"
 
+# 4. Quoted SUPERVISOR_CMD rejected: svc unknown + stderr names unsupported quotes.
+set +e
+got_out="$(SUPERVISOR_CMD="'$STUB/bin/supervisorctl'" PATH="$STUB/bin:$PATH" bash "$BIN" status 2>"$STUB/err")"; code=$?
+set -e
+check "quoted-status-exit" "$code" "0"
+check "quoted-status-unknown" "$got_out" '{"web":"unknown","local_runs":0,"code_server":"unknown"}'
+case "$(cat "$STUB/err")" in
+  *"unsupported quotes"*) check "quoted-err-names-quotes" "named" "named" ;;
+  *) check "quoted-err-names-quotes" "$(cat "$STUB/err")" "named" ;;
+esac
+
 printf '\npass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

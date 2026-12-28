@@ -8,7 +8,9 @@
 # for tests/operators). Unset = plain supervisorctl resolved via PATH; no
 # privilege escalation is baked in — hosts needing it configure the full
 # command argv in workspace.conf (see the template there). The configured
-# value is split into argv with read -a (no eval).
+# value is split into argv with read -a (no eval): whitespace-separated
+# tokens only, no quoting supported — a value containing single/double
+# quotes is rejected as a config error (svc_state unknown + stderr).
 set -euo pipefail
 
 WEB_SVC="opencode-web"
@@ -35,6 +37,13 @@ if command -v conf_value >/dev/null 2>&1; then
 fi
 [ -n "${SUPERVISOR_CMD:-}" ] && SUPERVISOR_CMD_RAW="$SUPERVISOR_CMD"
 [ -n "$SUPERVISOR_CMD_RAW" ] || SUPERVISOR_CMD_RAW="supervisorctl"
+SUPERVISOR_CMD_QUOTE_ERROR=0
+case "$SUPERVISOR_CMD_RAW" in
+  *"'"*|*'"'*)
+    SUPERVISOR_CMD_QUOTE_ERROR=1
+    echo "executor-mode: config error: SUPERVISOR_CMD contains unsupported quotes; quoting is not supported (whitespace-separated tokens only, no quoting)" >&2
+    ;;
+esac
 read -r -a SUPERVISOR_ARGV <<<"$SUPERVISOR_CMD_RAW"
 [ "${#SUPERVISOR_ARGV[@]}" -gt 0 ] || SUPERVISOR_ARGV=(supervisorctl)
 
@@ -55,6 +64,10 @@ sup_status_line() { # $1 = service -> raw status line; always succeeds (|| true)
 }
 
 svc_state() { # $1 = service -> running|stopped|unknown (fail closed; empty/denied/STARTING/BACKOFF/UNKNOWN -> unknown)
+  if [ "${SUPERVISOR_CMD_QUOTE_ERROR:-0}" -eq 1 ]; then
+    printf 'unknown'
+    return 0
+  fi
   local sup0="${SUPERVISOR_ARGV[0]:-supervisorctl}"
   case "$sup0" in
     */*)
