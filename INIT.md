@@ -16,7 +16,7 @@ Source of truth for the standing orchestrator (default: `dsh`) and all dispatche
 
 ## ALIGNMENT GOVERNANCE
 
-Children: [FILL: populated during `SETUP.md` from `SERVICES.md` and `scripts/workspace.conf`].
+Children: (populated during `SETUP.md` from `SERVICES.md` and `scripts/workspace.conf`).
 
 - Each child repository is a plain git clone at the workspace root (never a git submodule).
 - Cross-repo dependencies and shared contracts are documented in `PLATFORM.md` and `ARCHITECTURE.md`.

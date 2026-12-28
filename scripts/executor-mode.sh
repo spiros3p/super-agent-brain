@@ -3,32 +3,73 @@
 # ephemeral `opencode run`. code-server is not touched by this script
 # (status read only). Remote allows build plus read-only audits/architect.
 # Never starts opencode-web. Never touches code-server (status read only).
+# Supervisor command (audit-p0 A2): SUPERVISOR_CMD from scripts/workspace.conf
+# (commented-form key via conf-lib conf_value; env SUPERVISOR_CMD overrides
+# for tests/operators). Unset = plain supervisorctl resolved via PATH; no
+# privilege escalation is baked in — hosts needing it configure the full
+# command argv in workspace.conf (see the template there). The configured
+# value is split into argv with read -a (no eval).
 set -euo pipefail
 
 WEB_SVC="opencode-web"
 CODE_SVC="code-server"
 
+# Pure-bash path derivation (no external dirname): restricted-PATH callers
+# (tests with stub bins only) must still resolve the script dir.
+_em_src="${BASH_SOURCE[0]}"
+case "$_em_src" in
+  */*) _em_dir="${_em_src%/*}" ;;
+  *) _em_dir="." ;;
+esac
+SCRIPT_DIR="$(cd "$_em_dir" && pwd)"
+ROOT="${EXECUTOR_MODE_ROOT:-${SCRIPT_DIR%/*}}"
+[ -n "$ROOT" ] || ROOT="/"
+# shellcheck source=conf-lib.sh
+if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/conf-lib.sh"
+fi
+SUPERVISOR_CMD_RAW=""
+if command -v conf_value >/dev/null 2>&1; then
+  SUPERVISOR_CMD_RAW="$(conf_value "$ROOT/scripts/workspace.conf" SUPERVISOR_CMD || true)"
+fi
+[ -n "${SUPERVISOR_CMD:-}" ] && SUPERVISOR_CMD_RAW="$SUPERVISOR_CMD"
+[ -n "$SUPERVISOR_CMD_RAW" ] || SUPERVISOR_CMD_RAW="supervisorctl"
+read -r -a SUPERVISOR_ARGV <<<"$SUPERVISOR_CMD_RAW"
+[ "${#SUPERVISOR_ARGV[@]}" -gt 0 ] || SUPERVISOR_ARGV=(supervisorctl)
+
 usage() {
   cat <<'EOF'
 usage: executor-mode.sh <status|ensure-local|stop-local>
   status       JSON: {"web":"running|stopped|unknown","local_runs":N|"unknown","code_server":"running|stopped|unknown"} (code_server read only, never touched)
-  ensure-local stop opencode-web via sudo if running; verify stopped; never start;
+  ensure-local stop opencode-web via the configured supervisor command if running; verify stopped; never start;
                 never kills active opencode run; exit nonzero if still running or unknown
   stop-local   refuse if opencode run active or run count unknown (no force kill); else stop web if running
 EOF
 }
 
-sup_status_line() { # $1 = service -> raw status line; always succeeds (|| true); empty on sudo/supervisor failure
+sup_status_line() { # $1 = service -> raw status line; always succeeds (|| true); empty on supervisor failure
   # Real supervisorctl status exits 3 for STOPPED/EXITED/FATAL but still
   # prints the state line, so judge by the line, never by the exit code.
-  sudo -n supervisorctl status "$1" 2>/dev/null || true
+  "${SUPERVISOR_ARGV[@]}" status "$1" 2>/dev/null || true
 }
 
-svc_state() { # $1 = service -> running|stopped|unknown (fail closed; empty/sudo-denied/STARTING/BACKOFF/UNKNOWN -> unknown)
-  if ! command -v supervisorctl >/dev/null 2>&1; then
-    printf 'unknown'
-    return 0
-  fi
+svc_state() { # $1 = service -> running|stopped|unknown (fail closed; empty/denied/STARTING/BACKOFF/UNKNOWN -> unknown)
+  local sup0="${SUPERVISOR_ARGV[0]:-supervisorctl}"
+  case "$sup0" in
+    */*)
+      if [ ! -x "$sup0" ]; then
+        printf 'unknown'
+        return 0
+      fi
+      ;;
+    *)
+      if ! command -v "$sup0" >/dev/null 2>&1; then
+        printf 'unknown'
+        return 0
+      fi
+      ;;
+  esac
   local line
   line="$(sup_status_line "$1")"
   if [ -z "$line" ]; then
@@ -91,7 +132,7 @@ web_stop_if_running() {
     echo "executor-mode: cannot determine $WEB_SVC supervisor state (unknown); refusing to stop" >&2
     return 1
   fi
-  sudo -n supervisorctl stop "$WEB_SVC" >/dev/null 2>&1 || true
+  "${SUPERVISOR_ARGV[@]}" stop "$WEB_SVC" >/dev/null 2>&1 || true
   local after
   after="$(svc_state "$WEB_SVC")"
   if [ "$after" != "stopped" ]; then

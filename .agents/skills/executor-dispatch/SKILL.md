@@ -97,7 +97,8 @@ description: >
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local path; remote-first preflight failed)** as a DSH background job:
     first `scripts/executor-mode.sh ensure-local` (stops `opencode-web` via
-    `sudo -n supervisorctl stop opencode-web` if running; never starts it;
+    the supervisor command configured in `scripts/workspace.conf`
+    (`SUPERVISOR_CMD`, default plain `supervisorctl` via PATH) if running; never starts it;
     never kills `opencode run`), then record the job
     (`scripts/orchestrator-jobs.sh record --job-id <id> --ticket
     <ticket-short-name>`), then

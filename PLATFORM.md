@@ -2,16 +2,16 @@
 
 ## Platform layout
 
-[FILL: 1-paragraph platform architecture + repo interaction overview. Populated during `SETUP.md`.]
+(populate during SETUP.md: 1-paragraph platform architecture + repo interaction overview. Populated during `SETUP.md`.)
 
 ## Repo-type matrix
 
 | Type | Services | Skill baseline | Extra docs floor |
 |---|---|---|---|
-| frontend | [FILL: e.g. web-app, landing-page] | framework skill + core chain (spec, implement, tdd, ponytail, ponytail-review, qa, browse) | + `docs/ARCHITECTURE.md` |
-| backend / cms | [FILL: e.g. api-service, cms] | investigate, spec, implement, tdd, ponytail, ponytail-review, qa | + `docs/ARCHITECTURE.md` |
-| automation / worker | [FILL: e.g. workflows, jobs] | minimal core chain + investigate | - |
-| infra / utility | [FILL: e.g. infra, shared-lib] | minimal core chain | - |
+| frontend | (populate during SETUP.md: e.g. web-app, landing-page) | framework skill + core chain (spec, implement, tdd, ponytail, ponytail-review, qa, browse) | + `docs/ARCHITECTURE.md` |
+| backend / cms | (populate during SETUP.md: e.g. api-service, cms) | investigate, spec, implement, tdd, ponytail, ponytail-review, qa | + `docs/ARCHITECTURE.md` |
+| automation / worker | (populate during SETUP.md: e.g. workflows, jobs) | minimal core chain + investigate | - |
+| infra / utility | (populate during SETUP.md: e.g. infra, shared-lib) | minimal core chain | - |
 
 Every active service, any type, maintain: `AGENTS.md` (with managed skills section), `CONTEXT.md`, `HANDOFF.md`, `docs/DEPLOYMENT.md`.
 

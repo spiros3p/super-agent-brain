@@ -360,6 +360,46 @@ env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
 eq "runner-zero-exit" "$rc" "0"
 if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-zero-warn"; else bad "runner-zero-warn"; fi
 
+# 27. Placeholders, template state (no slug, no service lines): WARN, file listed.
+FIX="$TMP/fix-ph-template"; make_fixture "$FIX" noslug
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-template-warn"; else bad "ph-template-warn"; fi
+has "ph-template-file" "$TMP/out" "AGENTS.md"
+
+# 28. Placeholders, instantiated via WORKSPACE_SLUG: FAIL, exit 1, files listed.
+FIX="$TMP/fix-ph-inst"; make_fixture "$FIX" match
+printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+printf '# Other\n[FILL: x] and [FILL: y]\n' >"$FIX/OTHER.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-inst-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-inst-fail"; else bad "ph-inst-fail"; fi
+has "ph-inst-file-agents" "$TMP/out" "AGENTS.md"
+has "ph-inst-file-other" "$TMP/out" "OTHER.md"
+
+# 29. Placeholders, instantiated via a workspace.conf service line (no slug): FAIL.
+FIX="$TMP/fix-ph-svc"; make_fixture "$FIX" noslug
+printf '%s\n' 'svc-app|git@github.com:example/svc-app.git' >>"$FIX/scripts/workspace.conf"
+printf '# Brain\n[FILL: platform name]\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-svc-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+placeholders' "$TMP/out"; then ok "ph-svc-fail"; else bad "ph-svc-fail"; fi
+
+# 30. Placeholders, filled (instantiated, no markers): PASS, exit 0.
+FIX="$TMP/fix-ph-filled"; make_fixture "$FIX" match
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-filled-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-filled-pass"; else bad "ph-filled-pass"; fi
+
+# 31. Placeholders: CHANGELOG.md markers are excluded from the scan.
+FIX="$TMP/fix-ph-changelog"; make_fixture "$FIX" match
+printf '# Changelog\n[FILL: old entry]\n' >"$FIX/CHANGELOG.md"
+printf '# Brain\nName: filled platform\n' >"$FIX/AGENTS.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "ph-changelog-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pass"; else bad "ph-changelog-pass"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Operator readiness check: verifies local harness binaries, git identity,
-# workspace.conf, lane model files, core script executable bits, and harness
-# version pins (HARNESS_DSH_PIN / HARNESS_OPENCODE_PIN in workspace.conf).
+# workspace.conf, lane model files, core script executable bits, harness
+# version pins (HARNESS_DSH_PIN / HARNESS_OPENCODE_PIN in workspace.conf),
+# and unfilled template FILL markers in root brain docs (placeholders:
+# instantiated workspace FAILs, template clone WARNs; audit-p0 A2).
 # Usage: doctor.sh [--json] [--network]
 #   --json     emit {"checks":[{name,status,detail}...],
 #              "summary":{pass,fail,warn}} (+ jq must be on PATH, else exit 2)
@@ -131,6 +133,57 @@ else
   else
     add_check FAIL "workspace-conf" "WORKSPACE_SLUG empty/missing in scripts/workspace.conf"
   fi
+fi
+
+# --- Placeholders in root brain docs (audit-p0 A2): an instantiated
+# workspace (active WORKSPACE_SLUG, or any service line in workspace.conf)
+# must not pass while unfilled template FILL markers remain in root *.md
+# (CHANGELOG.md excluded: historical record); a template clone WARNs. ---
+ph_pat='['"FILL"
+ph_instantiated=0
+if [ -f "$CONF_FILE" ] && command -v conf_value >/dev/null 2>&1; then
+  if [ -n "$(conf_value "$CONF_FILE" WORKSPACE_SLUG || true)" ]; then
+    ph_instantiated=1
+  fi
+fi
+if [ "$ph_instantiated" -eq 0 ] && [ -f "$CONF_FILE" ]; then
+  while IFS= read -r ph_line || [ -n "$ph_line" ]; do
+    case "$ph_line" in
+      ''|'#'*) continue ;;
+      *'|'*)
+        ph_remote="${ph_line#*|}"
+        if [ -n "${ph_line%%|*}" ] && [ -n "$ph_remote" ]; then
+          case "$ph_remote" in
+            FILL*) ;;
+            *) ph_instantiated=1 ;;
+          esac
+        fi
+        ;;
+    esac
+  done <"$CONF_FILE"
+fi
+ph_files=""
+ph_count=0
+for pf in "$ROOT"/*.md; do
+  [ -e "$pf" ] || continue
+  [ "$(basename "$pf")" = "CHANGELOG.md" ] && continue
+  ph_c="$(grep -cF -- "$ph_pat" "$pf" 2>/dev/null || true)"
+  case "$ph_c" in
+    ''|*[!0-9]*) ph_c=0 ;;
+  esac
+  if [ "$ph_c" -gt 0 ]; then
+    ph_count=$((ph_count + ph_c))
+    ph_files="${ph_files:+$ph_files, }$(basename "$pf")"
+  fi
+done
+if [ "$ph_count" -gt 0 ]; then
+  if [ "$ph_instantiated" -eq 1 ]; then
+    add_check FAIL "placeholders" "unfilled FILL markers ($ph_count) in: $ph_files"
+  else
+    add_check WARN "placeholders" "template state: $ph_count unfilled FILL marker(s) in: $ph_files"
+  fi
+else
+  add_check PASS "placeholders" "no unfilled FILL markers in root brain docs"
 fi
 
 # --- Lane model files exist. ---

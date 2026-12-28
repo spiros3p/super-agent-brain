@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Offline tests for scripts/executor-mode.sh: web_stop refuses when the
-# pre-stop supervisor state is unknown, and never attempts a privileged stop.
-# Stubs supervisorctl and sudo via PATH shim only; no supervisor, no network.
+# pre-stop supervisor state is unknown. The supervisor command comes from a
+# SUPERVISOR_CMD fixture in a stub workspace.conf pointing at the shim
+# (audit-p0 A2); unset-config cases keep the unknown/refuse behavior.
+# Stubs supervisorctl via PATH shim only; no supervisor, no network.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,15 +47,12 @@ fi
 EOF
 chmod +x "$STUB/bin/supervisorctl"
 
-# Privileged-stop shim: logs every sudo invocation, then execs the rest so a
-# stop attempt would flip the stub state (and leave a log line to count).
-cat >"$STUB/bin/sudo" <<'EOF'
-#!/usr/bin/env bash
-echo "sudo $*" >>"$STUB_LOG"
-if [ "${1:-}" = "-n" ]; then shift; fi
-exec "$@"
-EOF
-chmod +x "$STUB/bin/sudo"
+# Config-held supervisor command fixture (audit-p0 A2): workspace.conf in a
+# stub root points SUPERVISOR_CMD at the shim. The empty root exercises the
+# unset-config default (plain supervisorctl via PATH).
+mkdir -p "$STUB/root-conf/scripts" "$STUB/empty-root/scripts"
+printf '# SUPERVISOR_CMD=%s\n' "$STUB/bin/supervisorctl" >"$STUB/root-conf/scripts/workspace.conf"
+: >"$STUB/empty-root/scripts/workspace.conf"
 
 cat >"$STUB/bin/pgrep" <<'EOF'
 #!/usr/bin/env bash
@@ -61,21 +60,22 @@ exit 1
 EOF
 chmod +x "$STUB/bin/pgrep"
 
-# Privileged stops go through sudo exactly once per attempt; count those
-# lines (the sudo shim's exec also logs a bare supervisorctl line).
-stop_calls() { grep -c "^sudo -n supervisorctl stop opencode-web" "$STUB_LOG" || true; }
+# Stops go through the configured supervisor command exactly once per
+# attempt; count the shim's stop lines.
+stop_calls() { grep -c "^supervisorctl stop opencode-web" "$STUB_LOG" || true; }
+export EXECUTOR_MODE_ROOT="$STUB/root-conf"
 
 # 1. supervisorctl absent -> state unknown; ensure-local refuses, no stop.
 NOSUP_BIN="$STUB/nosup-bin"
 mkdir -p "$NOSUP_BIN"
 for t in bash cat wc tr grep; do ln -s "$(command -v "$t")" "$NOSUP_BIN/$t"; done
-cp "$STUB/bin/sudo" "$STUB/bin/pgrep" "$NOSUP_BIN/"
-chmod +x "$NOSUP_BIN/sudo" "$NOSUP_BIN/pgrep"
+cp "$STUB/bin/pgrep" "$NOSUP_BIN/"
+chmod +x "$NOSUP_BIN/pgrep"
 : >"$STUB_LOG"
-got="$(PATH="$NOSUP_BIN" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" status)"
+got="$(PATH="$NOSUP_BIN" EXECUTOR_MODE_ROOT="$STUB/empty-root" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" status)"
 check "absent-status-unknown" "$got" '{"web":"unknown","local_runs":0,"code_server":"unknown"}'
 set +e
-out="$(PATH="$NOSUP_BIN" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" ensure-local 2>&1)"; code=$?
+out="$(PATH="$NOSUP_BIN" EXECUTOR_MODE_ROOT="$STUB/empty-root" STUB_STATE="$STUB_STATE" STUB_LOG="$STUB_LOG" bash "$BIN" ensure-local 2>&1)"; code=$?
 set -e
 check "absent-ensure-refuses-nonzero" "$code" "1"
 check "absent-ensure-no-stop-call" "$(stop_calls)" "0"
