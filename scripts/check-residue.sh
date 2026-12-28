@@ -64,8 +64,8 @@ PAT_R1_TS='[A-Za-z0-9.-]+[.](ts)[.]net'
 PAT_R2='/usr/local/bin/'"dsh"
 PAT_R3='sudo -n super'"visorctl"
 PAT_R4='['"FILL"
-ALLOW_R4_SUB='['"FILL: platform name]"
-ALLOW_INIT_SUB='Children: ['"FILL: populated during \`SETUP.md\` from \`SERVICES.md\` and \`scripts/workspace.conf\`]."
+ALLOW_R4_LINE='You platform orchestrator for **['"FILL: platform name]**. Brain = markdown. Seats/models: \`ROUTING.md\` §Seats (Harnesses); configure during \`SETUP.md\`, swap anytime."
+ALLOW_INIT_LINE='Children: ['"FILL: populated during \`SETUP.md\` from \`SERVICES.md\` and \`scripts/workspace.conf\`]."
 
 tracked=""
 if ! tracked="$(git -C "$ROOT" ls-files 2>/dev/null)"; then
@@ -127,18 +127,16 @@ while IFS= read -r f; do
     case "$line" in
       *"$PAT_R4"*)
         # Allowlisted exact template lines (see header): AGENTS.md, INIT.md.
+        # Exact-line equality after stripping surrounding whitespace: a
+        # same-line extra marker or any other extra text fails.
+        stripped="${line#"${line%%[![:space:]]*}"}"
+        stripped="${stripped%"${stripped##*[![:space:]]}"}"
         case "$f" in
           AGENTS.md)
-            case "$line" in
-              *"$ALLOW_R4_SUB"*) ;;
-              *) report "R4-placeholder" "$f" "$lineno" ;;
-            esac
+            [ "$stripped" = "$ALLOW_R4_LINE" ] || report "R4-placeholder" "$f" "$lineno"
             ;;
           INIT.md)
-            case "$line" in
-              *"$ALLOW_INIT_SUB"*) ;;
-              *) report "R4-placeholder" "$f" "$lineno" ;;
-            esac
+            [ "$stripped" = "$ALLOW_INIT_LINE" ] || report "R4-placeholder" "$f" "$lineno"
             ;;
           *) report "R4-placeholder" "$f" "$lineno" ;;
         esac

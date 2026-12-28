@@ -95,9 +95,10 @@ run_check "$FIX"
 check "r4-other-agents-exit" "$rc" "1"
 has "r4-other-agents-file" "$TMP/out" "OTHER.md:1"
 
-# 7. Allowlisted AGENTS.md platform-name line passes.
+# 7. Allowlisted AGENTS.md platform-name line passes (exact full line).
 FIX="$TMP/allow"; make_fixture "$FIX"
-printf 'You platform orchestrator for **[FILL: platform name]**. Brain = markdown.\n' >"$FIX/AGENTS.md"
+# shellcheck disable=SC2016 # literal backticks are part of the exact line
+printf 'You platform orchestrator for **[FILL: platform name]**. Brain = markdown. Seats/models: `ROUTING.md` §Seats (Harnesses); configure during `SETUP.md`, swap anytime.\n' >"$FIX/AGENTS.md"
 git -C "$FIX" add -A
 run_check "$FIX"
 check "allowlisted-exit" "$rc" "0"
@@ -165,6 +166,16 @@ git -C "$FIX" add -A
 run_check "$FIX"
 check "init-other-exit" "$rc" "1"
 has "init-other-file" "$TMP/out" "R4-placeholder INIT.md:1"
+
+# 12b-negative. Allowlisted INIT.md line plus a same-line extra marker FAILs
+# (exact-line equality, not substring; probed bug rc was 0).
+FIX="$TMP/init-extra"; make_fixture "$FIX"
+# shellcheck disable=SC2016 # literal backticks are part of the exact line
+printf 'Children: [FILL: populated during `SETUP.md` from `SERVICES.md` and `scripts/workspace.conf`]. extra [FILL: x]\n' >"$FIX/INIT.md"
+git -C "$FIX" add -A
+run_check "$FIX"
+check "init-same-line-extra-exit" "$rc" "1"
+has "init-same-line-extra-file" "$TMP/out" "R4-placeholder INIT.md:1"
 
 # 12c. Guidance lines are lint-clean (R4 FILL-only; doctor counts them).
 FIX="$TMP/guidance-clean"; make_fixture "$FIX"
