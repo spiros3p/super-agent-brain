@@ -47,8 +47,7 @@ description: >
    repos. Watchdog may kill a stalled job at any time; the kill frees its
    slot, then requeue; never start a second (concurrent locals crash small VPS).
    Zero worktrees: main checkout (or platform root) on `opencode/<ticket>`.
-   Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement:
-   `repo-queue.sh` + in-wrapper per-repo flock (`local.lock` pattern). The cron pump
+   Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement: `repo-queue.sh` + in-wrapper per-repo flock (`repo-<slug>.lock`) + global `local-slot-<i>.lock` up to `LOCAL_MAX_EXECUTORS`. The cron pump
    (`scripts/queue-pump.sh`) drains queued tickets in review-first order.
 4. **Prepare the branch (main dir, no worktrees)**: target = repo main checkout (platform root for brain tickets) on `opencode/<ticket>`.
    Wrapper (`scripts/opencode-exec.sh` usage Notes ll.85-88; fail-closed/recorded-base ll.664-703; `npm ci` footer ll.766-768): fetch, clean check, safe-attach never `-B`, fail-closed base, return-to-base. Diff >3000 lines needs `--allow-large-diff` (`scripts/dispatch-guard.sh` usage l.59, guard ll.194-221). Brief carries exact main-dir path + sync mandate + return-to-base last.
