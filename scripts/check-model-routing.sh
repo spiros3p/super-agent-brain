@@ -25,8 +25,8 @@ command -v rg >/dev/null 2>&1 || {
 }
 
 # routing.json is the single routing home: missing/malformed fails closed
-# here (runtime libs degrade to built-in fallback defaults; the checker
-# gate must not). See dispatch-rules.sh routing section.
+# here (runtime getters return empty; the checker gate must not pass).
+# See dispatch-rules.sh routing section.
 if ! dr_routing_config_ok; then
   err "routing.json: missing or malformed at $(dr_routing_config_path) (single routing home required)"
 fi
@@ -56,7 +56,7 @@ fi
 
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$PWD")}"
 # Provider allowlist + free-smoke exception come from routing.json
-# (dispatch-rules.sh getters; fallback mirrors routing.json).
+# (dispatch-rules.sh cached getters; empty when config is missing).
 provider_allowed() {
   local p="$1" _allowed
   for _allowed in $(dr_routing_allowed_providers); do
@@ -109,40 +109,15 @@ if [ -f dsh/models/orchestrator.yml ]; then
   [ "$_cfg_variant" = "$_orch_effort" ] || err "routing.json orchestrator variant ($_cfg_variant) does not match dsh/models/orchestrator.yml reasoningEffort ($_orch_effort)"
 fi
 
-# Fallback mirror pin: the built-in fallback defaults in dispatch-rules.sh
-# must EXACTLY mirror routing.json (grep-able routing literals live only in
-# that fallback block, by design). Any drift FAILs, naming the field. Config
-# values come from the getters (resolved ROUTING_JSON path); fallback values
-# are parsed out of dispatch-rules.sh, never re-hard-coded here.
-_fb_of() {
-  sed -n "s/^$1=\"\\(.*\)\"$/\\1/p" scripts/dispatch-rules.sh | head -n1
-}
-_fb_mirror() { # <field> <fallback-var> <routing.json value>
-  local _fb
-  _fb="$(_fb_of "$2")"
-  [ -n "$_fb" ] || err "fallback mirror: field $1: fallback var $2 missing in scripts/dispatch-rules.sh"
-  [ "$_fb" = "$3" ] || err "fallback mirror drift: field $1: dispatch-rules fallback ($_fb) does not match routing.json ($3) (fallback mirrors routing.json)"
-}
-_fb_mirror "orchestrator.provider" "_DR_FB_ORCH_PROVIDER" "$(dr_routing_orchestrator_provider)"
-_fb_mirror "orchestrator.model" "_DR_FB_ORCH_MODEL" "$(dr_routing_orchestrator_model_id)"
-_fb_mirror "orchestrator.variant" "_DR_FB_ORCH_VARIANT" "$(dr_routing_orchestrator_variant)"
-_fb_mirror "minimal_profile_model" "_DR_FB_MINIMAL_MODEL" "$(dr_routing_minimal_profile_model)"
-_fb_mirror "flagship_models" "_DR_FB_FLAGSHIP_MODELS" "$(dr_routing_flagship_models)"
-_fb_mirror "allowed_providers" "_DR_FB_ALLOWED_PROVIDERS" "$(dr_routing_allowed_providers)"
-_fb_mirror "smoke.provider" "_DR_FB_SMOKE_PROVIDER" "$(dr_routing_smoke_model | cut -d/ -f1)"
-_fb_mirror "smoke.model" "_DR_FB_SMOKE_MODEL" "$(dr_routing_smoke_model | cut -d/ -f2-)"
-_fb_mirror "thinking_variant_models" "_DR_FB_THINKING_VARIANT_MODELS" "$(dr_routing_thinking_variant_models)"
-
-# opencode lanes: agent, model, and variant rules.
+# opencode lanes: agent, model, and variant rules. One jq per lane file
+# (validate + all fields TSV); invalid JSON / non-object fails closed.
 for f in opencode/models/*.json; do
   [ -e "$f" ] || continue
-  if ! jq -e . "$f" >/dev/null 2>&1; then
+  if ! _lane_line="$(jq -r '[.agent // "", .model // "", .variant // ""] | @tsv' "$f" 2>/dev/null)"; then
     err "$f: invalid JSON"
     continue
   fi
-  agent=$(jq -r '.agent // empty' "$f")
-  model=$(jq -r '.model // empty' "$f")
-  variant=$(jq -r '.variant // empty' "$f")
+  IFS=$'\t' read -r agent model variant <<< "$_lane_line"
 
   case "$agent" in
     build|plan) ;;

@@ -275,17 +275,26 @@ jq '.orchestrator.variant = "low"' "$TMP/routing.json" >"$TMP/rc.json"
 mv "$TMP/rc.json" "$TMP/routing.json"
 expect_fail "routing-json-variant-drift" "orchestrator variant (low)" "reasoningEffort (high)"
 
-# 17c. fallback mirror pin: a dispatch-rules fallback literal drifted from
-# routing.json fails the checker, naming the field.
-sed -i 's#^_DR_FB_FLAGSHIP_MODELS=".*"$#_DR_FB_FLAGSHIP_MODELS="drifted-pattern"#' "$TMP/scripts/dispatch-rules.sh"
-expect_fail "fallback-drift" "fallback mirror drift" "flagship_models" "drifted-pattern"
+# 17c. missing-config schema cases (no hard-coded fallback exists any
+# more): empty required array and string-typed array both fail closed.
+jq '.thinking_variant_models = []' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-empty-thinking-array" "routing.json" "missing or malformed"
+jq '.allowed_providers = "opencode-go"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-string-providers" "routing.json" "missing or malformed"
+# No fallback literals may remain in the lib (routing.json is the only home).
+if grep -q '_DR_FB_' "$TMP/scripts/dispatch-rules.sh"; then
+  echo "NOT OK: no-fallback-literals (_DR_FB_ present in dispatch-rules.sh)"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: no-fallback-literals"; PASS=$((PASS+1))
+fi
+reset
 
 # 17d. thinking-variant rule follows routing.json thinking_variant_models:
-# adding the build lane model to the list (fallback mirrored to match) makes
-# its non-thinking variant fail.
+# adding the build lane model to the list makes its non-thinking variant fail.
 jq '.thinking_variant_models = ["minimax-m3.1-flash", "muse-ember-1.1"]' "$TMP/routing.json" >"$TMP/rc.json"
 mv "$TMP/rc.json" "$TMP/routing.json"
-sed -i 's#^_DR_FB_THINKING_VARIANT_MODELS=".*"$#_DR_FB_THINKING_VARIANT_MODELS="minimax-m3.1-flash muse-ember-1.1"#' "$TMP/scripts/dispatch-rules.sh"
 expect_fail "thinking-rule-follows-config" "build.json" "muse-ember-1.1" "must be thinking"
 
 # 17e. ROUTING_JSON override: the checker's profile invariant reads the
@@ -359,16 +368,41 @@ else
   echo "NOT OK: routing-getters-follow-config (model='$_alt_model' flag='$_alt_flag' ok=$_alt_ok)"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
-# 19b. lib-level fallback: config absent -> identical legacy defaults +
-# one-time stderr note; config_ok reports failure (checker gate above).
-_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>"$TMP/fb.err")"
+# 19b. lib-level missing config (no fallback): getters return empty,
+# dr_needs_reason with an empty flagship list triggers only for architect
+# lanes (documented tradeoff), config_ok reports failure (checker gate).
+_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_fb_smoke="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_smoke_model' _ "$TMP/scripts" 2>/dev/null)"
 _fb_flag="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/gemini-4-argon"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_arch="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason architect "opencode-go/kimi-k3.2-flash"' _ "$TMP/scripts" 2>/dev/null)"
 _fb_ok=1
 ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || _fb_ok=0
-if [ "$_fb_out" = "opencode-go/deepseek-v4.1-flash" ] && [ "$_fb_flag" = "1" ] && [ "$_fb_ok" = "0" ] && grep -qF "fallback mirrors routing.json" "$TMP/fb.err"; then
-  echo "ok: routing-fallback-defaults"; PASS=$((PASS+1))
+if [ -z "$_fb_out" ] && [ -z "$_fb_smoke" ] && [ "$_fb_flag" = "0" ] && [ "$_fb_arch" = "1" ] && [ "$_fb_ok" = "0" ]; then
+  echo "ok: routing-missing-config-empty"; PASS=$((PASS+1))
 else
-  echo "NOT OK: routing-fallback-defaults (out='$_fb_out' flag='$_fb_flag' ok=$_fb_ok err='$(cat "$TMP/fb.err")')"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: routing-missing-config-empty (out='$_fb_out' smoke='$_fb_smoke' flag='$_fb_flag' arch='$_fb_arch' ok=$_fb_ok)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 19c. spawn budget: one clean checker run validates/loads routing.json
+# once per process (cached getters) plus one jq per lane file, so total
+# jq+python3 starts stay well under the bound (was 243 starts pre-cache).
+SHIMBIN="$TMP/shim-bin"; mkdir -p "$SHIMBIN"
+: >"$TMP/shim-count.log"
+for _t in jq python3; do
+  _real="$(command -v "$_t")"
+  printf '#!/bin/sh\necho "%s" >>"%s"\nexec "%s" "$@"\n' "$_t" "$TMP/shim-count.log" "$_real" >"$SHIMBIN/$_t"
+  chmod +x "$SHIMBIN/$_t"
+done
+_shim_rc=0
+PATH="$SHIMBIN:$PATH" bash "$TMP/scripts/check-model-routing.sh" >"$TMP/shim.out" 2>"$TMP/shim.err" || _shim_rc=$?
+_shim_n="$(wc -l <"$TMP/shim-count.log" | tr -d ' ')"
+_shim_jq="$(grep -c '^jq$' "$TMP/shim-count.log" || true)"
+_shim_py="$(grep -c '^python3$' "$TMP/shim-count.log" || true)"
+if [ "$_shim_rc" -eq 0 ] && [ "$_shim_n" -gt 0 ] && [ "$_shim_n" -le 60 ]; then
+  echo "ok: routing-spawn-budget (starts=$_shim_n jq=$_shim_jq python3=$_shim_py <= 60)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-spawn-budget (rc=$_shim_rc starts=$_shim_n jq=$_shim_jq python3=$_shim_py)"; cat "$TMP/shim.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 reset
 
