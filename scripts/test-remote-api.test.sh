@@ -1009,6 +1009,8 @@ case "$out" in
   *WARN*"http://192.168.1.50:4096"*"credentials may be exposed"*) check "url-optin-warn-msg" "yes" "yes" ;;
   *) check "url-optin-warn-msg" "$out" "*WARN*URL*credentials may be exposed*" ;;
 esac
+warn_count="$(printf '%s' "$out" | grep -c 'WARN: allowing insecure http runner URL' || true)"
+check "url-optin-warn-exactly-once" "$warn_count" "1"
 case "$(cat "$urltest_log")" in
   *"/api/session"*) check "url-optin-reaches-api" "yes" "yes" ;;
   *) check "url-optin-reaches-api" "$(cat "$urltest_log")" "*/api/session*" ;;

@@ -115,15 +115,6 @@ validate_runner_url() {
   return 64
 }
 validate_runner_url "$BASE"
-
-
-validate_runner_url "$BASE"
-RUNNER_USER="opencode"
-WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
-ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
-RUNNER_PASS=""
-
-
 RUNNER_USER="opencode"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 ENV_FILE="${OPENCODE_RUNNER_ENV:-$HOME/.config/$WORKSPACE_SLUG/opencode-runner.env}"
@@ -140,21 +131,6 @@ normalize_decimal() {
   [ -n "$v" ] || v=0
   printf '%s' "$v"
 }
-WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
-case "$WAIT_TIMEOUT" in
-  ''|*[!0-9]*) ;;
-  *) WAIT_TIMEOUT="$(normalize_decimal "$WAIT_TIMEOUT")" ;;
-esac
-POLL_INTERVAL="${OPENCODE_RUNNER_POLL_INTERVAL:-3}"
-case "$POLL_INTERVAL" in
-  ''|*[!0-9]*) ;;
-  *) POLL_INTERVAL="$(normalize_decimal "$POLL_INTERVAL")" ;;
-esac
-LAST_PUSH_SID=""
-REMOTE_LOCK_FD=""
-REMOTE_SLOT_FD=""
-
-
 WAIT_TIMEOUT="${OPENCODE_RUNNER_WAIT_TIMEOUT:-600}"
 case "$WAIT_TIMEOUT" in
   ''|*[!0-9]*) ;;
