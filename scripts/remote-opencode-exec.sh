@@ -312,10 +312,11 @@ notes:
     Variant precedence: --variant flag, then OPENCODE_RUNNER_VARIANT, then
     the lane file .variant (run only). Empty variant is omitted from the
     body (key ABSENT, not null/empty). Value without a slash is
-    rejected (exit 64). Allowlist mirrors opencode-exec.sh (opencode-go/*,
-    nvidia/*, opencode/deepseek-v4.1-flash-free only; paid opencode/* rejected.
-    nvidia/* GLM models pass this allowlist; designer/tester lanes still stay
-    local by lane allowlist below). No runner default: every
+    rejected (exit 64). Allowlist mirrors opencode-exec.sh via
+    routing.json (allowed_providers plus the free smoke exception only;
+    other smoke-provider models rejected. Models from allowed providers
+    pass this allowlist; designer/tester lanes still stay local by lane
+    allowlist below). No runner default: every
     session gets an explicit model. GET /api/model lists
     available models for manual lookup.
   - Agent is derived from the lane file (run) or build (fetch). After the

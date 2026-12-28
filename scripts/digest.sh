@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 cd "$ROOT"
 
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
@@ -22,9 +24,15 @@ SESSION_FILE="$STATE/digest-session"
 OUT_DIR="$STATE/digests"
 LOCK_FILE="$STATE/digest.lock"
 PATCH="$ROOT/dsh/models/digest.yml"
-PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo opencode-go)"
-PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo deepseek-v4.1-flash)"
-PATCH_EFFORT="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo high)"
+# Fallbacks when digest.yml is unreadable come from routing.json via
+# dispatch-rules.sh getters (fallback mirrors routing.json): orchestrator
+# provider / bare model id / variant.
+PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_PROVIDER" ] || PATCH_PROVIDER="$(dr_routing_orchestrator_provider)"
+PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_MODEL" ] || PATCH_MODEL="$(dr_routing_orchestrator_model_id)"
+PATCH_EFFORT="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || true)"
+[ -n "$PATCH_EFFORT" ] || PATCH_EFFORT="$(dr_routing_orchestrator_variant)"
 MODEL_LABEL="${PATCH_PROVIDER}/${PATCH_MODEL} ${PATCH_EFFORT} (dsh/models/digest.yml)"
 # PATH/env only: no hard-coded harness path fallback (audit-p0 A2).
 DSH_BIN="${DSH_BIN:-$(command -v dsh || true)}"

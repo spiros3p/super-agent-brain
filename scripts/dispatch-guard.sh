@@ -12,7 +12,7 @@
 #   * lane file must exist in <root>/opencode/models/<lane>.json
 #   * model/agent are lane-derived: --agent always rejected; --model rejected
 #     locally, required remotely and must equal the lane file .model
-#   * task-class allowlist + flagship reason on resolved gemini-4-argon
+#   * task-class allowlist + flagship reason on resolved flagship model
 #   * review protocol both directions (review lane <-> review class)
 #   * remote review forbidden: review/planning/decisions stay local (remote allows build plus read-only audits/architect)
 #   * remote needs --repo + --model, forbids --dir (remote has no local dir)

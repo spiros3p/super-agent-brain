@@ -8,7 +8,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=dispatch-rules.sh
+. "$SCRIPT_DIR/dispatch-rules.sh"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+# Flagship patterns from routing.json (single home), lowercased |-joined
+# for awk substring checks; dispatch-rules.sh getter degrades to the
+# built-in fallback mirroring routing.json when the file is unavailable.
+FLAGSHIP_PATS="$(dr_routing_flagship_models | tr '[:upper:]' '[:lower:]' | tr ' ' '|')"
 LOG=""; EXTRA_REPOS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,7 +49,12 @@ fi
 if [ -f "$LOG" ]; then
 
 # 1+2: per-row checks via awk (tab-separated, header ts_epoch ts_iso lane agent model variant ticket task_class reason)
-awk -F'\t' '
+awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
+function is_flag_model(m,   n, fp, i) {
+  n = split(flag_pats, fp, "|")
+  for (i = 1; i <= n; i++) if (fp[i] != "" && index(tolower(m), fp[i]) > 0) return 1
+  return 0
+}
 NR==1 && $1=="ts_epoch" { next }
 {
   lane=$3; model=$5; ticket=$7; tc=$8
@@ -53,7 +65,7 @@ NR==1 && $1=="ts_epoch" { next }
   reason=$9
   r=reason; gsub(/^[ \t]+|[ \t]+$/, "", r)
   is_arch=(lane=="architect" || lane ~ /^architect-/)
-  is_flag=(index(tolower(model), "gemini-4-argon")>0)
+  is_flag=is_flag_model(model)
   if ((is_arch || is_flag) && r=="") {
     printf "VIOLATION no-reason lane=%s model=%s ticket=%s task_class=%s\n", lane, model, ticket, tc
   }
@@ -69,9 +81,14 @@ if grep -q '^VIOLATION' "$TMP"; then
 fi
 
 # 3: more than 2 flagship dispatches in any 24h window (epochs sorted)
-EPOCHS="$(awk -F'\t' '
+EPOCHS="$(awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
+function is_flag_model(m,   n, fp, i) {
+  n = split(flag_pats, fp, "|")
+  for (i = 1; i <= n; i++) if (fp[i] != "" && index(tolower(m), fp[i]) > 0) return 1
+  return 0
+}
 NR==1 && $1=="ts_epoch" { next }
-index(tolower($5), "gemini-4-argon")>0 && $1 ~ /^[0-9]+$/ { print $1 }
+is_flag_model($5) && $1 ~ /^[0-9]+$/ { print $1 }
 ' "$LOG" | sort -n)"
 
 if [ -n "$EPOCHS" ]; then

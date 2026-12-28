@@ -14,10 +14,12 @@ trap cleanup EXIT INT TERM
 mkdir -p "$TMP/opencode/models" "$TMP/dsh/models" "$TMP/scripts"
 reset() {
   cp "$ROOT/ROUTING.md" "$TMP/ROUTING.md"
+  cp "$ROOT/routing.json" "$TMP/routing.json"
   rm -f "$TMP"/opencode/models/*.json
   cp "$ROOT"/opencode/models/*.json "$TMP/opencode/models/"
   cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
+  cp "$HERE/generate-routing-table.sh" "$TMP/scripts/generate-routing-table.sh"
   cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
   cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
   rm -f "$TMP/scripts/workspace.conf"
@@ -141,6 +143,8 @@ mv "$TMP/glm-r.json" "$TMP/opencode/models/review.json"
 expect_fail "glm-same-family" "same family as the builder (glm)"
 
 # 7. a future dsh-seat row must not fail as an unknown opencode role.
+#    (audit-p0 B5: the table is generated, so a hand-inserted row now fails
+#    the generated-table drift check instead — expected, by design.)
 python3 - "$TMP/ROUTING.md" <<'PY'
 import sys
 
@@ -153,9 +157,11 @@ last = max(n for n in range(head + 1, end) if lines[n].startswith("|"))
 lines.insert(last + 1, row)
 open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
-expect_ok "dsh-seat-row" "model routing OK"
+expect_fail "dsh-seat-row" "routing table drift" "first difference"
 
-# 8. extra column before Default: header-driven lookup still hits the right cells.
+# 8. extra column before Default: header-driven lookup still hits the right
+#    cells semantically, but the generated format is fixed now, so the
+#    committed section drifts from generator output (audit-p0 B5).
 python3 - "$TMP/ROUTING.md" <<'PY'
 import sys
 
@@ -175,7 +181,7 @@ for n in range(head + 1, end):
     lines[n] = "| " + " | ".join(c) + " |"
 open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
-expect_ok "extra-notes-column" "model routing OK"
+expect_fail "extra-notes-column" "routing table drift" "first difference"
 
 # 9. custom provider via workspace.conf ALLOWED_PROVIDERS.
 printf '# ALLOWED_PROVIDERS=acme\n' >"$TMP/scripts/workspace.conf"
@@ -247,6 +253,49 @@ if [ "$probe_rc" -ne 0 ] && printf '%s' "$probe_out" | grep -qF "probe: provider
   echo "ok: allow-network-closed-probe-fails-opencode"; PASS=$((PASS+1))
 else
   echo "NOT OK: allow-network-closed-probe-fails-opencode (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 15. missing routing.json fails closed (checker gate, exit 1).
+rm -f "$TMP/routing.json"
+expect_fail "routing-json-missing" "routing.json" "missing or malformed"
+
+# 16. malformed routing.json fails closed.
+printf 'not json at all\n' >"$TMP/routing.json"
+expect_fail "routing-json-malformed" "routing.json" "missing or malformed"
+
+# 17. routing.json orchestrator drift vs dsh orchestrator.yml fails.
+jq '.orchestrator.model = "other-model"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-orchestrator-drift" "routing.json orchestrator model" "does not match dsh/models/orchestrator.yml"
+
+# 18. hand-edited committed table section drifts from generated table.
+sed -i 's#| Build | opencode `build` | `opencode-go/muse-ember-1.1` high |#| Build | opencode `build` | `opencode-go/muse-spark-1.3-contributor` high |#' "$TMP/ROUTING.md"
+expect_fail "generated-table-drift" "routing table drift" "first difference"
+
+# 19. lib-level: getters follow routing.json (ROUTING_JSON seam); pr-create /
+# opencode-exec resolution flows through these getters.
+jq '.orchestrator.model = "alt-model" | .flagship_models = ["alt-flagship"]' "$ROOT/routing.json" >"$TMP/alt-routing.json"
+_alt_model="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_alt_flag="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/Alt-Flagship-X"' _ "$TMP/scripts" 2>/dev/null)"
+_alt_ok=0
+ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null && _alt_ok=1
+if [ "$_alt_model" = "opencode-go/alt-model" ] && [ "$_alt_flag" = "1" ] && [ "$_alt_ok" = "1" ]; then
+  echo "ok: routing-getters-follow-config"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-getters-follow-config (model='$_alt_model' flag='$_alt_flag' ok=$_alt_ok)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 19b. lib-level fallback: config absent -> identical legacy defaults +
+# one-time stderr note; config_ok reports failure (checker gate above).
+_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>"$TMP/fb.err")"
+_fb_flag="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/gemini-4-argon"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_ok=1
+ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || _fb_ok=0
+if [ "$_fb_out" = "opencode-go/deepseek-v4.1-flash" ] && [ "$_fb_flag" = "1" ] && [ "$_fb_ok" = "0" ] && grep -qF "fallback mirrors routing.json" "$TMP/fb.err"; then
+  echo "ok: routing-fallback-defaults"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-fallback-defaults (out='$_fb_out' flag='$_fb_flag' ok=$_fb_ok err='$(cat "$TMP/fb.err")')"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 reset
 

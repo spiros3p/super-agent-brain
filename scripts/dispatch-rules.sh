@@ -24,6 +24,134 @@
 #   remote  no review/designer/tester pairing (lane allowlist stays in       remote forbids those lanes outright
 #           remote-opencode-exec.sh); no agent check here                    (lane file read happens later)
 
+# --- Routing config: routing.json (repo root) is the single home ----------
+# Orchestrator slug, verified-minimal model, flagship patterns, allowed
+# providers and the free smoke exception live ONLY in routing.json. Read
+# order: jq if present, else python3, else built-in fallback defaults below.
+# fallback mirrors routing.json (identical values, one block, this lib only).
+# Runtime callers degrade to the fallback defaults with a one-time stderr
+# note; scripts/check-model-routing.sh FAILs when routing.json is missing or
+# malformed (the fail-closed gate). ROUTING_JSON env overrides the path
+# (test seam). Config path derives from this file's dir (scripts/../).
+_DR_ROUTING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_DR_ROUTING_VALUE=""
+_DR_ROUTING_NOTED=0
+# fallback mirrors routing.json
+_DR_FB_ORCH_PROVIDER="opencode-go"
+_DR_FB_ORCH_MODEL="deepseek-v4.1-flash"
+_DR_FB_ORCH_VARIANT="high"
+_DR_FB_MINIMAL_MODEL="opencode-go/deepseek-v4.1-flash"
+_DR_FB_FLAGSHIP_MODELS="gemini-4-argon"
+_DR_FB_ALLOWED_PROVIDERS="opencode-go nvidia"
+_DR_FB_SMOKE_PROVIDER="opencode"
+_DR_FB_SMOKE_MODEL="deepseek-v4.1-flash-free"
+
+dr_routing_config_path() {
+  printf '%s' "${ROUTING_JSON:-$_DR_ROUTING_DIR/../routing.json}"
+}
+
+dr_routing_note_fallback() {
+  [ "$_DR_ROUTING_NOTED" = "1" ] && return 0
+  _DR_ROUTING_NOTED=1
+  echo "dispatch-rules: routing.json unavailable; using built-in fallback defaults (fallback mirrors routing.json)" >&2
+}
+
+# _dr_routing_raw <jq-filter> <python-expr-on-d>: _DR_ROUTING_VALUE=value or "".
+_dr_routing_raw() {
+  local _cfg _v=""
+  _cfg="$(dr_routing_config_path)"
+  _DR_ROUTING_VALUE=""
+  [ -f "$_cfg" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    _v="$(jq -r "$1" "$_cfg" 2>/dev/null)" || _v=""
+  elif command -v python3 >/dev/null 2>&1; then
+    _v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$_cfg" "$2" 2>/dev/null)" || _v=""
+    [ "$_v" = "None" ] && _v=""
+  fi
+  _DR_ROUTING_VALUE="$_v"
+}
+
+# _dr_routing_field <jq> <py> <fallback>: _DR_ROUTING_VALUE=config value, else
+# fallback (+ one-time stderr note). No subshell: callers stay in-process.
+_dr_routing_field() {
+  _dr_routing_raw "$1" "$2"
+  if [ -z "$_DR_ROUTING_VALUE" ]; then
+    dr_routing_note_fallback
+    _DR_ROUTING_VALUE="$3"
+  fi
+}
+
+# dr_routing_config_ok: 0 iff routing.json present, parseable, and every
+# required field non-empty. Silent (checker owns the error message).
+dr_routing_config_ok() {
+  [ -f "$(dr_routing_config_path)" ] || return 1
+  _dr_routing_raw '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '.orchestrator.variant // ""' '(d.get("orchestrator") or {}).get("variant") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '.minimal_profile_model // ""' 'd.get("minimal_profile_model") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '(.flagship_models // []) | join(" ")' '" ".join(d.get("flagship_models") or [])'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '(.allowed_providers // []) | join(" ")' '" ".join(d.get("allowed_providers") or [])'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '.smoke.provider // ""' '(d.get("smoke") or {}).get("provider") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  _dr_routing_raw '.smoke.model // ""' '(d.get("smoke") or {}).get("model") or ""'
+  [ -n "$_DR_ROUTING_VALUE" ] || return 1
+  return 0
+}
+
+dr_routing_orchestrator_provider() {
+  _dr_routing_field '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""' "$_DR_FB_ORCH_PROVIDER"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_orchestrator_model_id() {
+  _dr_routing_field '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""' "$_DR_FB_ORCH_MODEL"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_orchestrator_model() { # full provider/model slug
+  local _p _m
+  _dr_routing_field '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""' "$_DR_FB_ORCH_PROVIDER"
+  _p="$_DR_ROUTING_VALUE"
+  _dr_routing_field '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""' "$_DR_FB_ORCH_MODEL"
+  _m="$_DR_ROUTING_VALUE"
+  printf '%s/%s' "$_p" "$_m"
+}
+
+dr_routing_orchestrator_variant() {
+  _dr_routing_field '.orchestrator.variant // ""' '(d.get("orchestrator") or {}).get("variant") or ""' "$_DR_FB_ORCH_VARIANT"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_minimal_profile_model() {
+  _dr_routing_field '.minimal_profile_model // ""' 'd.get("minimal_profile_model") or ""' "$_DR_FB_MINIMAL_MODEL"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_flagship_models() { # space-separated case-insensitive patterns
+  _dr_routing_field '(.flagship_models // []) | join(" ")' '" ".join(d.get("flagship_models") or [])' "$_DR_FB_FLAGSHIP_MODELS"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_allowed_providers() { # space-separated provider ids
+  _dr_routing_field '(.allowed_providers // []) | join(" ")' '" ".join(d.get("allowed_providers") or [])' "$_DR_FB_ALLOWED_PROVIDERS"
+  printf '%s' "$_DR_ROUTING_VALUE"
+}
+
+dr_routing_smoke_model() { # full provider/model of the free smoke exception
+  local _p _m
+  _dr_routing_field '.smoke.provider // ""' '(d.get("smoke") or {}).get("provider") or ""' "$_DR_FB_SMOKE_PROVIDER"
+  _p="$_DR_ROUTING_VALUE"
+  _dr_routing_field '.smoke.model // ""' '(d.get("smoke") or {}).get("model") or ""' "$_DR_FB_SMOKE_MODEL"
+  _m="$_DR_ROUTING_VALUE"
+  printf '%s/%s' "$_p" "$_m"
+}
+
 # dr_model_shape_ok <prefix> <guard|exec|remote> <lane> <model>
 dr_model_shape_ok() {
   local _p="$1" _style="$2" _lane="$3" _m="$4"
@@ -57,28 +185,37 @@ dr_model_shape_ok() {
 }
 
 # dr_model_provider_ok <prefix> <guard|exec|remote> <model> <custom-providers-csv>
+# Allowlist + free-smoke exception read from routing.json (fallback mirrors
+# routing.json when the file is unavailable; see routing section above).
 dr_model_provider_ok() {
-  local _p="$1" _style="$2" _m="$3" _custom="$4" _prov
+  local _p="$1" _style="$2" _m="$3" _custom="$4" _prov _allowed _smoke _smoke_prov
+  _dr_routing_field '.smoke.provider // ""' '(d.get("smoke") or {}).get("provider") or ""' "$_DR_FB_SMOKE_PROVIDER"
+  _smoke_prov="$_DR_ROUTING_VALUE"
+  _dr_routing_field '.smoke.model // ""' '(d.get("smoke") or {}).get("model") or ""' "$_DR_FB_SMOKE_MODEL"
+  _smoke="$_smoke_prov/$_DR_ROUTING_VALUE"
   case "$_m" in
-    opencode-go/*|nvidia/*) return 0 ;;
-    opencode/deepseek-v4.1-flash-free) return 0 ;;
-    opencode/*)
-      case "$_style" in
-        remote) echo "$_p only the free Zen model is allowed (got '$_m')" >&2 ;;
-        *) echo "$_p only the free Zen model is allowed: $_m" >&2 ;;
-      esac
-      return 64 ;;
-    *)
-      _prov="${_m%%/*}"
-      case ",$_custom," in
-        *",${_prov},"*|*",${_m},"*) return 0 ;;
-      esac
-      case "$_style" in
-        remote) echo "$_p unsupported model provider (got '$_m')" >&2 ;;
-        *) echo "$_p unsupported model provider: $_m" >&2 ;;
-      esac
-      return 64 ;;
+    "$_smoke") return 0 ;;
   esac
+  _prov="${_m%%/*}"
+  _dr_routing_field '(.allowed_providers // []) | join(" ")' '" ".join(d.get("allowed_providers") or [])' "$_DR_FB_ALLOWED_PROVIDERS"
+  for _allowed in $_DR_ROUTING_VALUE; do
+    [ "$_prov" = "$_allowed" ] && return 0
+  done
+  if [ "$_prov" = "$_smoke_prov" ]; then
+    case "$_style" in
+      remote) echo "$_p only the free Zen model is allowed (got '$_m')" >&2 ;;
+      *) echo "$_p only the free Zen model is allowed: $_m" >&2 ;;
+    esac
+    return 64
+  fi
+  case ",$_custom," in
+    *",${_prov},"*|*",${_m},"*) return 0 ;;
+  esac
+  case "$_style" in
+    remote) echo "$_p unsupported model provider (got '$_m')" >&2 ;;
+    *) echo "$_p unsupported model provider: $_m" >&2 ;;
+  esac
+  return 64
 }
 
 # dr_agent_ok <prefix> <guard|exec> <lane> <agent>
@@ -183,13 +320,19 @@ dr_reason_cntrl_ok() {
 }
 
 # dr_needs_reason <lane> <model>: prints 1 when architect lane or the
-# resolved model contains gemini-4-argon (case-insensitive), else 0.
+# resolved model contains a flagship pattern from routing.json
+# flagship_models (case-insensitive substring), else 0.
 dr_needs_reason() {
-  local _lower
+  local _lower _pat _pats _pat_lower
   _lower="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
-  case "$_lower" in
-    *gemini-4-argon*) printf '1\n'; return 0 ;;
-  esac
+  _dr_routing_field '(.flagship_models // []) | join(" ")' '" ".join(d.get("flagship_models") or [])' "$_DR_FB_FLAGSHIP_MODELS"
+  _pats="$_DR_ROUTING_VALUE"
+  for _pat in $_pats; do
+    _pat_lower="$(printf '%s' "$_pat" | tr '[:upper:]' '[:lower:]')"
+    case "$_lower" in
+      *"$_pat_lower"*) printf '1\n'; return 0 ;;
+    esac
+  done
   case "$1" in
     architect|architect-*) printf '1\n' ;;
     *) printf '0\n' ;;
@@ -249,7 +392,7 @@ dr_reason_presence_ok() {
   if [ "$_needs" = "0" ] && [ -n "$_trimmed" ]; then
     case "$_style" in
       remote) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m)" >&2 ;;
-      *) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m): reason only for architect lane or gemini-4-argon model" >&2 ;;
+      *) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m): reason only for architect lane or a flagship model (routing.json flagship_models)" >&2 ;;
     esac
     return 64
   fi

@@ -24,6 +24,13 @@ command -v rg >/dev/null 2>&1 || {
   exit 64
 }
 
+# routing.json is the single routing home: missing/malformed fails closed
+# here (runtime libs degrade to built-in fallback defaults; the checker
+# gate must not). See dispatch-rules.sh routing section.
+if ! dr_routing_config_ok; then
+  err "routing.json: missing or malformed at $(dr_routing_config_path) (single routing home required)"
+fi
+
 # dsh patches: reasoningEffort must be one dsh can persist/replay.
 # rg exit codes: 0=match, 1=no match, >=2=error (fail closed, never fail open).
 _rg_rc=0
@@ -48,11 +55,13 @@ elif [ "$_rg_rc" -eq 0 ] && [ -n "$_rg_out" ]; then
 fi
 
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$PWD")}"
+# Provider allowlist + free-smoke exception come from routing.json
+# (dispatch-rules.sh getters; fallback mirrors routing.json).
 provider_allowed() {
-  local p="$1"
-  case "$p" in
-    opencode-go|nvidia) return 0 ;;
-  esac
+  local p="$1" _allowed
+  for _allowed in $(dr_routing_allowed_providers); do
+    [ "$p" = "$_allowed" ] && return 0
+  done
   if [ -n "$CUSTOM_PROVIDERS" ]; then
     case ",$CUSTOM_PROVIDERS," in
       *",$p,"*) return 0 ;;
@@ -61,10 +70,11 @@ provider_allowed() {
   return 1
 }
 model_provider_allowed() {
-  local m="$1" p="${1%%/*}"
-  case "$m" in
-    opencode-go/*|nvidia/*|opencode/deepseek-v4.1-flash-free) return 0 ;;
-  esac
+  local m="$1" p="${1%%/*}" _allowed
+  [ "$m" = "$(dr_routing_smoke_model)" ] && return 0
+  for _allowed in $(dr_routing_allowed_providers); do
+    [ "$p" = "$_allowed" ] && return 0
+  done
   if [ -n "$CUSTOM_PROVIDERS" ]; then
     case ",$CUSTOM_PROVIDERS," in
       *",$p,"*|*",$m,"*) return 0 ;;
@@ -84,6 +94,17 @@ for f in dsh/models/*.yml; do
     err "$f: provider not allowed: $provider"
   fi
 done
+
+# routing.json orchestrator must MATCH the dsh orchestrator seat config
+# (dsh/models/orchestrator.yml stays the seat file; routing.json mirrors it).
+if [ -f dsh/models/orchestrator.yml ]; then
+  _orch_prov="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"
+  _orch_model="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' dsh/models/orchestrator.yml | head -n1)"
+  _cfg_prov="$(dr_routing_orchestrator_provider)"
+  _cfg_model="$(dr_routing_orchestrator_model_id)"
+  [ "$_orch_prov" = "$_cfg_prov" ] || err "routing.json orchestrator provider ($_cfg_prov) does not match dsh/models/orchestrator.yml provider ($_orch_prov)"
+  [ "$_orch_model" = "$_cfg_model" ] || err "routing.json orchestrator model ($_cfg_model) does not match dsh/models/orchestrator.yml model ($_orch_model)"
+fi
 
 # opencode lanes: agent, model, and variant rules.
 for f in opencode/models/*.json; do
@@ -230,7 +251,13 @@ for role, files in LANES.items():
 # Verified-minimal profile invariant: section exists, covers exactly the
 # routing-table lanes (non-dsh rows in `seen`), every row's minimal model is
 # the dsh orchestrator model. Missing section/row or mismatch = fail.
-PROFILE_MODEL = "opencode-go/deepseek-v4.1-flash"
+try:
+    _routing_cfg = json.load(open("routing.json", encoding="utf-8"))
+    PROFILE_MODEL = _routing_cfg.get("minimal_profile_model") or ""
+except (OSError, ValueError):
+    PROFILE_MODEL = ""
+if not PROFILE_MODEL:
+    bad.append("routing.json: minimal_profile_model missing or malformed (single routing home required)")
 phead = next((n for n, l in enumerate(lines) if l.strip() == "## Verified-minimal profile"), None)
 if phead is None:
     bad.append("verified-minimal profile: ROUTING.md section '## Verified-minimal profile' not found")
@@ -330,6 +357,28 @@ PY
 then
   err "ROUTING.md table and opencode lane files disagree (see above)"
 fi
+
+# Generated-table drift: the committed section between the GENERATED
+# ROUTING TABLE markers must equal generator output exactly. Fail naming
+# the first differing row (generator: scripts/generate-routing-table.sh).
+_gen_rc=0
+_gen_tmp="$(mktemp)"
+_gen_err_tmp="$(mktemp)"
+bash scripts/generate-routing-table.sh >"$_gen_tmp" 2>"$_gen_err_tmp" || _gen_rc=$?
+if [ "$_gen_rc" -ne 0 ]; then
+  err "routing table drift: generator failed (exit $_gen_rc): $(tr '\n' ' ' <"$_gen_err_tmp")"
+elif [ "$(grep -c 'BEGIN GENERATED ROUTING TABLE' ROUTING.md || true)" != "1" ] || [ "$(grep -c 'END GENERATED ROUTING TABLE' ROUTING.md || true)" != "1" ]; then
+  err "routing table drift: GENERATED ROUTING TABLE markers missing or duplicated in ROUTING.md"
+else
+  _committed_tmp="$(mktemp)"
+  awk '/<!-- BEGIN GENERATED ROUTING TABLE -->/{f=1;next} /<!-- END GENERATED ROUTING TABLE -->/{f=0} f' ROUTING.md >"$_committed_tmp"
+  if ! cmp -s "$_committed_tmp" "$_gen_tmp"; then
+    _first_diff="$(diff "$_committed_tmp" "$_gen_tmp" 2>/dev/null | grep -E '^[<>]' | head -n1 || true)"
+    err "routing table drift: committed section differs from generated table (first difference: ${_first_diff:-see diff}); run bash scripts/generate-routing-table.sh --write"
+  fi
+  rm -f "$_committed_tmp"
+fi
+rm -f "$_gen_tmp" "$_gen_err_tmp"
 
 [ "$bad" -eq 0 ] || exit 1
 
