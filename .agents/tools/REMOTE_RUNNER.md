@@ -21,6 +21,16 @@ scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model 
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```
 
+File layout (audit-p0 B6): `remote-opencode-exec.sh` is a thin entry
+(usage + dispatch). It sources, into the same shell process,
+`remote-api.sh` (URL gate, auth/curl transport, session create/poll/
+interrupt, permission/form gates, marker parsing, lock/slot helpers),
+`remote-payload.sh` (prompt gates, body builders, reply parsing,
+lane/model/variant resolution, dispatch-log state), `remote-push.sh`
+(finish-session push flow + `cmd_run`), and `remote-maintenance.sh`
+(fetch-repo, main-dir prep, review-handoff, health/fetch). CLI surface,
+exit codes, and lock-FD discipline are unchanged.
+
 Env: `OPENCODE_RUNNER_MODEL` sets the required model (`--model`
 flag wins; no lane-file default). `OPENCODE_RUNNER_VARIANT` sets the default variant (`--variant`
 flag wins, then lane file `.variant`; empty omitted). Model is required for
@@ -256,7 +266,9 @@ Prompt/diff bodies follow runner contract; adjust only if runner returns 4xx.
 ## Offline tests
 
 ```sh
-bash scripts/test-remote-opencode-exec.sh
+bash scripts/test-remote-api.test.sh
+bash scripts/test-remote-push.test.sh
+bash scripts/test-remote-maintenance.test.sh
 ```
 
 No network. Fixtures in `scripts/remote-opencode-exec.fixtures/` cover
