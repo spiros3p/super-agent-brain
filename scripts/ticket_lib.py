@@ -347,25 +347,18 @@ class SendFailures:
 
 
 def send_counted(build_envelope, send_fn, failures: SendFailures, ticket: str, label: str):
-    """Build the envelope and make one send attempt. On a classified failure:
-    record it, print '<ticket> <label>: <kind> (<ExcType>): <exc>' to stderr
-    (ticket id + error class only, never the envelope payload), return None.
-    On success return send_fn's data dict."""
+    """Build the envelope and make one send attempt. On any Exception:
+    record it (classify_send_error fallback: unknown -> transport), print
+    '<ticket> <label>: <kind> (<ExcType>)' to stderr (ticket id + outcome +
+    class + exception type only; never the exception message, which can
+    echo ticket payloads/server detail), return None so remaining tickets
+    process. On success return send_fn's data dict."""
     try:
         envelope = build_envelope()
-    except DATA_EXCEPTIONS as exc:
-        kind = failures.record(exc)
-        print(f"{ticket} {label}: {kind} ({type(exc).__name__}): {exc}", file=sys.stderr)
-        return None
-    try:
         return send_fn(envelope)
-    except TRANSPORT_EXCEPTIONS as exc:
+    except Exception as exc:
         kind = failures.record(exc)
-        print(f"{ticket} {label}: {kind} ({type(exc).__name__}): {exc}", file=sys.stderr)
-        return None
-    except DATA_EXCEPTIONS as exc:
-        kind = failures.record(exc)
-        print(f"{ticket} {label}: {kind} ({type(exc).__name__}): {exc}", file=sys.stderr)
+        print(f"{ticket} {label}: {kind} ({type(exc).__name__})", file=sys.stderr)
         return None
 
 

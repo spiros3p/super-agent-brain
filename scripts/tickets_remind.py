@@ -57,6 +57,7 @@ def main() -> None:
             continue
         opened = parse_opened(row["Opened"])
         if opened is None:
+            failures.record(ValueError("bad Opened"))
             print(f"{row['Ticket']} bad Opened; skip")
             continue
         age = now() - opened

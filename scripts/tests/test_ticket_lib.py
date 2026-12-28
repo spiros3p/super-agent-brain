@@ -5,6 +5,7 @@ reminder pure helpers, and failed-send classification/counting/exit codes.
 All sends stubbed; no network.
 """
 
+import http.client
 import io
 import json
 import types
@@ -164,6 +165,42 @@ def test_send_counted_envelope_failure_is_data_and_send_not_called(capsys):
     assert "acme/app#1" in err and "data" in err and "reminder failed" in err
 
 
+MARKER = "PLANTED-PAYLOAD-MARKER-7f3a"
+
+
+def test_send_counted_exception_message_never_printed(capsys):
+    failures = ticket_lib.SendFailures()
+
+    def boom(env):
+        raise RuntimeError(f"notify failed for {MARKER}")
+
+    assert ticket_lib.send_counted(_envelope, boom, failures, "acme/app#1", "left unsent") is None
+    captured = capsys.readouterr()
+    assert MARKER not in captured.out + captured.err
+    assert "acme/app#1" in captured.err and "left unsent" in captured.err
+    assert "transport" in captured.err and "RuntimeError" in captured.err
+    assert failures.summary() == "sends failed=1 (transport=1 data=0)"
+
+
+def test_send_counted_unlisted_envelope_exception_counted_not_raised(capsys):
+    failures = ticket_lib.SendFailures()
+    called = []
+
+    def bad_build():
+        raise http.client.HTTPException(f"envelope broke {MARKER}")
+
+    def send_fn(env):
+        called.append(env)
+        return {"sent": True}
+
+    assert ticket_lib.send_counted(bad_build, send_fn, failures, "acme/app#1", "still unsent") is None
+    assert called == []
+    captured = capsys.readouterr()
+    assert MARKER not in captured.out + captured.err
+    assert "transport" in captured.err and "HTTPException" in captured.err
+    assert failures.summary() == "sends failed=1 (transport=1 data=0)"
+
+
 # --- reminder pure helpers (no side effects on import) ---
 
 def test_parse_opened():
@@ -260,3 +297,45 @@ def test_ticket_retry_failure_counted_exit1(tmp_path, monkeypatch, capsys):
     by_ticket = {r["Ticket"]: r for r in ticket_lib.read_rows()}
     assert by_ticket["acme/app#bad"]["Status"] == "unsent"
     assert by_ticket["acme/app#good"]["Status"] == "open"
+
+
+def test_remind_unlisted_exception_batch_continues_exit1_no_leak(tmp_path, monkeypatch, capsys):
+    _setup_store(tmp_path, monkeypatch, [
+        full_row("acme/app#bad", "unsent"),
+        full_row("acme/app#good", "unsent"),
+    ])
+
+    def stub(env):
+        if env["ticket"].endswith("#bad"):
+            raise http.client.HTTPException(f"send broke {MARKER}")
+        return {"sent": True, "message_id": "msg-3"}
+
+    monkeypatch.setattr(tickets_remind, "send", stub)
+    with pytest.raises(SystemExit) as excinfo:
+        tickets_remind.main()
+    assert excinfo.value.code == 1
+    captured = capsys.readouterr()
+    assert MARKER not in captured.out + captured.err
+    assert "sends failed=1 (transport=1 data=0)" in captured.out
+    assert "acme/app#bad" in captured.err and "HTTPException" in captured.err
+    by_ticket = {r["Ticket"]: r for r in ticket_lib.read_rows()}
+    assert by_ticket["acme/app#bad"]["Status"] == "unsent"
+    assert by_ticket["acme/app#good"]["Status"] == "open"
+
+
+def test_remind_bad_opened_counts_data_exit1_no_send(tmp_path, monkeypatch, capsys):
+    _setup_store(tmp_path, monkeypatch, [full_row("acme/app#badopened", "open", opened="not-a-date")])
+    called = []
+
+    def stub(env):
+        called.append(env)
+        return {"sent": True, "message_id": "msg-4"}
+
+    monkeypatch.setattr(tickets_remind, "send", stub)
+    with pytest.raises(SystemExit) as excinfo:
+        tickets_remind.main()
+    assert excinfo.value.code == 1
+    assert called == []  # skip: no send attempted for malformed row
+    captured = capsys.readouterr()
+    assert "sends failed=1 (transport=0 data=1)" in captured.out
+    assert "bad Opened; skip" in captured.out

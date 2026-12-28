@@ -43,9 +43,7 @@ jobs:
         run: python3 -m py_compile scripts/*.py
       - name: Install Python parity tools (pinned)
         run: python3 -m pip install "ruff==0.17.8" "pytest==9.2.0"
-      - name: Python parity (ruff + pytest)
-        run: |
-          ruff check scripts
-          pytest -q
+      # Python parity (ruff + pytest) runs inside scripts/run-tests.sh under
+      # its S8 timeout wrapper; no separate unbounded step here.
       - name: Run offline suite
         run: bash scripts/run-tests.sh
