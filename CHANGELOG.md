@@ -4,6 +4,12 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.4.1] - 2026-12-28
+
+### Changed
+
+- Caveman-compress round (PR #85): 14 fewer tracked files (209→195 md+sh), zero behavior change. Redundant brain files merged to single homes with pointers elsewhere — `RUNBOOKS/` (8 files) → `RUNBOOKS.md`; `ARCHITECTURE.md` + `SERVICES.md` → `PLATFORM.md` sections; `GLOSSARY.md` → `BUSINESS.md` §Vocabulary; `ACCESS.md` + `DEPLOY.md` + `COMMS.md` → `OPERATIONS.md`; `.agents/tools/SEARXNG.md` + `GSC.md` → `.agents/tools/INTEGRATIONS.md`; `docs/ORCHESTRATOR_GUARD.md` → `ORCHESTRATOR.md` §Governor loop. Compressions: workspace-setup skill 49→19 lines (`SETUP.md` single home), README 129→97, scripts/README tail run-list deleted (generated suite table is home), executor-dispatch/FIRST_BOOT/IDEAS/PRODUCT/SETUP tightened. Script diffs are comments/globs/prompt-list/fixtures only (`doctor.sh` placeholders glob, `check-residue.sh` scan list + INIT allowlist line, `brain-builder-scope.sh` path pattern — root `*.md` still covers `RUNBOOKS.md`). Review rounds also qualified every stale "1 local executor" statement to the B3 configurable cap (default 1, up to `LOCAL_MAX_EXECUTORS`). Fork note: `SETUP.md` now populates `PLATFORM.md`/`BUSINESS.md`/`OPERATIONS.md` sections instead of the deleted per-topic files.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added
