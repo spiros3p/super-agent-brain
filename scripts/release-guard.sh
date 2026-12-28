@@ -63,6 +63,51 @@ if ! git -C "$REPO_TOP" merge-base --is-ancestor origin/dev HEAD 2>/dev/null; th
   fail "branch $BRANCH does not contain origin/dev; sync from dev before transport"
 fi
 
+# Platform-root authenticity (audit-p0 B7, above the RELEASE_CMD exec
+# below and the tree gates after it): the guard must live in the brain
+# platform root, never inside the repo being released, so a repo-local
+# guard copy cannot supply its own workspace.conf RELEASE_CMD.
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+case "$SCRIPT_ROOT/" in
+  "$REPO_TOP/"*)
+    fail "must run platform-root guard ($SCRIPT_ROOT inside repo top $REPO_TOP); repo copy cannot use repo log" ;;
+esac
+if [ ! -f "$SCRIPT_ROOT/ORCHESTRATOR.md" ] || [ ! -f "$SCRIPT_ROOT/scripts/workspace.conf" ]; then
+  fail "must run platform-root guard ($SCRIPT_ROOT is not a platform root); copied guard cannot use forged log"
+fi
+PLATFORM_ROOT="$SCRIPT_ROOT"
+
+# Per-repo release command (audit-p0 B7 / P1-9; execution moved ahead of
+# the tree gates): RELEASE_CMD_<SLUG> in the brain
+# scripts/workspace.conf, SLUG = conf_slug_of repo_slug_of REPO_TOP
+# (unified git-common-dir slug, same helper as executor-preflight.sh, so
+# a linked worktree uses its main repo's slug). Run NOW — after the
+# pure ticket/branch/ancestry checks above, BEFORE the allowed-paths,
+# whitespace, changelog-heading and dispatch-log gates — so files the
+# command creates or edits are validated downstream instead of
+# bypassing the tree gates. Exit 0 replaces ONLY the
+# package.json/package-lock.json version checks below (all other gates
+# unchanged); a failing command fails here, naming it. Unset/empty:
+# package.json path.
+RELEASE_CMD=""
+RELEASE_KEY="RELEASE_CMD_"
+if [ -r "$SCRIPT_ROOT/scripts/conf-lib.sh" ]; then
+  # shellcheck source=conf-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_ROOT/scripts/conf-lib.sh"
+fi
+if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
+  RELEASE_SLUG="$(conf_slug_of "$(repo_slug_of "$REPO_TOP")")"
+  if [ -n "$RELEASE_SLUG" ]; then
+    RELEASE_KEY="RELEASE_CMD_${RELEASE_SLUG}"
+    RELEASE_CMD="$(conf_value "$SCRIPT_ROOT/scripts/workspace.conf" "$RELEASE_KEY")"
+  fi
+fi
+if [ -n "$RELEASE_CMD" ]; then
+  (cd "$REPO_TOP" && RELEASE_VERSION="$EXPECTED" bash -c "$RELEASE_CMD") \
+    || fail "release command failed: $RELEASE_KEY=$RELEASE_CMD (RELEASE_VERSION=$EXPECTED)"
+fi
+
 is_allowed() {
   case "$1" in
     CHANGELOG.md|package.json|package-lock.json|docs/RELEASE_RUNBOOK.md) return 0 ;;
@@ -104,40 +149,6 @@ git -C "$REPO_TOP" diff --check origin/dev...HEAD \
 git -C "$REPO_TOP" diff HEAD --check \
   || fail "git diff HEAD --check found whitespace errors"
 
-# Platform-root authenticity (moved above the version block, audit-p0 B7,
-# so a repo-local guard copy cannot supply its own workspace.conf
-# RELEASE_CMD): the guard must live in the brain platform root, never
-# inside the repo being released.
-SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-case "$SCRIPT_ROOT/" in
-  "$REPO_TOP/"*)
-    fail "must run platform-root guard ($SCRIPT_ROOT inside repo top $REPO_TOP); repo copy cannot use repo log" ;;
-esac
-if [ ! -f "$SCRIPT_ROOT/ORCHESTRATOR.md" ] || [ ! -f "$SCRIPT_ROOT/scripts/workspace.conf" ]; then
-  fail "must run platform-root guard ($SCRIPT_ROOT is not a platform root); copied guard cannot use forged log"
-fi
-PLATFORM_ROOT="$SCRIPT_ROOT"
-
-# Per-repo release command (audit-p0 B7 / P1-9): RELEASE_CMD_<SLUG> in the
-# brain scripts/workspace.conf, SLUG = conf_slug_of REPO_SLUG. Set: run via
-# bash -c in REPO_TOP with RELEASE_VERSION=$EXPECTED; exit 0 replaces ONLY
-# the package.json/package-lock.json version checks below (all other gates
-# unchanged). Unset/empty: package.json path, byte-identical to before.
-RELEASE_CMD=""
-RELEASE_KEY="RELEASE_CMD_"
-if [ -r "$SCRIPT_ROOT/scripts/conf-lib.sh" ]; then
-  # shellcheck source=conf-lib.sh
-  # shellcheck disable=SC1091
-  . "$SCRIPT_ROOT/scripts/conf-lib.sh"
-fi
-if command -v conf_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
-  RELEASE_SLUG="$(conf_slug_of "$REPO_SLUG")"
-  if [ -n "$RELEASE_SLUG" ]; then
-    RELEASE_KEY="RELEASE_CMD_${RELEASE_SLUG}"
-    RELEASE_CMD="$(conf_value "$SCRIPT_ROOT/scripts/workspace.conf" "$RELEASE_KEY")"
-  fi
-fi
-
 GUARD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/release-guard.XXXXXX")" \
   || fail "could not create temp dir"
 trap 'rm -rf "$GUARD_TMP"' EXIT INT TERM
@@ -177,10 +188,9 @@ PY
   fi
 }
 
-if [ -n "$RELEASE_CMD" ]; then
-  (cd "$REPO_TOP" && RELEASE_VERSION="$EXPECTED" bash -c "$RELEASE_CMD") \
-    || fail "release command failed: $RELEASE_KEY=$RELEASE_CMD (RELEASE_VERSION=$EXPECTED)"
-else
+# RELEASE_CMD (when set) already ran above, before the tree gates; its
+# exit 0 replaces the package.json/package-lock.json version checks here.
+if [ -z "$RELEASE_CMD" ]; then
 PKG="$GUARD_TMP/package.json"
 ACTUAL="$(json_get "$PKG" '.version')" \
   || fail "could not parse package.json version"

@@ -24,6 +24,28 @@ conf_slug_of() { # <path|name>: basename uppercased, non-alnum -> '_'; empty inp
   printf '\n'
 }
 
+repo_slug_of() { # <dir>: unified repo slug — git-common-dir parent basename (linked worktree resolves to its main repo), else toplevel basename, else dir basename; empty input -> empty
+  [ -n "$1" ] || return 0
+  _rs_common="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || _rs_common=""
+  _rs_v=""
+  if [ -n "$_rs_common" ]; then
+    case "$_rs_common" in
+      /*) ;;
+      *) _rs_common="$1/$_rs_common" ;;
+    esac
+    _rs_v="$(basename -- "$(dirname -- "$_rs_common")")"
+  fi
+  if [ -z "$_rs_v" ]; then
+    _rs_top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || _rs_top=""
+    if [ -n "$_rs_top" ]; then
+      _rs_v="$(basename -- "$_rs_top")"
+    else
+      _rs_v="$(basename -- "$1")"
+    fi
+  fi
+  printf '%s\n' "$_rs_v"
+}
+
 workspace_slug() { # <root>: WORKSPACE_SLUG from conf, else basename(root)
   _ws_v="$(conf_value "$1/scripts/workspace.conf" WORKSPACE_SLUG)"
   if [ -z "$_ws_v" ]; then

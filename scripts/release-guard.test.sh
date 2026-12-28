@@ -20,7 +20,9 @@ cleanup() {
     rm -f "$PLAT_LOG"
     rmdir "$PLATFORM_ROOT/.opencode-exec" 2>/dev/null || true
   elif [ -f "$PLAT_LOG" ]; then
-    awk -F'\t' 'NR==1 || $7 !~ /^release-r[0-9]+-v0\.15\.0(-[A-Za-z0-9.-]*)?$/' "$PLAT_LOG" >"$TMP/clean.tsv" && cat "$TMP/clean.tsv" >"$PLAT_LOG" || true
+    if awk -F'\t' 'NR==1 || $7 !~ /^release-r[0-9]+-v0\.15\.0(-[A-Za-z0-9.-]*)?$/' "$PLAT_LOG" >"$TMP/clean.tsv"; then
+      cat "$TMP/clean.tsv" >"$PLAT_LOG" || true
+    fi
   fi
   rm -rf "$TMP"
 }
@@ -388,6 +390,47 @@ write_log_row "$PYPLATBAD/.opencode-exec/dispatch-log.tsv" "$(ticket_for "$PYREL
 printf '# Runbook\n\n- v0.15.0 step\n' >"$PYRELBAD/docs/RELEASE_RUNBOOK.md"
 GUARD="$PYPLATBAD/scripts/release-guard.sh"
 expect_fail "py-release-cmd-fail" "$PYRELBAD" "release command failed"
+
+# 31. RELEASE_CMD runs BEFORE the allowed-paths gate: a command creating
+# a disallowed file fails the guard (side effect validated downstream,
+# not bypassing the tree gates).
+PYPLATCREATE="$(make_pyplat pyplatcreate '# RELEASE_CMD_PYCREATE=touch evil.txt')"
+# shellcheck disable=SC2016 # stub body text: $RELEASE_VERSION expands in the stub, not here
+PYCREATE="$(make_py_repo pycreate '[ "$RELEASE_VERSION" = "0.15.0" ]')"
+write_log_row "$PYPLATCREATE/.opencode-exec/dispatch-log.tsv" "$(ticket_for "$PYCREATE")"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$PYCREATE/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLATCREATE/scripts/release-guard.sh"
+expect_fail "py-release-cmd-create-file" "$PYCREATE" "disallowed change: evil.txt"
+
+# 32. RELEASE_CMD runs BEFORE the whitespace gate: a command appending
+# trailing whitespace to an allowed file fails the guard.
+PYPLATWS="$(make_pyplat pyplatws "# RELEASE_CMD_PYWS=printf \"x   \\n\" >> docs/RELEASE_RUNBOOK.md")"
+# shellcheck disable=SC2016 # stub body text: $RELEASE_VERSION expands in the stub, not here
+PYWS="$(make_py_repo pyws '[ "$RELEASE_VERSION" = "0.15.0" ]')"
+write_log_row "$PYPLATWS/.opencode-exec/dispatch-log.tsv" "$(ticket_for "$PYWS")"
+printf '# Runbook\n\n- v0.15.0 step\n' >"$PYWS/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLATWS/scripts/release-guard.sh"
+expect_fail "py-release-cmd-whitespace" "$PYWS" "whitespace"
+
+# 33. Linked worktree uses the main repo's slug: wt-other of repo main
+# resolves RELEASE_CMD_MAIN via the unified repo_slug_of helper, and the
+# expected ticket stays release-main-v<ver> (git-common-dir parent).
+PYPLATWT="$(make_pyplat pyplatwt '# RELEASE_CMD_MAIN=bash release-check.sh')"
+# shellcheck disable=SC2016 # stub body text: $RELEASE_VERSION expands in the stub, not here
+MAINREPO="$(make_py_repo main '[ "$RELEASE_VERSION" = "0.15.0" ]')"
+WT_TICKET="release-main-v$VER_NOV"
+write_log_row "$PYPLATWT/.opencode-exec/dispatch-log.tsv" "$WT_TICKET"
+git -C "$MAINREPO" worktree add -q -b "opencode/$WT_TICKET" "$TMP/wt-other" HEAD
+printf '# Runbook\n\n- v0.15.0 step\n' >"$TMP/wt-other/docs/RELEASE_RUNBOOK.md"
+GUARD="$PYPLATWT/scripts/release-guard.sh"
+if (cd "$TMP/wt-other" && bash "$GUARD" "$VERSION" "$WT_TICKET" >/dev/null 2>"$TMP/wt-other.err"); then
+  echo "ok: py-release-cmd-worktree-slug (pass as expected)"
+  PASS=$((PASS+1))
+else
+  echo "NOT OK: py-release-cmd-worktree-slug should PASS but failed:"
+  cat "$TMP/wt-other.err"
+  FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 GUARD="$REAL_GUARD"
 
 echo "---"

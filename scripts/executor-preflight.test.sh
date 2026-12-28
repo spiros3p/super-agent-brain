@@ -150,6 +150,31 @@ else
   echo "NOT OK: py-verify-fail failed without expected message:"; cat "$TMP/py-bad.out"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# 15. Linked worktree uses the main repo's slug (unified repo_slug_of):
+# wt-other of repo main resolves VERIFY_CMD_MAIN, not VERIFY_CMD_WT_OTHER.
+MAINREPO="$TMP/main"
+git init -q "$MAINREPO" 2>/dev/null
+git -C "$MAINREPO" config user.email "test@example.com"
+git -C "$MAINREPO" config user.name "test"
+printf 'x = 1\n' >"$MAINREPO/main.py"
+git -C "$MAINREPO" add -A
+git -C "$MAINREPO" commit -qm "base"
+WTOTHER="$TMP/wt-other"
+git -C "$MAINREPO" worktree add -q "$WTOTHER" HEAD
+if [ "$(repo_slug_of "$WTOTHER")" = "main" ] && [ "$(repo_slug_of "$MAINREPO")" = "main" ] && [ "$(repo_slug_of "$NOTWT")" = "notwt" ]; then
+  echo "ok: repo-slug-worktree (pass as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: repo-slug-worktree -> wt-other=[$(repo_slug_of "$WTOTHER")] main=[$(repo_slug_of "$MAINREPO")] notwt=[$(repo_slug_of "$NOTWT")]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+printf '# VERIFY_CMD_MAIN=CHECK=1 true\n' >"$BRAIN/scripts/workspace.conf"
+if bash "$BRAIN/scripts/executor-preflight.sh" --dir "$WTOTHER" >"$TMP/wt-ok.out" 2>&1 \
+  && grep -qF "PASS: repo verify command" "$TMP/wt-ok.out" \
+  && grep -qF "PASS: all checks green" "$TMP/wt-ok.out"; then
+  echo "ok: verify-worktree-slug (pass as expected)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: verify-worktree-slug:"; cat "$TMP/wt-ok.out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
