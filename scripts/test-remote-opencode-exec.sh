@@ -808,6 +808,51 @@ else
   check "lock-second-holder-fast" "$((end_s - start_s))" "<=5s"
 fi
 
+# 27b. Remote concurrency cap (audit-p0 B3): cap=2 with both slots held
+# externally -> third dispatch refused exit 1 with the cap message
+# (distinct from repo-busy); invalid caps (0/abc/-1) exit 64 pre-session;
+# unset cap passes the slot gate unchanged; a released slot is acquired
+# by the next dispatch (proven by reaching the password gate, exit 2).
+tmp_capdir="$(mktemp -d)"
+touch "$tmp_capdir/remote-slot-1.lock" "$tmp_capdir/remote-slot-2.lock"
+bash -c 'exec {H}>>"$1"; flock "$H" || exit 1; : >"$2"; exec sleep 30' _ "$tmp_capdir/remote-slot-1.lock" "$tmp_capdir/remote-slot-1.ready" &
+cap_holder1=$!
+bash -c 'exec {H}>>"$1"; flock "$H" || exit 1; : >"$2"; exec sleep 30' _ "$tmp_capdir/remote-slot-2.lock" "$tmp_capdir/remote-slot-2.ready" &
+cap_holder2=$!
+for _ in $(seq 1 50); do
+  if [ -f "$tmp_capdir/remote-slot-1.ready" ] && [ -f "$tmp_capdir/remote-slot-2.ready" ]; then break; fi
+  sleep 0.1
+done
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT=2 bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-over-limit-exit1" "$code" "1"
+case "$out" in
+  *"remote concurrency cap reached (2 active); retry"*) check "cap-message" "yes" "yes" ;;
+  *) check "cap-message" "$out" "*remote concurrency cap reached (2 active); retry*" ;;
+esac
+case "$out" in
+  *"repo busy"*) check "cap-message-distinct-from-repobusy" "repo-busy" "cap-only" ;;
+  *) check "cap-message-distinct-from-repobusy" "yes" "yes" ;;
+esac
+set +e
+for badcap in 0 abc -1; do
+  out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT="$badcap" bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+  check "cap-invalid-$badcap-exit64" "$code" "64"
+done
+out="$(env -u OPENCODE_RUNNER_PASSWORD -u OPENCODE_RUNNER_MAX_CONCURRENT OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-unset-uncapped-passes-slot-gate" "$code" "2"  # 2 = password missing, slot gate passed
+kill "$cap_holder1" 2>/dev/null || true
+wait "$cap_holder1" 2>/dev/null || true
+set +e
+out="$(env -u OPENCODE_RUNNER_PASSWORD OPENCODE_RUNNER_ENV=/nonexistent OPENCODE_RUNNER_LOCK_DIR="$tmp_capdir" OPENCODE_RUNNER_MAX_CONCURRENT=2 bash "$HERE/remote-opencode-exec.sh" fetch owner/repo --model opencode-go/minimax-m3.1-flash 2>&1)"; code=$?
+set -e
+check "cap-released-slot-acquired" "$code" "2"  # slot acquired, then password gate exit 2
+kill "$cap_holder2" 2>/dev/null || true
+wait "$cap_holder2" 2>/dev/null || true
+rm -rf "$tmp_capdir"
+
 # 28. Logging: one TSV line per fetch/run, existing columns, per-ticket last-run.
 tmp_state="$(mktemp -d)"
 (

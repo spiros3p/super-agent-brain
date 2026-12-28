@@ -61,7 +61,6 @@ cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
 printf '<%s>\n' "$@" >>"${PUMP_EXEC_ARGS_LOG:-/dev/null}"
 if [ -n "${PUMP_EXEC_PIDFILE:-}" ]; then printf '%s' "$$" >"$PUMP_EXEC_PIDFILE"; fi
-if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
 stub_dir=""; stub_ticket=""; stub_lane=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -72,6 +71,15 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+# Optional overlap marks (audit-p0 B3 concurrency tests): nanosecond
+# start/end stamps per ticket under PUMP_EXEC_MARK_DIR, bracketing sleep.
+if [ -n "${PUMP_EXEC_MARK_DIR:-}" ] && [ -n "$stub_ticket" ]; then
+  date +%s%N >"$PUMP_EXEC_MARK_DIR/$stub_ticket.start"
+fi
+if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
+if [ -n "${PUMP_EXEC_MARK_DIR:-}" ] && [ -n "$stub_ticket" ]; then
+  date +%s%N >"$PUMP_EXEC_MARK_DIR/$stub_ticket.end"
+fi
 # Optional: mimic the real wrapper landing dispatch evidence under
 # OPENCODE_EXEC_STATE (proves the pump exported its resolved STATE there).
 if [ -n "${PUMP_STUB_LOG_DISPATCH:-}" ] && [ -n "${stub_ticket:-}" ]; then
@@ -692,6 +700,77 @@ expect_pass "pump-token-second-drain" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.ts
 [ ! -e "$TMP/state/queue/svc-a__token-1.parked" ] || { echo "NOT OK: token-1 .parked survived guard-pass dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: pump-token-second-drain-outcome"; PASS=$((PASS+1))
+
+# 15. Configurable local workers (audit-p0 B3 / IDEA-069): with
+# SABO_LOCAL_WORKERS=2, tickets in DIFFERENT repos overlap (proven by
+# stub start/end marks), same-repo tickets stay serial, the batch cap
+# is respected with 3 queued, and a huge LOCAL_WORKER_RAM_EST_MB stops
+# spawning after the first worker. Default (unset) stays serial in all
+# sections above.
+MARKS="$TMP/marks"
+mkdir -p "$MARKS"
+marks_overlap() { # <ticketA> <ticketB>
+  local _s1 _e1 _s2 _e2
+  _s1="$(cat "$MARKS/$1.start")"; _e1="$(cat "$MARKS/$1.end")"
+  _s2="$(cat "$MARKS/$2.start")"; _e2="$(cat "$MARKS/$2.end")"
+  [ "$_s1" -lt "$_e2" ] && [ "$_s2" -lt "$_e1" ]
+}
+# 15a. two repos run concurrently at N=2.
+bash "$Q" enqueue --repo svc-a --ticket par-a --lane build --task-class build --dir "$TMP/svc-a" --brief "parallel A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket par-b --lane build --task-class build --dir "$TMP/svc-b" --brief "parallel B" >/dev/null
+PUMP_EXEC_SLEEP=2 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-par2" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a par-a)" = "done" ] || { echo "NOT OK: par-a not done (got [$(row_status svc-a par-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b par-b)" = "done" ] || { echo "NOT OK: par-b not done (got [$(row_status svc-b par-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if marks_overlap par-a par-b; then echo "ok: pump-par2-overlap"; PASS=$((PASS+1)); else echo "NOT OK: par-a/par-b did not overlap at N=2"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 15b. same-repo pair stays serial at N=2 (running-row skip).
+bash "$Q" enqueue --repo svc-a --ticket ser-a --lane build --task-class build --dir "$TMP/svc-a" --brief "serial A" >/dev/null
+bash "$Q" enqueue --repo svc-a --ticket ser-b --lane build --task-class build --dir "$TMP/svc-a" --brief "serial B" >/dev/null
+PUMP_EXEC_SLEEP=1 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-same-repo-serial" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a ser-a)" = "done" ] || { echo "NOT OK: ser-a not done (got [$(row_status svc-a ser-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a ser-b)" = "done" ] || { echo "NOT OK: ser-b not done (got [$(row_status svc-a ser-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if marks_overlap ser-a ser-b; then echo "NOT OK: same-repo ser-a/ser-b overlapped at N=2"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-same-repo-serial-no-overlap"; PASS=$((PASS+1)); fi
+# 15c. cap respected: 3 queued across 3 repos, max concurrency == 2.
+mkdir -p "$TMP/svc-c"
+git init -q "$TMP/svc-c" 2>/dev/null
+git -C "$TMP/svc-c" config user.email "test@example.com"
+git -C "$TMP/svc-c" config user.name "test"
+git -C "$TMP/svc-c" config commit.gpgsign false
+printf 'x\n' >"$TMP/svc-c/file.txt"
+git -C "$TMP/svc-c" add -A
+git -C "$TMP/svc-c" commit -qm "init svc-c"
+printf 'svc-c|git@example.com:org/svc-c.git\n' >>"$TMP/scripts/workspace.conf"
+bash "$Q" enqueue --repo svc-a --ticket cap-a --lane build --task-class build --dir "$TMP/svc-a" --brief "cap A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket cap-b --lane build --task-class build --dir "$TMP/svc-b" --brief "cap B" >/dev/null
+bash "$Q" enqueue --repo svc-c --ticket cap-c --lane build --task-class build --dir "$TMP/svc-c" --brief "cap C" >/dev/null
+PUMP_EXEC_SLEEP=2 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-cap2" bash "$PUMP" --root "$TMP"
+for _t in "svc-a cap-a" "svc-b cap-b" "svc-c cap-c"; do
+  set -- $_t
+  [ "$(row_status "$1" "$2")" = "done" ] || { echo "NOT OK: $2 not done (got [$(row_status "$1" "$2")])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+done
+_maxconc="$(for _t in cap-a cap-b cap-c; do
+  printf '%s 1\n' "$(cat "$MARKS/$_t.start")"
+  printf '%s -1\n' "$(cat "$MARKS/$_t.end")"
+done | sort -n | awk '{ c += $2; if (c > m) m = c } END { print m + 0 }')"
+if [ "$_maxconc" = "2" ]; then echo "ok: pump-cap2-max-concurrency-2"; PASS=$((PASS+1)); else echo "NOT OK: max concurrency with 3 queued at N=2 was [$_maxconc] (want 2)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 15d. memory estimate admission: huge estimate + free shim reporting
+# 600MB available -> only the first worker spawns this drain, the
+# second ticket stays queued (never killed, just not spawned).
+printf '# LOCAL_WORKER_RAM_EST_MB=100000\n' >>"$TMP/scripts/workspace.conf"
+mkdir -p "$TMP/fakefree"
+cat >"$TMP/fakefree/free" <<'EOF'
+#!/usr/bin/env bash
+echo "Mem: 16384 0 0 0 0 600"
+EOF
+chmod +x "$TMP/fakefree/free"
+bash "$Q" enqueue --repo svc-a --ticket mempar-a --lane build --task-class build --dir "$TMP/svc-a" --brief "mem A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket mempar-b --lane build --task-class build --dir "$TMP/svc-b" --brief "mem B" >/dev/null
+PATH="$TMP/fakefree:$PATH" PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-mem-est" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a mempar-a)" = "done" ] || { echo "NOT OK: mempar-a not done (got [$(row_status svc-a mempar-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b mempar-b)" = "queued" ] || { echo "NOT OK: mempar-b should stay queued under huge RAM estimate (got [$(row_status svc-b mempar-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ -e "$MARKS/mempar-b.start" ]; then echo "NOT OK: mempar-b spawned despite memory admission"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-mem-est-only-first-spawns"; PASS=$((PASS+1)); fi
+sed -i '/^# LOCAL_WORKER_RAM_EST_MB=/d' "$TMP/scripts/workspace.conf"
+expect_pass "pump-mem-est-drain-leftover" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-b mempar-b)" = "done" ] || { echo "NOT OK: mempar-b leftover not drained (got [$(row_status svc-b mempar-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

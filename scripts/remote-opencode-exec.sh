@@ -193,6 +193,8 @@ case "$POLL_INTERVAL" in
   *) POLL_INTERVAL="$(normalize_decimal "$POLL_INTERVAL")" ;;
 esac
 LAST_PUSH_SID=""
+REMOTE_LOCK_FD=""
+REMOTE_SLOT_FD=""
 
 die() { echo "remote-opencode-exec: $*" >&2; exit "${2:-1}"; }
 
@@ -282,6 +284,11 @@ env:
                             to the lane file .variant; empty/missing omitted)
   OPENCODE_RUNNER_POLL_INTERVAL  wait-fallback poll seconds (default 3)
   OPENCODE_RUNNER_LOCK_DIR  per-repo lock dir (default $TMPDIR or /tmp)
+  OPENCODE_RUNNER_MAX_CONCURRENT  remote concurrency cap: unset = uncapped;
+                            integer >=1 caps concurrent fetch/run wrappers
+                            (slot lockfiles in OPENCODE_RUNNER_LOCK_DIR;
+                            over-cap refuses exit 1, never queues);
+                            0/negative/non-integer exits 64 fail-closed
   OPENCODE_EXEC_STATE       dispatch log + last-run state dir
                             (default <platform-root>/.opencode-exec)
 
@@ -416,6 +423,12 @@ notes:
     local git apply + local review commands. Never applies or merges itself.
   - Locks: one flock -n lock per repo (sanitized owner_repo) in
     OPENCODE_RUNNER_LOCK_DIR; second holder fails fast (exit 1).
+    Optional global cap OPENCODE_RUNNER_MAX_CONCURRENT=N (>=1;
+    unset = uncapped): after the per-repo lock succeeds, numbered
+    remote-slot-<i>.lock files (same lock dir) are tried in order;
+    over-cap refuses exit 1 'remote concurrency cap reached (N
+    active); retry'. No waiting/queueing in this runner. Invalid
+    cap values exit 64 before any session.
   - Logging: one TSV line per fetch/run in
     <state>/dispatch-log.tsv (columns ts_epoch ts_iso lane agent model
     variant ticket task_class reason) plus per-ticket last-run.txt.
@@ -447,15 +460,27 @@ auth_config() {
   printf 'user = "%s:%s"\n' "$RUNNER_USER" "$esc"
 }
 
+# FD discipline (mirror queue-pump.sh ~286: its supervisor spawn closes
+# PUMP_LOCK_FD in the child): close the repo/slot lock fds inside the
+# curl subshell before spawn, so a long-lived curl (wait POST bounded by
+# the remaining deadline) never inherits them and can never extend a
+# lock beyond this wrapper's life if the wrapper is killed. The closing
+# affects only that subshell; the parent keeps both fds for its lifetime.
+close_lock_fds_in_child() {
+  [ -n "${REMOTE_LOCK_FD:-}" ] && exec {REMOTE_LOCK_FD}>&-
+  [ -n "${REMOTE_SLOT_FD:-}" ] && exec {REMOTE_SLOT_FD}>&-
+  return 0
+}
+
 api_get() {
   local path="$1"
-  auth_config | curl -sS --fail --max-time 30 -K - "$BASE$path"
+  auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - "$BASE$path" )
 }
 
 api_post() {
   local path="$1" body="$2" timeout="${3:-60}"
   { auth_config; printf 'header = "Content-Type: application/json"\n'; } | \
-    curl -sS --fail --max-time "$timeout" -K - -d "$body" "$BASE$path"
+    ( close_lock_fds_in_child; curl -sS --fail --max-time "$timeout" -K - -d "$body" "$BASE$path" )
 }
 
 # Hard max session age (audit-p0 G6 / P0-4, E2): effective wait deadline is
@@ -1165,7 +1190,7 @@ cancel_form() {
     message="$(printf '%s' "$message" | jq -sRr @uri)"
     path="$path?message=$message"
   fi
-  auth_config | curl -sS --fail --max-time 30 -K - -X DELETE "$BASE$path" >/dev/null
+  auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - -X DELETE "$BASE$path" >/dev/null )
 }
 
 # Repo slug for lock files and last-run dirs. Same sanitization for both:
@@ -1192,6 +1217,56 @@ acquire_repo_lock() {
     echo "remote-opencode-exec: repo busy (lock $lockfile); failing fast" >&2
     exit 1
   fi
+}
+
+# Remote concurrency cap (audit-p0 B3 / IDEA-069): OPENCODE_RUNNER_MAX_
+# CONCURRENT unset/empty = uncapped (today behavior, per-repo lock only).
+# Integer >=1 activates numbered slot lockfiles remote-slot-<i>.lock
+# (i=1..N) in the same lock dir as the per-repo locks. 0/negative/
+# non-integer -> die 64 fail-closed (validated pre-session by callers,
+# and again at acquire). Over-cap refuses exit 1 with a cap message
+# distinct from repo-busy; NO waiting/queueing in this runner.
+remote_max_concurrent() { # prints normalized cap, empty when uncapped; 64 on invalid
+  local v="${OPENCODE_RUNNER_MAX_CONCURRENT:-}"
+  [ -n "$v" ] || return 0
+  case "$v" in
+    *[!0-9]*)
+      echo "remote-opencode-exec: invalid OPENCODE_RUNNER_MAX_CONCURRENT '$v' (want integer >=1, or unset for uncapped); refusing fail-closed" >&2
+      return 64 ;;
+  esac
+  v="$(normalize_decimal "$v")"
+  if [ "$v" -eq 0 ]; then
+    echo "remote-opencode-exec: invalid OPENCODE_RUNNER_MAX_CONCURRENT '$v' (want integer >=1, or unset for uncapped); refusing fail-closed" >&2
+    return 64
+  fi
+  printf '%s' "$v"
+}
+
+remote_slot_lock_file() { # <i>
+  local lockdir="${OPENCODE_RUNNER_LOCK_DIR:-${TMPDIR:-/tmp}}"
+  printf '%s/remote-slot-%s.lock' "$lockdir" "$1"
+}
+
+# Acquire AFTER the per-repo lock succeeds (never hold a slot while
+# failing repo-busy): try slots in order with flock -n on an fd held
+# for process life (same REMOTE_LOCK_FD pattern); first win holds.
+# Failed slot fds are closed before trying the next slot.
+acquire_remote_slot() {
+  local cap="" i=0 lockfile=""
+  cap="$(remote_max_concurrent)" || exit 64
+  [ -n "$cap" ] || return 0
+  need_cmd flock
+  for ((i = 1; i <= cap; i++)); do
+    lockfile="$(remote_slot_lock_file "$i")"
+    exec {REMOTE_SLOT_FD}> "$lockfile" || { echo "remote-opencode-exec: cannot open lock $lockfile" >&2; exit 1; }
+    if flock -n "$REMOTE_SLOT_FD"; then
+      return 0
+    fi
+    exec {REMOTE_SLOT_FD}>&-
+    REMOTE_SLOT_FD=""
+  done
+  echo "remote-opencode-exec: remote concurrency cap reached ($cap active); retry" >&2
+  exit 1
 }
 
 # Dispatch log + last-run state (same columns as opencode-exec.sh).
@@ -1346,9 +1421,9 @@ wait_session() {
 # /vcs/diff/raw, and mode=git are gone.
 fetch_diff() {
   local dir="$1"
-  auth_config | curl -sS --fail --max-time 30 -K - --get \
-    --data-urlencode "location[directory]=$dir" --data "mode=working" "$BASE/api/vcs/diff" \
-    | jq -r '.data[]? | .patch // empty'
+  auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - --get \
+    --data-urlencode "location[directory]=$dir" --data "mode=working" "$BASE/api/vcs/diff" ) \
+    | ( close_lock_fds_in_child; jq -r '.data[]? | .patch // empty' )
 }
 
 # Shared fetch body: create session at /workspace, set required model+variant,
@@ -1506,7 +1581,9 @@ cmd_fetch() {
   variant="$(resolve_variant "$variant_flag" "")"
   check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
   check_prompt_risk "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  remote_max_concurrent >/dev/null || exit 64
   acquire_repo_lock "$repo"
+  acquire_remote_slot
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
   local path sid out fetch_code=0
@@ -1632,7 +1709,9 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   check_prompt_risk "$full_prompt" || exit 64
   check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
   check_prompt_risk "Run fetch-repo $repo $ref and reply with printed directory" || exit 64
+  remote_max_concurrent >/dev/null || exit 64
   acquire_repo_lock "$repo"
+  acquire_remote_slot
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
   local out dir sid msg diff prep_code=0 wait_code=0
