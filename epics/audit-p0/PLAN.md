@@ -135,7 +135,7 @@ final PR left for owner merge.
 | A2 | P1-8 residue lint in offline suite: fails on internal hostnames, hard-coded `/usr/local/bin/dsh`, passwordless-sudo supervisor calls, and placeholder leftovers; replace sudo supervisor calls with a config-held service command; doctor refuses workspace with placeholders | S | 067 |
 | A3 | State-dir self-audit U14 (orphan locks, stale queue rows, unknown dispatch lanes; zero-token) as CHECKS row default-disabled + checker script/test | S | 007 |
 | A4 | Runtime-facts block injected at dispatch (queue depth/age, quota snapshot, endpoints, lane models) into brief context; queue depth+age digest facts (IDEA-008) only if naturally same block, else separate follow-up | S | 038 (+008?) |
-| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG fresh `[Unreleased]` (created by A1-A4 entries)→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
+| F3 | Final: VERSION 0.3.0→0.4.0, CHANGELOG fresh `[Unreleased]` (A1-A4 + B1-B8 entries)→`[0.4.0]` promote, fresh epic→main PR (owner merges + tags) | S | — |
 
 Deferred after Batch A (P1 core, separate decision): P1-1 hooks, P1-3
 env-as-data, P1-4 scope matcher, P1-5 ledger rotation (after A3),
@@ -148,18 +148,27 @@ P1-10/IDEA-050 (owner-gated conflict, recorded), P1-13 (speculative).
 Owner directive: proceed Batch B, skip P1-1 (in-harness hooks) for now.
 Same workflow: feature PRs into `epic/audit-p0`, standing reviewer
 (ponytail-review format) per step, concerns to Qwen session. F3 above
-now executes after B7 (VERSION 0.4.0).
+now executes after B8 (VERSION 0.4.0).
 
 | # | Step | Size | INDEX |
 |---|---|---|---|
-| B1 | P1-3 env files parsed as data (no sourcing; command-substitution rejected) in conf-lib + ticket_lib; secret registry encrypted at rest (Qwen-consulted scheme) | M | 064 |
+| B1 | P1-3 env files parsed as data: shared parser in conf-lib (shell) + ticket_lib (python) replacing EVERY sourcing site (opencode-exec gh-agent.env, remote-opencode-exec opencode-runner.env, gh-agent.sh, token-scope-check.sh); command-substitution/bad lines rejected fail-closed; secret registry encrypted at rest (Qwen-consulted scheme) | M | 064 |
 | B2 | P1-4 single-pass scope matcher (one python process for whole file list; 3000-file cap retained fail-closed) | S/M | 065 |
 | B3 | P1-12 remote concurrency cap + configurable local workers (default 1; ADR-009-compatible) | S/M | 069 |
-| B4 | P1-11 ruff+pytest in offline suite/CI; failed sends exit nonzero + counted (ticket.py/tickets_remind.py) | M | 015 |
+| B4 | P1-11 ruff+pytest in offline suite/CI; failed sends exit nonzero + counted (ticket.py/tickets_remind.py) — both halves close on landing (IDEA-015 M7 + IDEA-068 E5; Start-next updated) | M | 015, 068 |
 | B5 | P1-7 one routing configuration file; ROUTING.md table generated; drift check; hard-coded slugs removed from scripts | M | 014 |
 | B6 | P1-6 remote runner split (API library + push flow + maintenance flow; test file split same seams) | L | 013 |
-| B7 | P1-9 per-repository verify/release commands (workspace.conf-configured, consumed by preflight/release guards) | M | 033-adjacent |
+| B7 | P1-9 per-repository verify/release commands (workspace.conf-configured, consumed by preflight/release guards); IDEA-033 narrowed on landing to remaining setup/teardown hooks half (stays open) | M | 033 (narrow) |
 | B8 | P1-5 ledger rotation + ticket index (size-based rotation; lane checks read index) | M | 066 |
 
 Skipped this epic: P1-1 hooks (owner: for now), P1-10/IDEA-050 (owner-gated
 conflict stands), P1-13 (speculative second seat).
+
+Acceptance per brief §4.2 verbatim, incl.: B1 env substitution rejected;
+B2 3,000-file PR classified by one interpreter start; B3 burst of queued
+tasks runs at the configured limit (+ memory check per IDEA-069); B4 lint
+and tests run in CI, failed reminder/resend ends nonzero with count line;
+B6 no production script above 600 lines; B7 a Python repository passes
+preflight and release guard with its own commands. F3 row above updates:
+its `[Unreleased]` is created by A1-A4 + B1-B8 entries and promotes to
+`[0.4.0]`.
