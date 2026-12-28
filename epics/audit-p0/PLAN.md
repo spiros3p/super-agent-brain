@@ -1,7 +1,8 @@
 # Epic: AGPL + commercial license, then GLM audit P0
 
-Status: phase 1 + glm5.4 extension merged (PR #61, PR #69; v0.3.0 tagged);
-Extension 2 Batch A (A1-A4 + F3) in flight on this branch.
+Status: complete pending owner merge + tag (phase 1 PR #61 v0.2.0; extension
+PR #69 v0.3.0; Batch A+B1-B8 landed; VERSION 0.4.0 + CHANGELOG promoted;
+final whole-epic ponytail-review round before handoff).
 Branch: `epic/audit-p0`. Feature branches PR into this branch; final
 epic→main PR left for owner review + merge. Agent never merges epic→main.
 Tagging: owner-gated per `docs/RELEASING.md` (v0.4.0 at F3, after owner merges).

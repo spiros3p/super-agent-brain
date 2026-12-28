@@ -4,7 +4,7 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-28
 
 ### Added
 
