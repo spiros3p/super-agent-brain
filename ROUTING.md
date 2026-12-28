@@ -2,6 +2,8 @@
 
 > **Default rule: predictable cost, zero surprise API spend.** Default template uses OpenCode Go Plus, free OpenCode Zen, free NVIDIA NIM endpoints. During `SETUP.md`, keep defaults or customize harnesses, providers, per-lane models.
 
+> **Routing config single home**: `routing.json` (repo root) holds the orchestrator slug, verified-minimal model, flagship patterns, allowed providers, `thinking_variant_models` (required non-empty arrays: `flagship_models`, `allowed_providers`, `thinking_variant_models`) and the free smoke exception. Scripts read it (one jq if present, else python3, call per process; no fallback defaults); `scripts/check-model-routing.sh` fails closed when it is missing/malformed. The routing table below is generated — regenerate with `bash scripts/generate-routing-table.sh --write` after editing lane files or `routing.json`.
+
 ## Seats (Harnesses)
 
 - **Orchestrator seat (default: `dsh` (DeepSeek Harness))** - web/tui session at platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
@@ -17,6 +19,7 @@
 
 ## Routing table
 
+<!-- BEGIN GENERATED ROUTING TABLE -->
 | Role | Seat / agent | Default | Fallback 1 | Fallback 2 / terminal |
 |---|---|---|---|---|
 | Orchestrator loop | dsh | `opencode-go/deepseek-v4.1-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` high | queue |
@@ -29,6 +32,7 @@
 | Architect | opencode `build` | `opencode-go/kimi-k3.2-flash` max | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 | Review | opencode `plan` | `opencode-go/glm-5.3-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
+<!-- END GENERATED ROUTING TABLE -->
 
 **Smoke lane**: `opencode/models/smoke.json` is zero-cost free-Zen `plan` lane (`opencode/deepseek-v4.1-flash-free`, high) for setup/boot checks. New scope runs `smoke` first, then batch with `--batch`.
 

@@ -14,10 +14,12 @@ trap cleanup EXIT INT TERM
 mkdir -p "$TMP/opencode/models" "$TMP/dsh/models" "$TMP/scripts"
 reset() {
   cp "$ROOT/ROUTING.md" "$TMP/ROUTING.md"
+  cp "$ROOT/routing.json" "$TMP/routing.json"
   rm -f "$TMP"/opencode/models/*.json
   cp "$ROOT"/opencode/models/*.json "$TMP/opencode/models/"
   cp "$ROOT"/dsh/models/*.yml "$TMP/dsh/models/"
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
+  cp "$HERE/generate-routing-table.sh" "$TMP/scripts/generate-routing-table.sh"
   cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
   cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
   rm -f "$TMP/scripts/workspace.conf"
@@ -141,6 +143,8 @@ mv "$TMP/glm-r.json" "$TMP/opencode/models/review.json"
 expect_fail "glm-same-family" "same family as the builder (glm)"
 
 # 7. a future dsh-seat row must not fail as an unknown opencode role.
+#    (audit-p0 B5: the table is generated, so a hand-inserted row now fails
+#    the generated-table drift check instead — expected, by design.)
 python3 - "$TMP/ROUTING.md" <<'PY'
 import sys
 
@@ -153,9 +157,11 @@ last = max(n for n in range(head + 1, end) if lines[n].startswith("|"))
 lines.insert(last + 1, row)
 open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
-expect_ok "dsh-seat-row" "model routing OK"
+expect_fail "dsh-seat-row" "routing table drift" "first difference"
 
-# 8. extra column before Default: header-driven lookup still hits the right cells.
+# 8. extra column before Default: header-driven lookup still hits the right
+#    cells semantically, but the generated format is fixed now, so the
+#    committed section drifts from generator output (audit-p0 B5).
 python3 - "$TMP/ROUTING.md" <<'PY'
 import sys
 
@@ -175,7 +181,7 @@ for n in range(head + 1, end):
     lines[n] = "| " + " | ".join(c) + " |"
 open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 PY
-expect_ok "extra-notes-column" "model routing OK"
+expect_fail "extra-notes-column" "routing table drift" "first difference"
 
 # 9. custom provider via workspace.conf ALLOWED_PROVIDERS.
 printf '# ALLOWED_PROVIDERS=acme\n' >"$TMP/scripts/workspace.conf"
@@ -247,6 +253,156 @@ if [ "$probe_rc" -ne 0 ] && printf '%s' "$probe_out" | grep -qF "probe: provider
   echo "ok: allow-network-closed-probe-fails-opencode"; PASS=$((PASS+1))
 else
   echo "NOT OK: allow-network-closed-probe-fails-opencode (rc=$probe_rc): $probe_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 15. missing routing.json fails closed (checker gate, exit 1).
+rm -f "$TMP/routing.json"
+expect_fail "routing-json-missing" "routing.json" "missing or malformed"
+
+# 16. malformed routing.json fails closed.
+printf 'not json at all\n' >"$TMP/routing.json"
+expect_fail "routing-json-malformed" "routing.json" "missing or malformed"
+
+# 17. routing.json orchestrator drift vs dsh orchestrator.yml fails.
+jq '.orchestrator.model = "other-model"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-orchestrator-drift" "routing.json orchestrator model" "does not match dsh/models/orchestrator.yml"
+
+# 17b. routing.json orchestrator variant drift vs dsh reasoningEffort fails,
+# naming both values.
+jq '.orchestrator.variant = "low"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-variant-drift" "orchestrator variant (low)" "reasoningEffort (high)"
+
+# 17c. missing-config schema cases (no hard-coded fallback exists any
+# more): empty required array and string-typed array both fail closed.
+jq '.thinking_variant_models = []' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-empty-thinking-array" "routing.json" "missing or malformed"
+jq '.allowed_providers = "opencode-go"' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "routing-json-string-providers" "routing.json" "missing or malformed"
+# No fallback literals may remain in the lib (routing.json is the only home).
+if grep -q '_DR_FB_' "$TMP/scripts/dispatch-rules.sh"; then
+  echo "NOT OK: no-fallback-literals (_DR_FB_ present in dispatch-rules.sh)"; FAIL_COUNT=$((FAIL_COUNT+1))
+else
+  echo "ok: no-fallback-literals"; PASS=$((PASS+1))
+fi
+reset
+
+# 17d. thinking-variant rule follows routing.json thinking_variant_models:
+# adding the build lane model to the list makes its non-thinking variant fail.
+jq '.thinking_variant_models = ["minimax-m3.1-flash", "muse-ember-1.1"]' "$TMP/routing.json" >"$TMP/rc.json"
+mv "$TMP/rc.json" "$TMP/routing.json"
+expect_fail "thinking-rule-follows-config" "build.json" "muse-ember-1.1" "must be thinking"
+
+# 17e. ROUTING_JSON override: the checker's profile invariant reads the
+# resolved override config, not the literal routing.json (altered
+# minimal_profile_model mismatches every ROUTING.md profile row).
+jq '.minimal_profile_model = "opencode-go/override-minimal-model"' "$TMP/routing.json" >"$TMP/override-routing.json"
+ov_rc=0
+ov_out="$(ROUTING_JSON="$TMP/override-routing.json" bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || ov_rc=$?
+if [ "$ov_rc" -ne 0 ] && printf '%s' "$ov_out" | grep -qF "Minimal model must be opencode-go/override-minimal-model"; then
+  echo "ok: routing-json-override-profile"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-json-override-profile (rc=$ov_rc): $ov_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 17f. generator ROUTING_JSON override: emitted orchestrator row comes from
+# the override config.
+jq '.orchestrator.model = "alt-orch-model"' "$TMP/routing.json" >"$TMP/gen-override.json"
+gen_out="$(ROUTING_JSON="$TMP/gen-override.json" bash "$TMP/scripts/generate-routing-table.sh" 2>/dev/null)" || gen_out=""
+if printf '%s' "$gen_out" | grep -qF 'Orchestrator loop | dsh | `opencode-go/alt-orch-model`'; then
+  echo "ok: generator-routing-json-override"; PASS=$((PASS+1))
+else
+  echo "NOT OK: generator-routing-json-override: $gen_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 17g. schema validation parity: malformed types (string flagship_models,
+# numeric orchestrator provider) fail dr_routing_config_ok with rc 1 under
+# BOTH the jq path and a python-only restricted PATH; a good config passes
+# both (positive control for the restricted PATH).
+jq '.flagship_models = "gemini-4-argon"' "$ROOT/routing.json" >"$TMP/bad-flagship.json"
+jq '.orchestrator.provider = 42' "$ROOT/routing.json" >"$TMP/bad-provider.json"
+NOPY="$TMP/nopy-bin"; mkdir -p "$NOPY"
+for t in python3 dirname; do ln -s "$(command -v "$t")" "$NOPY/$t"; done
+_schema_rc() { # <cfg> <jq|python>
+  local cfg="$1" mode="$2" rc=0
+  if [ "$mode" = "jq" ]; then
+    ROUTING_JSON="$cfg" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+  else
+    ROUTING_JSON="$cfg" PATH="$NOPY" "$(command -v bash)" -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+  fi
+  printf '%s' "$rc"
+}
+_good_jq="$(_schema_rc "$TMP/routing.json" jq)"
+_good_py="$(_schema_rc "$TMP/routing.json" python)"
+_flag_jq="$(_schema_rc "$TMP/bad-flagship.json" jq)"
+_flag_py="$(_schema_rc "$TMP/bad-flagship.json" python)"
+_prov_jq="$(_schema_rc "$TMP/bad-provider.json" jq)"
+_prov_py="$(_schema_rc "$TMP/bad-provider.json" python)"
+if [ "$_good_jq" = "0" ] && [ "$_good_py" = "0" ] && [ "$_flag_jq" = "1" ] && [ "$_flag_py" = "1" ] && [ "$_prov_jq" = "1" ] && [ "$_prov_py" = "1" ]; then
+  echo "ok: routing-schema-parity-jq-python"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-schema-parity-jq-python (good jq=$_good_jq py=$_good_py; flagship jq=$_flag_jq py=$_flag_py; provider jq=$_prov_jq py=$_prov_py)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 18. hand-edited committed table section drifts from generated table.
+sed -i 's#| Build | opencode `build` | `opencode-go/muse-ember-1.1` high |#| Build | opencode `build` | `opencode-go/muse-spark-1.3-contributor` high |#' "$TMP/ROUTING.md"
+expect_fail "generated-table-drift" "routing table drift" "first difference"
+
+# 19. lib-level: getters follow routing.json (ROUTING_JSON seam); pr-create /
+# opencode-exec resolution flows through these getters.
+jq '.orchestrator.model = "alt-model" | .flagship_models = ["alt-flagship"]' "$ROOT/routing.json" >"$TMP/alt-routing.json"
+_alt_model="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_alt_flag="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/Alt-Flagship-X"' _ "$TMP/scripts" 2>/dev/null)"
+_alt_ok=0
+ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null && _alt_ok=1
+if [ "$_alt_model" = "opencode-go/alt-model" ] && [ "$_alt_flag" = "1" ] && [ "$_alt_ok" = "1" ]; then
+  echo "ok: routing-getters-follow-config"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-getters-follow-config (model='$_alt_model' flag='$_alt_flag' ok=$_alt_ok)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# 19b. lib-level missing config (no fallback): getters return empty,
+# dr_needs_reason with an empty flagship list triggers only for architect
+# lanes (documented tradeoff), config_ok reports failure (checker gate).
+_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_fb_smoke="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_smoke_model' _ "$TMP/scripts" 2>/dev/null)"
+_fb_flag="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/gemini-4-argon"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_arch="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason architect "opencode-go/kimi-k3.2-flash"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_ok=1
+ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || _fb_ok=0
+if [ -z "$_fb_out" ] && [ -z "$_fb_smoke" ] && [ "$_fb_flag" = "0" ] && [ "$_fb_arch" = "1" ] && [ "$_fb_ok" = "0" ]; then
+  echo "ok: routing-missing-config-empty"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-missing-config-empty (out='$_fb_out' smoke='$_fb_smoke' flag='$_fb_flag' arch='$_fb_arch' ok=$_fb_ok)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+
+# 19c. spawn budget: one clean checker run validates/loads routing.json
+# once per process (cached getters) plus one jq per lane file, so total
+# jq+python3 starts stay well under the bound (was 243 starts pre-cache).
+SHIMBIN="$TMP/shim-bin"; mkdir -p "$SHIMBIN"
+: >"$TMP/shim-count.log"
+for _t in jq python3; do
+  _real="$(command -v "$_t")"
+  printf '#!/bin/sh\necho "%s" >>"%s"\nexec "%s" "$@"\n' "$_t" "$TMP/shim-count.log" "$_real" >"$SHIMBIN/$_t"
+  chmod +x "$SHIMBIN/$_t"
+done
+_shim_rc=0
+PATH="$SHIMBIN:$PATH" bash "$TMP/scripts/check-model-routing.sh" >"$TMP/shim.out" 2>"$TMP/shim.err" || _shim_rc=$?
+_shim_n="$(wc -l <"$TMP/shim-count.log" | tr -d ' ')"
+_shim_jq="$(grep -c '^jq$' "$TMP/shim-count.log" || true)"
+_shim_py="$(grep -c '^python3$' "$TMP/shim-count.log" || true)"
+if [ "$_shim_rc" -eq 0 ] && [ "$_shim_n" -gt 0 ] && [ "$_shim_n" -le 60 ]; then
+  echo "ok: routing-spawn-budget (starts=$_shim_n jq=$_shim_jq python3=$_shim_py <= 60)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: routing-spawn-budget (rc=$_shim_rc starts=$_shim_n jq=$_shim_jq python3=$_shim_py)"; cat "$TMP/shim.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 reset
 

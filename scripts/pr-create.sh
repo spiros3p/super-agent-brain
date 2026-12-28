@@ -20,6 +20,8 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 . "$ROOT/brain-builder-scope.sh"
 # shellcheck disable=SC1091
 . "$ROOT/role-scope.sh"
+# shellcheck source=dispatch-rules.sh
+. "$ROOT/dispatch-rules.sh"
 REPO=""; BASE=""; HEAD=""; TITLE=""; BODY=""; REVIEWER="${PR_REVIEWER:-none yet}"; DSH_MODEL=""; DSH_REQ=0
 ROLE="${OPENCODE_ROLE:-build}"; ROLE_SET=0
 [ -n "${OPENCODE_ROLE:-}" ] && ROLE_SET=1
@@ -56,10 +58,35 @@ ORCH_YML="$ROOT/../dsh/models/orchestrator.yml"
 DEF_PROV="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
 DEF_MOD="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
 DEF_EFF="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$ORCH_YML" 2>/dev/null | head -n1 || true)"
-ORCH_MODEL="${OPENCODE_ORCHESTRATOR_MODEL:-${DEF_PROV:+ $DEF_PROV/$DEF_MOD}}"
+# Orchestrator slug resolution: env > routing.json (single home) > dsh
+# orchestrator.yml > built-in fallback via dispatch-rules.sh getter
+# (fallback mirrors routing.json). Raw reads distinguish config-absent
+# (fall through to yml) from config-present.
+_dr_routing_raw '.orchestrator.provider // ""' '(d.get("orchestrator") or {}).get("provider") or ""'
+_RP="$_DR_ROUTING_VALUE"
+_dr_routing_raw '.orchestrator.model // ""' '(d.get("orchestrator") or {}).get("model") or ""'
+_RM="$_DR_ROUTING_VALUE"
+_dr_routing_raw '.orchestrator.variant // ""' '(d.get("orchestrator") or {}).get("variant") or ""'
+_RV="$_DR_ROUTING_VALUE"
+_CFG_MODEL=""
+if [ -n "$_RP" ] && [ -n "$_RM" ]; then
+  _CFG_MODEL="$_RP/$_RM"
+fi
+ORCH_MODEL="${OPENCODE_ORCHESTRATOR_MODEL:-$_CFG_MODEL}"
 ORCH_MODEL="${ORCH_MODEL# }"
-ORCH_MODEL="${ORCH_MODEL:-opencode-go/deepseek-v4.1-flash}"
-ORCH_VARIANT="${OPENCODE_ORCHESTRATOR_VARIANT:-${DEF_EFF:-high}}"
+if [ -z "$ORCH_MODEL" ] && [ -n "$DEF_PROV" ] && [ -n "$DEF_MOD" ]; then
+  ORCH_MODEL="$DEF_PROV/$DEF_MOD"
+fi
+ORCH_MODEL="${ORCH_MODEL:-$(dr_routing_orchestrator_model)}"
+if [ -n "${OPENCODE_ORCHESTRATOR_VARIANT:-}" ]; then
+  ORCH_VARIANT="$OPENCODE_ORCHESTRATOR_VARIANT"
+elif [ -n "$_RV" ]; then
+  ORCH_VARIANT="$_RV"
+elif [ -n "$DEF_EFF" ]; then
+  ORCH_VARIANT="$DEF_EFF"
+else
+  ORCH_VARIANT="$(dr_routing_orchestrator_variant)"
+fi
 TICKET="${OPENCODE_TICKET:-${PR_TICKET:-}}"
 
 dsh_scope_check() { # <base>: fail closed unless HEAD-vs-origin/<base> files are all brain markdown

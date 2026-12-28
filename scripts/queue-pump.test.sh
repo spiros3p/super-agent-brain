@@ -23,6 +23,7 @@ cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
 cp "$HERE/stuck-detect.sh" "$TMP/scripts/stuck-detect.sh"
 cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
 cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
+cp "$HERE/../routing.json" "$TMP/routing.json"
 cp "$HERE/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
@@ -208,6 +209,7 @@ grep -q -- "--dir $TMP/svc-b" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec never ran
 SP="$TMP/space root"
 mkdir -p "$SP/opencode" "$SP/svcspace"
 cp -a "$TMP/scripts" "$SP/scripts"
+cp "$TMP/routing.json" "$SP/routing.json"
 cp -a "$TMP/opencode/models" "$SP/opencode/models"
 printf 'svcspace|git@example.com:org/svc-space.git\n' >"$SP/scripts/workspace.conf"
 git init -q "$SP/svcspace" 2>/dev/null

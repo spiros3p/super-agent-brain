@@ -57,7 +57,8 @@ options:
   --session-id <id>       resume an existing opencode session
   --title <text>          session title
   --architect-reason <text> required for --lane architect or any resolved
-                          model containing gemini-4-argon (any lane):
+                          model matching a flagship pattern in
+                          routing.json flagship_models (any lane):
                           the build blocker that justifies the flagship lane
   --flagship-reason <text> alias for --architect-reason (same guard)
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
@@ -529,13 +530,14 @@ dr_model_shape_ok "opencode-exec:" exec "$LANE" "$MODEL" || exit 64
 dr_variant_hash_ok "opencode-exec:" "$VARIANT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
 dr_model_provider_ok "opencode-exec:" exec "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
-# Incident 2026-11-19: architect (gemini-4-argon) was used for routine build,
-# config, research, and review-fix work. Guard the RESOLVED model, not just
-# the lane: --lane architect OR any resolved model containing gemini-4-argon
-# (any lane, including planning) requires a reason.
+# Incident 2026-11-19: the flagship/architect model was used for routine
+# build, config, research, and review-fix work. Guard the RESOLVED model,
+# not just the lane: --lane architect OR any resolved model matching a
+# routing.json flagship_models pattern (any lane, incl. planning) needs a
+# reason.
 # Task-class/lane pairing + flagship guard come from dispatch-rules.sh.
-# Incident 2026-11-19: review stays a separate lane/agent, and architect
-# (gemini-4-argon) is guarded on the RESOLVED model, not just the lane.
+# Incident 2026-11-19: review stays a separate lane/agent, and architect is
+# guarded on the RESOLVED model, not just the lane.
 # Call order preserves this wrapper's historical check sequence (incl. the
 # exec-only Scope: and TSV-safety checks interleaved here).
 dr_task_class_ok "opencode-exec:" "$TASK_CLASS" || exit 64
@@ -791,8 +793,12 @@ export OPENCODE_AGENT="$AGENT"
 export OPENCODE_MODEL="$MODEL"
 export OPENCODE_VARIANT="${VARIANT:--}"
 export OPENCODE_TICKET="$TICKET"
-export OPENCODE_ORCHESTRATOR_MODEL="opencode-go/deepseek-v4.1-flash"
-export OPENCODE_ORCHESTRATOR_VARIANT="high"
+# Orchestrator slug/variant from routing.json (single home; dispatch-rules.sh
+# getters degrade to built-in fallback defaults mirroring routing.json).
+OPENCODE_ORCHESTRATOR_MODEL="$(dr_routing_orchestrator_model)"
+export OPENCODE_ORCHESTRATOR_MODEL
+OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"
+export OPENCODE_ORCHESTRATOR_VARIANT
 
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
   "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
