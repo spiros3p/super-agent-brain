@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from ticket_lib import (
-    ATHENS, locked, make_envelope, now, read_rows, send, stamp,
-    blank_dash, write_rows,
+    ATHENS, SendFailures, locked, make_envelope, now, read_rows, send,
+    send_counted, stamp, blank_dash, write_rows,
 )
 
 
@@ -32,13 +32,15 @@ def main() -> None:
     with locked():
         rows = read_rows()
 
+    failures = SendFailures()
     for row in rows:
         status = row["Status"]
         if status == "unsent":
-            try:
-                data = send(envelope_for(row, reminder=False))
-            except Exception as exc:
-                print(f"{row['Ticket']} still unsent: {exc}")
+            data = send_counted(
+                lambda row=row: envelope_for(row, reminder=False),
+                send, failures, row.get("Ticket", "?"), "still unsent",
+            )
+            if data is None:
                 continue
             with locked():
                 current = read_rows()
@@ -69,10 +71,10 @@ def main() -> None:
             print(f"{row['Ticket']} stale")
             continue
         if age >= timedelta(hours=24) and row["Reminded"] == "-":
-            try:
-                send(envelope_for(row, reminder=True))
-            except Exception as exc:
-                print(f"{row['Ticket']} reminder failed: {exc}")
+            if send_counted(
+                lambda row=row: envelope_for(row, reminder=True),
+                send, failures, row.get("Ticket", "?"), "reminder failed",
+            ) is None:
                 continue
             with locked():
                 current = read_rows()
@@ -82,6 +84,10 @@ def main() -> None:
                         break
                 write_rows(current)
             print(f"{row['Ticket']} reminded")
+
+    print(failures.summary())
+    if failures.total:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

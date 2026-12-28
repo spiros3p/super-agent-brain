@@ -51,8 +51,10 @@
 | `check-pr-provenance.sh` | Audit merged PR footers (`--last N <owner/repo>`), fail-closed builder/path/role scope |
 | `pr-notify.sh` | Record/send `ACTION` ticket w/ PR URL, 2–3 review-context lines |
 | `gh-agent.sh` | Run `gh` as dedicated agent identity from `~/.config/<workspace-slug>/gh-agent.env` |
-| `ticket.sh` / `ticket.py` | Create/send/reply/close/list tickets in `TICKETS.json` |
-| `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder open tickets, mark 72h `stale` |
+| `ticket.sh` / `ticket.py` | Create/send/reply/close/list tickets in `TICKETS.json`; `retry` resend failures counted by class (`sends failed=N (transport=T data=D)` summary), exit 1 iff any failed (audit-p0 B4) |
+| `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder open tickets, mark 72h `stale`; failed unsent/resend + reminder sends counted by class (same summary line), exit 1 iff any failed (audit-p0 B4) |
+| `../pyproject.toml` | Root tool-only Python config: ruff (`line-length=120`, lint `select=["E","F"]`, baseline-minimal) + pytest `testpaths=["scripts/tests"]`; no `[build-system]`/`[project]` (scripts are loose modules) |
+| `tests/test_ticket_lib.py` | Offline pytest suite: `load_env` parity vs shared `env-fixtures/` (substitution/backtick/bad-key rejection, duplicate last-wins, quote strip), reminder pure helpers (`parse_opened`/`envelope_for`), send-failure classification/counting + nonzero exits (stubbed send, no network); `tests/conftest.py` puts `scripts/` on `sys.path` |
 | `tickets-remind.test.sh` | Offline tests for `tickets_remind.py` (unsent→open, idempotent 24h reminder, 72h stale, answered/closed untouched; stubbed send) |
 | `auto-merge-deps.sh` | Gate/auto-merge qualifying patch-only dependency PRs on `dev` (dry-run default; `--apply` merge via `pr-merge.sh`; patch-only proven PR diff, dep files only) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older 72h (dry-run default; `--apply` closes) |
@@ -66,7 +68,7 @@
 | `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
 | `sabo` | SABO (Super Agent Brain Orchestrating Platform) front-door wrapper only — `version` prints `VERSION`, `init`/`doctor`/`demo` exec `scripts/<name>.sh` with verbatim arg passthrough, `help`/`-h`/`--help` usage; no logic, no installer (clone-local `./scripts/sabo`, optional symlink `ln -s <clone>/scripts/sabo ~/bin/sabo`); symlink-safe ROOT via `readlink -f` |
 | `sabo.test.sh` | Offline tests for `sabo` (version == `VERSION`, help strings, no-args/unknown exit 2, `doctor --json` passthrough parse, `init --dry-run` plan markers, symlink `version`) |
-| `run-tests.sh` | Run full offline deterministic suite (zero API keys/network); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` |
+| `run-tests.sh` | Run full offline deterministic suite (zero API keys/network) + Python parity (`ruff check scripts`, `pytest -q` on `scripts/tests`) only when binaries present (skip-with-note when absent; S8 timeout wrapper applies); wired CI `.github/workflows/offline-suite.yml` PRs/pushes `main`/`dev` (CI installs pinned `ruff==0.17.8`/`pytest==9.2.0` and runs parity before the suite) |
 | `generate-suite-list.sh` | Emit generated offline-suite table (same discovery as `run-tests.sh`: explicit `check-model-routing.sh` + `scripts/*.test.sh` `scripts/test-*.sh` `scripts/tests/test-*.sh` globs; purpose = first sentence of joined first 3 header comment lines, fallback basename); stdout = section, `--write` replaces between `<!-- BEGIN GENERATED SUITES -->`/`<!-- END GENERATED SUITES -->` in this file |
 | `generate-suite-list.test.sh` | Offline drift guard for `generate-suite-list.sh` (committed section == generator output, `--write` round-trip, unknown-arg/empty-discovery fail loud) |
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
