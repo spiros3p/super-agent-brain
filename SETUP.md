@@ -42,7 +42,7 @@ Follow script phase by phase.
      - **Orchestrator Harness**: `dsh` (DeepSeek Harness, launched via `scripts/dsh-orchestrator.sh`)
      - **Executor Harness**: `opencode` (isolated per-ticket CLI execution via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
      - **Default Providers**: per `ROUTING.md` intro (`opencode-go`, free `opencode` Zen, free `nvidia` NIM by default).
-     - **Default Per-Lane Model Table**: `ROUTING.md` §Routing table (single home — present it to the user; do not copy here). Orchestrator loop seat/fallback: `ROUTING.md` §Seats + `dsh/models/orchestrator.yml`.
+     - **Default Per-Lane Model Table**: `ROUTING.md` §Routing table + §Seats (single home — present, do not copy).
    - Ask user:
      > *"Do you want to use our default harnesses (`dsh` orchestrator + `opencode` executor) and default model routing table, or customize any harness, provider, or per-lane model?"*
 6. **Apply harness and model choices**:
@@ -57,11 +57,11 @@ Follow script phase by phase.
 
 ## Phase 3 - Platform Mission & Business Invariants
 
-7. **Fill `BUSINESS.md` and `GLOSSARY.md`**:
+7. **Fill `BUSINESS.md` (incl. §Vocabulary)**:
    - Draft concise summary platform purpose from child repos `README.md`, ask user confirm/refine:
      1. Core mission, target users/customers, and revenue/value model.
      2. 2–3 hard business invariants that no agent output may ever violate.
-     3. Key domain terms for `GLOSSARY.md`.
+     3. Key domain terms for `BUSINESS.md` §Vocabulary.
 
 
 ---
@@ -69,18 +69,15 @@ Follow script phase by phase.
 ## Phase 4 - Autonomy, Check Catalog & Optional Integrations
 
 8. **Autonomy confirmation (`AUTONOMY.md`)**:
-   - Recommend `L2-dev` (autonomous merge to `dev` after CI green + cross-family review + zero never-list items) for repos with `dev` branch + dev CI/deploy workflow, `L1` (open PRs only; human merges) for all other repos.
-   - Show 9 never-list items in `AUTONOMY.md` (DB migrations, infra/DNS, billing, GDPR/PII, mass sends, business invariants, `AUTONOMY.md` self-edits, prod merges/deploys, secrets), ask user want add project-specific items.
+   - Recommend per `AUTONOMY.md` §L2-dev policy (single home): `L2-dev` for repos with `dev` branch + dev CI/deploy, `L1` otherwise. Show `AUTONOMY.md` §The never-list; ask user want add project-specific items.
 9. **Check catalog (`CHECKS.md`)**:
-   - Present upkeep (`U1–U13`) + proactive (`P1–P8`) check groups.
-   - Recommend enable zero-token governance checks `U10` (lane dispatch audit), `U11` (review provenance audit), `U13` (per-repo queue pump), leave rest `disabled` until needed. Ask which checks enable now.
+   - Present `CHECKS.md` upkeep (`U1–U13`) + proactive (`P1–P8`) groups (single home). Recommend `U10`, `U11`, `U13`; leave rest `disabled`. Ask which enable now.
    - Website forks: present recommended checks subset `U1`, `U5`, `U6`, `U8`, `U12`, `U13` - all `disabled` default. Record choice in fork.
 10. **Optional integrations**:
     - Ask if the user wants to enable any optional integrations:
-      - Outbound notifications (`COMMS.md` / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` + `NOTIFY_TOKEN` in `~/.config/<workspace-slug>/agent.env`, or Windmill via the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env`)
+      - Outbound notifications (`OPERATIONS.md` §Comms & ticket index / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` + `NOTIFY_TOKEN` in `~/.config/<workspace-slug>/agent.env`, or Windmill via the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env`)
       - Remote opencode build runner (`.agents/tools/REMOTE_RUNNER.md`)
-      - Local SearXNG MCP web search (`.agents/tools/SEARXNG.md`)
-      - Google Search Console CLI (`.agents/tools/GSC.md`)
+      - Local SearXNG MCP web search / Google Search Console CLI (`.agents/tools/INTEGRATIONS.md`)
 
 
 ---
@@ -90,7 +87,7 @@ Follow script phase by phase.
 11. **Write all workspace files**:
     - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); for each non-Node repo also declare `# VERIFY_CMD_<SLUG>=<command>` / `# RELEASE_CMD_<SLUG>=<command>` (slug = dir basename uppercased, non-alnum→`_`) so `scripts/executor-preflight.sh` and `scripts/release-guard.sh` run the repo's own commands instead of npm/`package.json` defaults.
     - Update `.gitignore` to ignore every child repo directory at the workspace root.
-    - Populate `AGENTS.md`, `INIT.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `GLOSSARY.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled FILL markers remain in active sections (doctor.sh `placeholders` check).
+    - Populate `AGENTS.md`, `INIT.md`, `PLATFORM.md` (§Service index, §Current state and orchestration topology), `BUSINESS.md` (incl. §Vocabulary), `OPERATIONS.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled FILL markers remain in active sections (doctor.sh `placeholders` check).
     - Initialize `TICKETS.json` from `TICKETS.example.json` (verify `git check-ignore TICKETS.json` succeeds).
 12. **Child repository skill onboarding (optional, recommended)**:
     - If `~/.agents/SKILL_DIRECTORY.md` is present, offer to run `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md` on each child repository that lacks an `AGENTS.md` managed skills section.

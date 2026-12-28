@@ -365,7 +365,8 @@ p_check "AGENTS.md" 0
 p_check "README.md" 0
 p_check "ORCHESTRATOR.md" 0
 p_check "DECISIONS/ADR-001.md" 0
-p_check "RUNBOOKS/RB-007.md" 0
+p_check "RUNBOOKS.md" 0
+p_check "docs/RB-007.md" 1
 p_check "HANDOFF/x.md" 0
 p_check "INCIDENTS/i.md" 0
 p_check ".agents/skills/foo/SKILL.md" 0
@@ -399,7 +400,7 @@ t_check() { # <path> <want>
 t_check "DECISIONS/../scripts/evil.sh" 1
 t_check "DECISIONS/a/../../scripts/x" 1
 t_check ".agents/skills/../../scripts/x.sh" 1
-t_check "RUNBOOKS/../opencode/models/build.json" 1
+t_check "RUNBOOKS.md/../opencode/models/build.json" 1
 t_check "DECISIONSX/foo.md" 1
 t_check "/AGENTS.md" 1
 t_check "AGENTS.md/" 1
@@ -426,7 +427,8 @@ m_check() {
   if [ "$got" = "$2" ]; then :; else m_fail=$((m_fail+1)); printf 'FAIL mdonly %s got=%s want=%s\n' "$1" "$got" "$2"; fi
 }
 m_check "DECISIONS/foo.txt" 1
-m_check "RUNBOOKS/x.sh" 1
+m_check "HANDOFF/x.sh" 1
+m_check "docs/RB-007.md" 1
 m_check "HANDOFF/data.json" 1
 m_check "INCIDENTS/i.txt" 1
 m_check ".agents/skills/foo.py" 1
@@ -1108,7 +1110,7 @@ DSHP_GOOD='body
 - Ticket: t1
 '
 printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-61"
-printf 'AGENTS.md\nRUNBOOKS/RB-007.md\n.agents/skills/grilling/SKILL.md\n' >"$FAKE_DIR/files-61"
+printf 'AGENTS.md\nRUNBOOKS.md\n.agents/skills/grilling/SKILL.md\n' >"$FAKE_DIR/files-61"
 set +e
 out="$(main_check_provenance o/r 61 2>&1)"; code=$?
 set -e
@@ -1280,7 +1282,7 @@ check "provenance-dsh-gitlink-fail" "$code" "1"
 
 # 15m. provenance fails non-.md under allowed dirs.
 printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-88"
-printf 'RUNBOOKS/notes.txt\n' >"$FAKE_DIR/files-88"
+printf 'RUNBOOKS.md\nnotes.txt\n' >"$FAKE_DIR/files-88"
 set +e
 main_check_provenance o/r 88 >/dev/null 2>&1; code=$?
 set -e
@@ -1296,7 +1298,7 @@ check "provenance-dsh-tickets-case-fail" "$code" "1"
 
 # 15o. traversal message always prints under set -e (provenance).
 printf '%s' "$DSHP_GOOD" >"$FAKE_DIR/body-90"
-printf 'RUNBOOKS/../opencode/models/build.json\n' >"$FAKE_DIR/files-90"
+printf 'RUNBOOKS.md/../opencode/models/build.json\n' >"$FAKE_DIR/files-90"
 set +e
 out="$(set -e; main_check_provenance o/r 90 2>&1)"; code=$?
 set -e

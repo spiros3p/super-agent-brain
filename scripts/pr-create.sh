@@ -7,7 +7,7 @@
 # or --builder-dsh/DSH_BUILDER_MODEL for brain-only PRs ("dsh / orchestrator /
 # <model>"), which additionally requires every file changed on HEAD vs
 # origin/<base> to be allowlisted brain markdown (root *.md except INIT.md and
-# TICKETS.md case-insensitively; DECISIONS/, RUNBOOKS/, HANDOFF/, INCIDENTS/,
+# TICKETS.md case-insensitively; DECISIONS/, HANDOFF/, INCIDENTS/,
 # .agents/skills/ only *.md; renames/copies check both old and new paths;
 # empty/truncated lists, symlinks (120000), submodules (160000), and
 # non-regular modes fail closed).

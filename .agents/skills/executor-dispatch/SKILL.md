@@ -33,26 +33,7 @@ description: >
    <class>` plus dir/remote flags; block on failure.
    Smoke then batch: new scope runs `smoke` first, then the batch with
    `--batch`; the guard requires a `smoke` row for the ticket before batch.
-2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health`
-   twice (2 attempts x 5s). If it passes, dispatch remote
-   (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> --
-   "<brief>"`; exact lane-file `.model`, never invent, never `--agent`).
-   Remote sessions have a hard session-age cap
-   (`OPENCODE_RUNNER_MAX_SESSION_SEC`, default 3600; effective deadline
-   `min(WAIT_TIMEOUT, cap)`), interrupted on timeout/abort. Lanes, push/PR + SHA verify, `--no-push`, never
-   merges/pushes audits: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) +
-   `ROUTING.md` §Lane resolution. Every remote run carries mandatory main-dir
-   prep (fetch, clean check, safe-attach; refusal is the strict final
-   line `SABO_RESULT status=blocked reason=<token>` — reasons include
-   `dirty`, `wrong-branch`, `branch-has-commits`, `no-base`, `wrong-base`;
-   prose-only replies are hard errors). HIGH-risk briefs require a verified
-   `--owner-confirmation` GitHub reference (comment/issue URL or
-   `<owner>/<repo>#<n>`; free text refused, executors verify existence).
-   Reviews stay local. Fall back local only on
-   unreachable/auth failure; never both priority for one ticket. Guard first:
-   `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model
-   <lane-file-.model>`. Local cap (step 3) still holds; local executor
-   ephemeral `opencode run`, `opencode-web` STOPPED, `code-server` read-only.
+2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused). Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
 3. **Queue the ticket + local cap (single-local resource guard)**:
    exactly 1 local executor globally; max 1 active task per repo. Enqueue
    first (`scripts/repo-queue.sh enqueue --repo <name|platform> --ticket
@@ -69,26 +50,14 @@ description: >
    Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement:
    `repo-queue.sh` + in-wrapper per-repo flock (`local.lock` pattern). The cron pump
    (`scripts/queue-pump.sh`) drains queued tickets in review-first order.
-4. **Prepare the branch (main dir, no worktrees)**: the target is the repo main
-   checkout (or the platform root for brain tickets). The wrapper
-   (`scripts/opencode-exec.sh`) fetches origin, requires a clean tree, then
-   safe-attaches `opencode/<ticket-short-name>` from the default branch
-   (on the right branch proceed; existing branch checks out without moving
-   it, never `-B`; missing branch is created from the base). Fetch failure
-   or a dirty tree dies before any executor starts. Fail-closed base: wrapper
-   refreshes `origin/HEAD`, refuses missing `refs/remotes/origin/<base>`,
-   refuses branch whose recorded base (`branch.<name>.opencodeBase`) differs
-   from current `origin/<base>`, refuses diffs >3000 lines unless
-   `--allow-large-diff`. The exact main-dir path
-   goes into the brief, plus the sync mandate (fetch, checkout, require
-   clean, `npm ci` on manifest change) and return-to-base as the last step.
+4. **Prepare the branch (main dir, no worktrees)**: target = repo main checkout (platform root for brain tickets) on `opencode/<ticket>`; wrapper mechanics (fetch, clean check, safe-attach never `-B`, base/diff guards, `npm ci` on manifest change, return-to-base): `scripts/README.md` `opencode-exec.sh` row + `ROUTING.md` §Lane resolution. Exact main-dir path goes into the brief.
 5. **Write the task brief**:
    - **Mandate header**: ticket ID, origin strength, scope line (format/freeze:
      `REVIEW.md` §Scoped review), policy version (`AUTONOMY.md` commit hash),
      authorization line
      ("human request of YYYY-MM-DD" or "check U2, enabled YYYY-MM-DD").
    - **Context pack**: pointers, not pastes - the service's AGENTS.md, its
-     skills listing, relevant `GLOSSARY.md` terms, the exact `BUSINESS.md`
+     skills listing, relevant `BUSINESS.md` §Vocabulary terms, the exact `BUSINESS.md`
      rules that apply, related ADRs.
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,

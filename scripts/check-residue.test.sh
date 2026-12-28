@@ -144,27 +144,26 @@ check "missing-root-exit" "$rc" "2"
 rc=0; bash "$CHECK" --root >"$TMP/out" 2>"$TMP/err" || rc=$?
 check "root-needs-value-exit" "$rc" "2"
 
-# 12a. RUNBOOKS/*.md and .agents/tools/*.md in scope: placeholder + host FAIL.
+# 12a. Root *.md (RUNBOOKS.md) and .agents/tools/*.md in scope: placeholder + host FAIL.
 FIX="$TMP/scope-runbooks"; make_fixture "$FIX"
-mkdir -p "$FIX/RUNBOOKS"
-printf '# RB\n[FILL: compose path]\n' >"$FIX/RUNBOOKS/RB-999.md"
+printf '# RB\n[FILL: compose path]\n' >"$FIX/RUNBOOKS.md"
 git -C "$FIX" add -A
 run_check "$FIX"
 check "scope-runbooks-exit" "$rc" "1"
-has "scope-runbooks-rule" "$TMP/out" "R4-placeholder RUNBOOKS/RB-999.md:2"
+has "scope-runbooks-rule" "$TMP/out" "R4-placeholder RUNBOOKS.md:2"
 
 FIX="$TMP/scope-tools"; make_fixture "$FIX"
 mkdir -p "$FIX/.agents/tools"
-printf 'URL http://searxng:8080\n' >"$FIX/.agents/tools/SEARXNG.md"
+printf 'URL http://searxng:8080\n' >"$FIX/.agents/tools/INTEGRATIONS.md"
 git -C "$FIX" add -A
 run_check "$FIX"
 check "scope-searxng-exit" "$rc" "1"
-has "scope-searxng-rule" "$TMP/out" "R1-internal-host .agents/tools/SEARXNG.md:1"
+has "scope-searxng-rule" "$TMP/out" "R1-internal-host .agents/tools/INTEGRATIONS.md:1"
 
 # 12b. INIT.md allowlisted Children line passes; other INIT fill FAILs.
 FIX="$TMP/allow-init"; make_fixture "$FIX"
 # shellcheck disable=SC2016 # literal backticks are the exact epic-tip line
-printf 'Children: [FILL: populated during `SETUP.md` from `SERVICES.md` and `scripts/workspace.conf`].\n' >"$FIX/INIT.md"
+printf 'Children: [FILL: populated during `SETUP.md` from `PLATFORM.md` §Service index and `scripts/workspace.conf`].\n' >"$FIX/INIT.md"
 git -C "$FIX" add -A
 run_check "$FIX"
 check "allow-init-exit" "$rc" "0"
@@ -180,7 +179,7 @@ has "init-other-file" "$TMP/out" "R4-placeholder INIT.md:1"
 # (exact-line equality, not substring; probed bug rc was 0).
 FIX="$TMP/init-extra"; make_fixture "$FIX"
 # shellcheck disable=SC2016 # literal backticks are part of the exact line
-printf 'Children: [FILL: populated during `SETUP.md` from `SERVICES.md` and `scripts/workspace.conf`]. extra [FILL: x]\n' >"$FIX/INIT.md"
+printf 'Children: [FILL: populated during `SETUP.md` from `PLATFORM.md` §Service index and `scripts/workspace.conf`]. extra [FILL: x]\n' >"$FIX/INIT.md"
 git -C "$FIX" add -A
 run_check "$FIX"
 check "init-same-line-extra-exit" "$rc" "1"

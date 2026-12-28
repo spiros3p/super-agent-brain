@@ -12,7 +12,7 @@
 # Allowlist (closed):
 #   - root *.md EXCEPT INIT.md (human-owned) and TICKETS.md (gitignored ops state,
 #     case-insensitive: init.md / TICKETS.MD etc all refused)
-#   - DECISIONS/**.md, RUNBOOKS/**.md, HANDOFF/**.md, INCIDENTS/**.md,
+#   - DECISIONS/**.md, HANDOFF/**.md, INCIDENTS/**.md,
 #     .agents/skills/**.md (only .md; every other suffix fails closed)
 # Everything else (scripts/, opencode/models/*.json, dsh/models/*, any other
 # file) fails closed. Matching is on cleaned segments, not string prefixes:
@@ -88,7 +88,7 @@ brain_path_allowed() { # <path>: 0 when the path is orchestrator-editable brain 
   case "$_bpa_lc" in init.md|tickets.md) return 1 ;; esac
   # allowlisted dirs: only .md files pass
   case "$_bpa" in
-    DECISIONS/*|RUNBOOKS/*|HANDOFF/*|INCIDENTS/*|.agents/skills/*)
+    DECISIONS/*|HANDOFF/*|INCIDENTS/*|.agents/skills/*)
       case "$_bpa" in *.md) return 0 ;; *) return 1 ;; esac
       ;;
   esac

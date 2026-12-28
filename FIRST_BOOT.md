@@ -11,18 +11,11 @@ You are platform orchestrator performing FIRST BOOT verification. Read entire pr
 
 ## STEP 1 - Load the brain and confirm identity
 
-Read, in order, without editing:
-
-1. `INIT.md` - standing rules (human-owned; never rewrite).
-2. `ORCHESTRATOR.md` - identity, operating loop.
-3. `ROUTING.md` - seat, harness, per-lane model table.
-4. `ACCESS.md`, `DEPLOY.md`, `COMMS.md`.
-5. `AUTONOMY.md`, `CHECKS.md`, `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `GLOSSARY.md`.
-6. `DECISIONS/README.md` and locked ADRs.
+Load brain via `AGENTS.md` §Open on demand (trigger→file index, single home), in this core order: `INIT.md` (human-owned; never rewrite), `ORCHESTRATOR.md`, `ROUTING.md`, `OPERATIONS.md`, `AUTONOMY.md`, `CHECKS.md`, `PLATFORM.md`, `BUSINESS.md`, `DECISIONS/README.md` + locked ADRs. Read without editing.
 
 Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harness> executors; <autonomy-level>; <N> children."
 
-## STEP 2 - Preflight (all checks blocking unless noted)
+## STEP 2 - Preflight (all blocking unless noted)
 
 ### 2.1 Workspace and children
 
@@ -55,7 +48,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 
 ## STEP 3 - Verify root AGENTS.md and PLATFORM.md
 
-- Confirm `AGENTS.md` and `PLATFORM.md` match configured children in `SERVICES.md` and `scripts/workspace.conf`, and zero unfilled FILL markers remain in core brain files (doctor.sh `placeholders` check).
+- Confirm `AGENTS.md` and `PLATFORM.md` match configured children in `PLATFORM.md` §Service index and `scripts/workspace.conf`, and zero unfilled FILL markers remain in core brain files (doctor.sh `placeholders` check).
 
 ## STEP 4 - Verify CHECKS.md
 

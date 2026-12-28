@@ -2,7 +2,7 @@
 # Operator readiness check: verifies local harness binaries, git identity,
 # workspace.conf, lane model files, core script executable bits, harness
 # version pins (HARNESS_DSH_PIN / HARNESS_OPENCODE_PIN in workspace.conf),
-# and unfilled template markers in root brain docs + RUNBOOKS/*.md
+# and unfilled template markers in root brain docs
 # (placeholders: instantiated workspace FAILs, template clone WARNs;
 # audit-p0 A2). Markers = bracketed FILL plus '(populate during SETUP.md:'
 # guidance lines (guidance counts as unfilled only here; check-residue
@@ -142,7 +142,7 @@ else
 fi
 
 # --- Placeholders (audit-p0 A2): an instantiated workspace must not pass
-# while template markers remain in root *.md + RUNBOOKS/*.md; a template
+# while template markers remain in root *.md; a template
 # clone WARNs. Excluded: CHANGELOG.md (historical record), INIT.md
 # (human-owned; owner fills it — never scanned here). Markers: bracketed
 # FILL plus '(populate during SETUP.md:' guidance lines (guidance = unfilled
@@ -185,7 +185,7 @@ ph_scan() { # <file>
     ph_files="${ph_files:+$ph_files, }${pf#"$ROOT"/}"
   fi
 }
-for pf in "$ROOT"/*.md "$ROOT"/RUNBOOKS/*.md; do
+for pf in "$ROOT"/*.md; do
   [ -e "$pf" ] || continue
   case "$(basename "$pf")" in CHANGELOG.md|INIT.md) continue ;; esac
   ph_scan "$pf"
@@ -197,7 +197,7 @@ if [ "$ph_count" -gt 0 ]; then
     add_check WARN "placeholders" "template state: $ph_count unfilled FILL/guidance marker(s) in: $ph_files"
   fi
 else
-  add_check PASS "placeholders" "no unfilled FILL/guidance markers in root brain docs + RUNBOOKS (INIT.md excluded: human-owned)"
+  add_check PASS "placeholders" "no unfilled FILL/guidance markers in root brain docs (INIT.md excluded: human-owned)"
 fi
 
 # --- Lane model files exist. ---

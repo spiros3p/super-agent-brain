@@ -2,7 +2,7 @@
 
 **Status**: accepted
 **Date**: 2026-12-16
-**Related**: ADR-005, ADR-009, ADR-011, `docs/OPS_PACK.md`, `RUNBOOKS/RB-006-strapi-fleet.md`
+**Related**: ADR-005, ADR-009, ADR-011, `docs/OPS_PACK.md`, `RUNBOOKS.md` §RB-006
 
 **Context**: The workspace expands from service repos to a website product line: small client sites built in forked repos. V1 must stay near zero cost for the first 2-3 clients, stay EU-defensible without over-promising, keep one default stack with an explicit fallback, and make every quota/cost/uncertainty a watched fact instead of an assumption.
 
@@ -20,7 +20,7 @@
    - Contracted handover: client CMS access + repo ownership transfer recorded.
    - Editorial workflow default: Publish = one merge = one prod build from the production branch only. Simple workflow only as a recorded preference, with `skip_ci` and a manual/cron deploy hook.
    - Additions is free on Workers Free with account-wide caps (5 GB DO storage, 100k req/day); both are quota watches. Staging tenant before any Worker upgrade.
-   - **Fallback**: Strapi fleet - one container + one database per client on an EU VPS (`RUNBOOKS/RB-006-strapi-fleet.md`). Sanity rejected. Shared-table multi-tenancy excluded. WordPress exception decided at fork init (criteria in `templates/handover-checklist.md`; no WP stack built now).
+   - **Fallback**: Strapi fleet - one container + one database per client on an EU VPS (`RUNBOOKS.md` §RB-006). Sanity rejected. Shared-table multi-tenancy excluded. WordPress exception decided at fork init (criteria in `templates/handover-checklist.md`; no WP stack built now).
 4. **Zero-cost runway (first 2-3 clients)**: v1 has no backend/auth. Zero-cost occupants: Pages free, Sveltia free tiers, Resend Free (3 domains), owner's existing self-hosted Umami instance, R2 free 10 GB. When a stage first needs data: Neon Free per-client in Frankfurt (`aws-eu-central-1`) + Better Auth, gated by a spike before reliance. Steady-state paid target: shared Supabase Pro (~$25/mo, region `eu-central-1`, schema + tables per client, Supabase Auth, nightly `pg_dump` to R2). Neon per-client flip is the fallback; Cognito auth-only is the secondary fallback. Paid triggers: 4th Resend domain, backup/PITR, Workers limits ($5/mo), paid GitHub rulesets. AWS excluded (current Free Plan forbids sensitive data and expires).
 5. **Workers**: stateless only - form intake + Turnstile, redirects/locale routing, security headers. Storage role map:
    - R2: media bucket per client (`eu` jurisdiction preferred, free egress).

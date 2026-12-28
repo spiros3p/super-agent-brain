@@ -11,12 +11,13 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Boot | `INIT.md` (human-owned; never rewrite without explicit human authorization) |
 | Dispatch, boundaries, loop | `ORCHESTRATOR.md` §Hard boundary, §Mandatory dispatch preflight, §The operating loop |
 | Lane, model, quota, effort, remote lanes | `ROUTING.md` §Routing table, §Lane resolution, §Effort notation, §Quota telemetry |
+| Repeatable ops | `RUNBOOKS.md` |
 | Review anything | `REVIEW.md`; procedure `.agents/skills/ponytail-review/SKILL.md` §4 |
 | Before proposing work | `ATTENTION.md` |
 | Act alone? Recurring work? | `AUTONOMY.md`, `CHECKS.md` |
-| Service map | `SERVICES.md`, `PLATFORM.md`, `BUSINESS.md`, `ARCHITECTURE.md`, `GLOSSARY.md` |
-| Access, deploy, message owner | `ACCESS.md`, `DEPLOY.md`, `COMMS.md` |
-| Optional integrations | `.agents/tools/SEARXNG.md`, `.agents/tools/GSC.md`, `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule |
+| Service map | `PLATFORM.md` (§Service index, §Current state and orchestration topology), `BUSINESS.md` (§Vocabulary) |
+| Access, deploy, message owner | `OPERATIONS.md` (§Access & token custody, §Deploy rules, §Comms & ticket index) |
+| Optional integrations | `.agents/tools/INTEGRATIONS.md`, `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule |
 | Website forks | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md`, `docs/OPS_PACK.md`, `templates/` |
 | Lessons | `LESSONS.md` (evidence-backed, skill-owned; not boot-critical) |
 | Why decided? | `DECISIONS/README.md`, then locked ADRs |

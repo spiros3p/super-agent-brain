@@ -20,10 +20,10 @@ arsenal.
 2. **Find the friction**: for each of these questions, look for evidence,
    not impressions:
    - Did any brief need rework? (brief template gap -> fix the template)
-   - Was any term used twice without a GLOSSARY entry? (add it)
+   - Was any term used twice without a `BUSINESS.md` Vocabulary entry? (add it)
    - Did reality contradict a brain file? (drift -> fix the file)
    - Did anything get done manually twice? (check proposal -> CHECKS.md)
-   - Did any failure repeat? (runbook candidate -> RUNBOOKS/, or escalate)
+   - Did any failure repeat? (runbook candidate -> `RUNBOOKS.md`, or escalate)
    - Did any lane exhaust its pool? (routing tweak proposal -> ROUTING.md)
    - Did the human ask the same clarification twice? (the answer belongs
      in the brain, not in chat history)

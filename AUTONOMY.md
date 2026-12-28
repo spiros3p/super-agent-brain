@@ -16,7 +16,7 @@
 
 **Scope gate**: `L2-dev` is execution authority, not scope authority. Feature work in live prod apps requires explicit owner scope before writing brief. On own initiative, orchestrator may start **bug fixes only**.
 
-Allow only in dev-capable repos listed in `DEPLOY.md` and `SERVICES.md`.
+Allow only in dev-capable repos listed in `OPERATIONS.md` §Deploy rules and `PLATFORM.md` §Service index.
 
 Pre-merge gates (ALL must hold before merge):
 
