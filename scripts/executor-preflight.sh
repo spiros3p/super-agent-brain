@@ -67,6 +67,34 @@ else
   pass "no package.json at $TOP; node_modules check skipped"
 fi
 
+# Per-repo verify command (audit-p0 B7 / P1-9): VERIFY_CMD_<SLUG> in the
+# brain scripts/workspace.conf (SLUG via conf-lib conf_slug_of over the
+# unified repo_slug_of TOP: git-common-dir parent basename, so a linked
+# worktree uses its main repo's slug, fallback toplevel basename).
+# Set: run via bash -c in TOP through check() (output suppressed like the
+# other checks); failure sets BAD=1. Unset: skipped pass line.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
+  # shellcheck source=conf-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/conf-lib.sh"
+fi
+VERIFY_CMD=""
+VERIFY_KEY="VERIFY_CMD_"
+if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
+  VERIFY_SLUG="$(conf_slug_of "$(repo_slug_of "$TOP")")"
+  if [ -n "$VERIFY_SLUG" ]; then
+    VERIFY_KEY="VERIFY_CMD_${VERIFY_SLUG}"
+    VERIFY_CMD="$(conf_value "$SCRIPT_DIR/workspace.conf" "$VERIFY_KEY")"
+  fi
+fi
+if [ -n "$VERIFY_CMD" ]; then
+  run_repo_verify() { (cd "$TOP" && bash -c "$VERIFY_CMD"); }
+  check "repo verify command" run_repo_verify
+else
+  pass "no repo verify command configured (skipped; $VERIFY_KEY unset)"
+fi
+
 if [ "$BAD" -eq 0 ]; then
   echo "executor-preflight: PASS: all checks green (dir=$DIR)"
 else

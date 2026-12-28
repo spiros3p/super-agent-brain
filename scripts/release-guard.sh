@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Pre-transport gate for release prep. Fail-closed: any unknown state fails.
 # Usage: release-guard.sh <version> <ticket>
-#   version: v0.15.0 or 0.15.0 (checked against package.json "version")
+#   version: v0.15.0 or 0.15.0 (checked against package.json "version";
+#            or, if RELEASE_CMD_<SLUG> is set in the brain
+#            scripts/workspace.conf, verified by that command with env
+#            RELEASE_VERSION=<version without v> — see below)
 #   ticket:  release-<repo-slug>-v<version> (exact; repo-slug from
 #            git-common-dir parent basename, worktree-aware).
 # Run from the repo toplevel. Absolute path:
@@ -60,6 +63,51 @@ if ! git -C "$REPO_TOP" merge-base --is-ancestor origin/dev HEAD 2>/dev/null; th
   fail "branch $BRANCH does not contain origin/dev; sync from dev before transport"
 fi
 
+# Platform-root authenticity (audit-p0 B7, above the RELEASE_CMD exec
+# below and the tree gates after it): the guard must live in the brain
+# platform root, never inside the repo being released, so a repo-local
+# guard copy cannot supply its own workspace.conf RELEASE_CMD.
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+case "$SCRIPT_ROOT/" in
+  "$REPO_TOP/"*)
+    fail "must run platform-root guard ($SCRIPT_ROOT inside repo top $REPO_TOP); repo copy cannot use repo log" ;;
+esac
+if [ ! -f "$SCRIPT_ROOT/ORCHESTRATOR.md" ] || [ ! -f "$SCRIPT_ROOT/scripts/workspace.conf" ]; then
+  fail "must run platform-root guard ($SCRIPT_ROOT is not a platform root); copied guard cannot use forged log"
+fi
+PLATFORM_ROOT="$SCRIPT_ROOT"
+
+# Per-repo release command (audit-p0 B7 / P1-9; execution moved ahead of
+# the tree gates): RELEASE_CMD_<SLUG> in the brain
+# scripts/workspace.conf, SLUG = conf_slug_of repo_slug_of REPO_TOP
+# (unified git-common-dir slug, same helper as executor-preflight.sh, so
+# a linked worktree uses its main repo's slug). Run NOW — after the
+# pure ticket/branch/ancestry checks above, BEFORE the allowed-paths,
+# whitespace, changelog-heading and dispatch-log gates — so files the
+# command creates or edits are validated downstream instead of
+# bypassing the tree gates. Exit 0 replaces ONLY the
+# package.json/package-lock.json version checks below (all other gates
+# unchanged); a failing command fails here, naming it. Unset/empty:
+# package.json path.
+RELEASE_CMD=""
+RELEASE_KEY="RELEASE_CMD_"
+if [ -r "$SCRIPT_ROOT/scripts/conf-lib.sh" ]; then
+  # shellcheck source=conf-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_ROOT/scripts/conf-lib.sh"
+fi
+if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
+  RELEASE_SLUG="$(conf_slug_of "$(repo_slug_of "$REPO_TOP")")"
+  if [ -n "$RELEASE_SLUG" ]; then
+    RELEASE_KEY="RELEASE_CMD_${RELEASE_SLUG}"
+    RELEASE_CMD="$(conf_value "$SCRIPT_ROOT/scripts/workspace.conf" "$RELEASE_KEY")"
+  fi
+fi
+if [ -n "$RELEASE_CMD" ]; then
+  (cd "$REPO_TOP" && RELEASE_VERSION="$EXPECTED" bash -c "$RELEASE_CMD") \
+    || fail "release command failed: $RELEASE_KEY=$RELEASE_CMD (RELEASE_VERSION=$EXPECTED)"
+fi
+
 is_allowed() {
   case "$1" in
     CHANGELOG.md|package.json|package-lock.json|docs/RELEASE_RUNBOOK.md) return 0 ;;
@@ -105,14 +153,19 @@ GUARD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/release-guard.XXXXXX")" \
   || fail "could not create temp dir"
 trap 'rm -rf "$GUARD_TMP"' EXIT INT TERM
 
-git -C "$REPO_TOP" cat-file -e HEAD:package.json 2>/dev/null \
-  || fail "missing package.json at $REPO_TOP/package.json"
-git -C "$REPO_TOP" show HEAD:package.json >"$GUARD_TMP/package.json" 2>/dev/null \
-  || fail "missing package.json at $REPO_TOP/package.json"
-git -C "$REPO_TOP" cat-file -e HEAD:package-lock.json 2>/dev/null \
-  || fail "missing package-lock.json at $REPO_TOP/package-lock.json"
-git -C "$REPO_TOP" show HEAD:package-lock.json >"$GUARD_TMP/package-lock.json" 2>/dev/null \
-  || fail "missing package-lock.json at $REPO_TOP/package-lock.json"
+# With RELEASE_CMD set the package.json/package-lock.json fetch+version
+# checks are skipped (the command verifies the version); CHANGELOG fetch
+# and checks below always run. Unset: fetch order/messages unchanged.
+if [ -z "$RELEASE_CMD" ]; then
+  git -C "$REPO_TOP" cat-file -e HEAD:package.json 2>/dev/null \
+    || fail "missing package.json at $REPO_TOP/package.json"
+  git -C "$REPO_TOP" show HEAD:package.json >"$GUARD_TMP/package.json" 2>/dev/null \
+    || fail "missing package.json at $REPO_TOP/package.json"
+  git -C "$REPO_TOP" cat-file -e HEAD:package-lock.json 2>/dev/null \
+    || fail "missing package-lock.json at $REPO_TOP/package-lock.json"
+  git -C "$REPO_TOP" show HEAD:package-lock.json >"$GUARD_TMP/package-lock.json" 2>/dev/null \
+    || fail "missing package-lock.json at $REPO_TOP/package-lock.json"
+fi
 git -C "$REPO_TOP" cat-file -e HEAD:CHANGELOG.md 2>/dev/null \
   || fail "missing CHANGELOG.md at $REPO_TOP/CHANGELOG.md"
 git -C "$REPO_TOP" show HEAD:CHANGELOG.md >"$GUARD_TMP/CHANGELOG.md" 2>/dev/null \
@@ -135,6 +188,9 @@ PY
   fi
 }
 
+# RELEASE_CMD (when set) already ran above, before the tree gates; its
+# exit 0 replaces the package.json/package-lock.json version checks here.
+if [ -z "$RELEASE_CMD" ]; then
 PKG="$GUARD_TMP/package.json"
 ACTUAL="$(json_get "$PKG" '.version')" \
   || fail "could not parse package.json version"
@@ -153,6 +209,7 @@ LOCK_PKG_VER="$(json_get "$LOCK" '.packages[""].version')" \
 [ -n "$LOCK_PKG_VER" ] || fail "package-lock.json has no packages[\"\"].version field"
 [ "$LOCK_PKG_VER" = "$EXPECTED" ] \
   || fail "package-lock.json packages[\"\"].version $LOCK_PKG_VER != requested $EXPECTED ($VERSION_ARG)"
+fi
 
 CHANGELOG="$GUARD_TMP/CHANGELOG.md"
 ESCAPED="$(printf '%s' "$EXPECTED" | sed 's/\./\\./g')"
@@ -165,15 +222,6 @@ if ! awk -v h="$HEAD_LINE" 'NR>h{if(/^##[[:space:]]/)exit(found?0:1);if(/[^[:spa
   fail "CHANGELOG.md heading for $EXPECTED has empty body"
 fi
 
-SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-case "$SCRIPT_ROOT/" in
-  "$REPO_TOP/"*)
-    fail "must run platform-root guard ($SCRIPT_ROOT inside repo top $REPO_TOP); repo copy cannot use repo log" ;;
-esac
-if [ ! -f "$SCRIPT_ROOT/ORCHESTRATOR.md" ] || [ ! -f "$SCRIPT_ROOT/scripts/workspace.conf" ]; then
-  fail "must run platform-root guard ($SCRIPT_ROOT is not a platform root); copied guard cannot use forged log"
-fi
-PLATFORM_ROOT="$SCRIPT_ROOT"
 FOUND_LOG="$PLATFORM_ROOT/.opencode-exec/dispatch-log.tsv"
 [ -f "$FOUND_LOG" ] \
   || fail "no dispatch-log.tsv at platform root: $FOUND_LOG (repo-top logs not consulted)"
