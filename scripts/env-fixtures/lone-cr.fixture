@@ -1,0 +1,3 @@
+# shared env-lib fixture (lone CR is data, not a separator): asserted by env-lib.test.sh + ticket-lib.test.sh
+LONE_CR_VALUE=beforeafter
+LONE_CR_NEXT=next-value

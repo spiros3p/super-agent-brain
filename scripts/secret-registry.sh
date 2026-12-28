@@ -13,12 +13,16 @@
 #     longest first, awk index()/substr only (never regex/glob on raw value); stage failure = empty stdout + exit 64.
 #   secret-registry.sh encrypt
 #     Migrate plaintext secrets.tsv -> secrets.tsv.enc (see below), then
-#     remove the plaintext with rm. Idempotent no-op if .enc exists;
-#     "nothing to encrypt" pass if neither file exists.
+#     remove the plaintext with rm. Idempotent no-op if only .enc exists;
+#     "nothing to encrypt" pass if neither file exists. If BOTH plaintext
+#     and .enc exist, dies 64 (never silently no-ops, never auto-deletes):
+#     the operator must verify .enc decrypts, then rm plaintext manually.
 #   secret-registry.sh rekey --keyfile <new-keyfile>
 #     Decrypt with the current registry key, re-encrypt with the key
-#     material read from <new-keyfile>, verify, then write that material
-#     to registry.key (0600). Failure leaves the original .enc intact.
+#     material read from <new-keyfile>, verify, pre-stage the new
+#     keyfile temp (0600) in the key dir and back up the current .enc,
+#     then swap .enc and install the keyfile. Any failure after staging
+#     restores the backup .enc and stays on the old key (die 64).
 # State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec} (same as
 # opencode-exec.sh); registry <state>/secrets.tsv, always mode 0600,
 # flock-guarded append (secrets.lock sibling, like record-verdict.sh).
@@ -119,7 +123,7 @@ cmd_add() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; TICKET="$2"; shift 2 ;;
-      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -175,7 +179,7 @@ cmd_redact() {
     case "$1" in
       --ticket) [ $# -ge 2 ] || die "--ticket needs a value"; FILTER="$2"; SAW_TICKET=1; shift 2 ;;
       --all) ALL=1; SAW_ALL=1; shift ;;
-      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -267,13 +271,18 @@ cmd_redact() {
   cat "$TMP_B" || die "redact failed: cannot write output"
 }
 
+both_present_die() { # loud trap (never silent no-op, never auto-delete)
+  die "both plaintext and encrypted registry exist ($REG and $REG_ENC); verify .enc decrypts (redact smoke list) then rm plaintext manually"
+}
+
 cmd_encrypt() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
+  if [ -f "$REG_ENC" ] && [ -f "$REG" ]; then both_present_die; fi
   if [ -f "$REG_ENC" ]; then
     echo "secret-registry: already encrypted ($REG_ENC); nothing to do" >&2
     return 0
@@ -283,6 +292,7 @@ cmd_encrypt() {
     return 0
   fi
   lock_registry
+  if [ -f "$REG_ENC" ] && [ -f "$REG" ]; then both_present_die; fi
   if [ -f "$REG_ENC" ]; then
     echo "secret-registry: already encrypted ($REG_ENC); nothing to do" >&2
     return 0
@@ -308,12 +318,22 @@ cmd_encrypt() {
   echo "secret-registry: encrypted registry ($_before rows) to $REG_ENC; removed plaintext $REG with rm (unlink: blocks may remain until overwritten)" >&2
 }
 
+rekey_restore_die() { # <msg>: restore backup .enc (TMP_H), drop staged key (TMP_D), die 64
+  if [ -n "${TMP_H:-}" ] && [ -f "$TMP_H" ]; then
+    mv "$TMP_H" "$REG_ENC" 2>/dev/null || cp "$TMP_H" "$REG_ENC" 2>/dev/null || true
+    TMP_H=""
+    chmod 0600 "$REG_ENC" 2>/dev/null || true
+  fi
+  if [ -n "${TMP_D:-}" ]; then rm -f "$TMP_D"; TMP_D=""; fi
+  die "$1; original encrypted registry and keyfile intact (backup restored)"
+}
+
 cmd_rekey() {
   NEW_KEYFILE=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keyfile) [ $# -ge 2 ] || die "--keyfile needs a value"; NEW_KEYFILE="$2"; shift 2 ;;
-      -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+      -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
       *) die "unknown arg $1" ;;
     esac
   done
@@ -337,19 +357,26 @@ cmd_rekey() {
     die "rekey verify failed (row count/content mismatch); original encrypted registry intact"
   fi
   rm -f "$TMP_H"; TMP_H=""
-  mv "$TMP_G" "$REG_ENC" || die "rekey failed: cannot install re-encrypted registry; original encrypted registry intact"
-  TMP_G=""
-  chmod 0600 "$REG_ENC" || die "cannot chmod encrypted registry"
-  # Only now that the new .enc is installed + verified: write the new key
-  # material to registry.key (temp in the same dir + mv, mode 0600).
+  # Atomicity: back up the current .enc in the state dir (TMP_H), then
+  # pre-stage the new keyfile temp in the key dir (TMP_D, write + 0600)
+  # BEFORE swapping .enc. Any failure from here restores the backup .enc,
+  # removes the staged key temp, and dies 64 with the old key untouched,
+  # so the registry is never bricked (new-key ciphertext + old key).
+  TMP_H="$(mktemp "$STATE/.secrets-backup.XXXXXX")" || die "rekey failed: cannot create backup temp; original encrypted registry intact"
+  cp "$REG_ENC" "$TMP_H" || die "rekey failed: cannot back up current encrypted registry; original encrypted registry intact"
+  chmod 0600 "$TMP_H" || die "rekey failed: cannot chmod backup temp; original encrypted registry intact"
   _keydir="$(dirname "$KEYFILE_PATH")"
-  mkdir -p "$_keydir" || die "rekey: registry re-encrypted but cannot create keyfile dir $_keydir; install the new keyfile at $KEYFILE_PATH manually"
-  TMP_G="$(mktemp "$_keydir/.registry.key.XXXXXX")" || die "rekey: registry re-encrypted but cannot write new keyfile; install it at $KEYFILE_PATH manually"
-  cat "$NEW_KEYFILE" >"$TMP_G" || die "rekey: registry re-encrypted but cannot write new keyfile; install it at $KEYFILE_PATH manually"
-  chmod 0600 "$TMP_G" || die "cannot chmod keyfile"
-  mv "$TMP_G" "$KEYFILE_PATH" || die "rekey: registry re-encrypted but cannot install new keyfile at $KEYFILE_PATH; install it manually"
+  mkdir -p "$_keydir" || rekey_restore_die "rekey failed: cannot create keyfile dir $_keydir"
+  TMP_D="$(mktemp "$_keydir/.registry.key.XXXXXX")" || rekey_restore_die "rekey failed: cannot write new keyfile temp in $_keydir"
+  cat "$NEW_KEYFILE" >"$TMP_D" || rekey_restore_die "rekey failed: cannot write new keyfile temp in $_keydir"
+  chmod 0600 "$TMP_D" || rekey_restore_die "rekey failed: cannot chmod staged new keyfile"
+  mv "$TMP_G" "$REG_ENC" || rekey_restore_die "rekey failed: cannot install re-encrypted registry"
   TMP_G=""
-  chmod 0600 "$KEYFILE_PATH" || die "cannot chmod keyfile"
+  # No failable step after this mv (staged file is already 0600, mv
+  # preserves mode): installing the key is the commit point.
+  mv "$TMP_D" "$KEYFILE_PATH" || rekey_restore_die "rekey failed: cannot install new keyfile at $KEYFILE_PATH"
+  TMP_D=""
+  rm -f "$TMP_H"; TMP_H=""
   rm -f "$TMP_F"; TMP_F=""
   echo "secret-registry: rekeyed encrypted registry ($_before rows) to new keyfile $KEYFILE_PATH" >&2
 }
@@ -361,6 +388,6 @@ case "$SUB" in
   redact) cmd_redact "$@" ;;
   encrypt) cmd_encrypt "$@" ;;
   rekey) cmd_rekey "$@" ;;
-  -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,56p' "$0"; exit 0 ;;
   *) die "unknown subcommand $SUB (want add|redact|encrypt|rekey)" ;;
 esac

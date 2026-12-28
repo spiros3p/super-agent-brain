@@ -475,6 +475,25 @@ PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
   >"$TMP/out" 2>"$TMP/err" || rc=$?
 if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enc-with-key-pass"; else bad "reg-enc-with-key-pass"; fi
 
+# 39. Secret registry (B1 trap): both plaintext and .enc present -> FAIL
+#     naming both files; removing the plaintext restores enc-only PASS.
+printf '1\tt\ts\n' >"$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-both-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-both-fail"; else bad "reg-both-fail"; fi
+has "reg-both-names-plaintext" "$TMP/out" "secrets.tsv and"
+has "reg-both-names-enc" "$TMP/out" "secrets.tsv.enc"
+rm -f "$FIX/state/secrets.tsv"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
+  XDG_CONFIG_HOME="$TMP/xdg-doc" WORKSPACE_SLUG=testslug "$REAL_BASH" "$DOCTOR" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "reg-enconly-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

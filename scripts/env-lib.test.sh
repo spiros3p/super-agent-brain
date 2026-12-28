@@ -74,6 +74,23 @@ rc=0
 if [ "$rc" -ne 0 ]; then ok missing-rc; else not_ok missing-rc; fi
 if grep -qF 'does-not-exist.env' "$TMP/miss.err"; then ok missing-named; else not_ok missing-named; cat "$TMP/miss.err"; fi
 
+# 3b. Shared parity fixtures (mirrored by ticket-lib.test.sh section 7):
+#    duplicate keys last-wins; lone CR is data, not a separator.
+rc=0
+(
+  . "$HERE/env-lib.sh"
+  load_env_file "$FIX/duplicate.fixture"
+  printf '%s\n' "$PARITY_DUP" >"$TMP/dup.vals"
+  load_env_file "$FIX/lone-cr.fixture"
+  printf '%s' "$LONE_CR_VALUE" >"$TMP/lone.vals"
+  printf '%s\n' "$LONE_CR_NEXT" >"$TMP/lone-next.vals"
+) 2>"$TMP/parity.err" || rc=$?
+eq parity-rc "$rc" "0"
+eq parity-duplicate-last-wins "$(cat "$TMP/dup.vals")" "second-value"
+printf 'before\rafter' >"$TMP/lone.want"
+if cmp -s "$TMP/lone.want" "$TMP/lone.vals"; then ok parity-lone-cr-data; else not_ok parity-lone-cr-data; fi
+eq parity-lone-cr-next-line "$(cat "$TMP/lone-next.vals")" "next-value"
+
 # 4. No '=' line fails (line number only).
 printf '%s\n' 'NO_EQUALS_LINE_HERE' >"$TMP/noeq.env"
 rc=0

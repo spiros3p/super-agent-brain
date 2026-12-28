@@ -56,12 +56,21 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     trailing CR; strip one matching outer quote layer iff first+last chars
     match (unbalanced quotes stay literal); reject values containing "$("
     or a backtick (literal dollars and ${...} text pass unexpanded).
-    First occurrence of a key wins (setdefault precedence preserved).
+    Lines split on LF only (a lone CR is data, not a separator); the
+    last occurrence of a duplicate key in the file wins.
+    Environ precedence (intentional divergence from env-lib.sh, pinned
+    by ticket-lib tests): this parser returns the file's last-wins dict,
+    but _load_file applies it via setdefault, so a pre-existing environ
+    value wins over the file. Shell loaders instead let the file win
+    (gh-agent.env must override the harness env).
     Raises ValueError naming line number + key only, never the value.
     Caller decides whether a missing file is ok (see _load_file).
     """
     parsed: dict[str, str] = {}
-    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
+    # read_bytes+decode avoids text-mode universal-newline translation
+    # (which would turn a lone CR into a line boundary); split("\n")
+    # mirrors the shell LF-only read.
+    for lineno, raw in enumerate(path.read_bytes().decode().split("\n"), start=1):
         line = raw[:-1] if raw.endswith("\r") else raw
         if not line or line[0] in (" ", "\t") or line.startswith("#"):
             continue
@@ -79,8 +88,7 @@ def _parse_env_file(path: Path) -> dict[str, str]:
             )
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
-        if key not in parsed:
-            parsed[key] = value
+        parsed[key] = value  # file-internal duplicates: last wins
     return parsed
 
 

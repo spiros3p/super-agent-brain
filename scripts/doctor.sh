@@ -355,9 +355,10 @@ if [ -n "${OPENCODE_RUNNER_URL:-}" ]; then
 fi
 
 # --- Secret registry encryption (audit-p0 B1, offline only, no crypto). ---
-# Mirrors secret-registry.sh mode selection: secrets.tsv.enc present ->
-# encrypted (keyfile must exist); plaintext without .enc -> WARN naming
-# the encrypt migration command. Keyfile path mirrors secret-registry.sh:
+# Mirrors secret-registry.sh mode selection: both files present -> FAIL
+# naming both (plaintext would be ignored forever); secrets.tsv.enc
+# present alone -> encrypted (keyfile must exist); plaintext without
+# .enc -> WARN naming the encrypt migration command. Keyfile path mirrors secret-registry.sh:
 # ${XDG_CONFIG_HOME:-$HOME/.config}/<slug>/registry.key, slug via conf-lib
 # workspace_slug (WORKSPACE_SLUG env wins, like gh-agent.env resolution).
 sr_state="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
@@ -366,7 +367,9 @@ if [ -z "$sr_slug" ] && command -v workspace_slug >/dev/null 2>&1; then
   sr_slug="$(workspace_slug "$ROOT" 2>/dev/null || true)"
 fi
 sr_key="${XDG_CONFIG_HOME:-$HOME/.config}/$sr_slug/registry.key"
-if [ -f "$sr_state/secrets.tsv.enc" ]; then
+if [ -f "$sr_state/secrets.tsv.enc" ] && [ -f "$sr_state/secrets.tsv" ]; then
+  add_check FAIL "secret-registry" "both plaintext and encrypted registry exist: $sr_state/secrets.tsv and $sr_state/secrets.tsv.enc; verify .enc decrypts (redact smoke list) then rm plaintext manually"
+elif [ -f "$sr_state/secrets.tsv.enc" ]; then
   if [ -n "$sr_slug" ] && [ -f "$sr_key" ]; then
     add_check PASS "secret-registry" "encrypted registry present (secrets.tsv.enc); keyfile present"
   else

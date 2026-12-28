@@ -311,6 +311,21 @@ for name, key, leak in [
         assert leak not in msg, msg
     else:
         raise SystemExit(f"{name} should have raised ValueError")
+# Parser parity (shared fixtures, mirrored by env-lib.test.sh 3b):
+# file-internal duplicates last-wins; lone CR is data, not a separator
+# (lines split on LF only, one trailing CR stripped per line).
+dup = ticket_lib._parse_env_file(fix / "duplicate.fixture")
+assert dup == {"PARITY_DUP": "second-value"}, dup
+lonecr = ticket_lib._parse_env_file(fix / "lone-cr.fixture")
+assert lonecr == {"LONE_CR_VALUE": "before\rafter",
+                  "LONE_CR_NEXT": "next-value"}, lonecr
+# Environ precedence stays python-side setdefault (intentional divergence
+# from shell loaders, where the file wins): preset wins even over the
+# file's last duplicate value.
+os.environ["PARITY_DUP"] = "preset-value"
+ticket_lib._load_file(fix / "duplicate.fixture")
+assert os.environ["PARITY_DUP"] == "preset-value"
+del os.environ["PARITY_DUP"]
 # Folded notify-token parse: quoted token read via the same parser; a
 # leading-space token line is skipped by the parser (not read).
 import tempfile

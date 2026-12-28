@@ -189,7 +189,32 @@ OPENCODE_EXEC_STATE="$TMP/empty-state" XDG_CONFIG_HOME="$TMP/xdg-nowhere" WORKSP
 check encrypt-nothing-exit "$rc" "0"
 assert_present encrypt-nothing-msg 'nothing to encrypt' "$TMP/enc3-err"
 
+# 15b. Both-files trap: plaintext recreated next to .enc -> encrypt dies
+#      64 loudly with both files intact (never silent no-op, never
+#      auto-delete); enc-mode redact still ignores the plaintext.
+BOTH_STATE="$TMP/both-state"; mkdir -p "$BOTH_STATE"
+printf '%s\n' 'both-secret-alpha-1' | OPENCODE_EXEC_STATE="$BOTH_STATE" bash "$SR" add --ticket both-a >/dev/null 2>&1
+rc=0
+OPENCODE_EXEC_STATE="$BOTH_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >/dev/null 2>&1 || rc=$?
+check both-setup-encrypt-exit "$rc" "0"
+printf '1700000300\tboth-bogus\tboth-plain-only-1\n' >"$BOTH_STATE/secrets.tsv"; chmod 600 "$BOTH_STATE/secrets.tsv"
+cp "$BOTH_STATE/secrets.tsv.enc" "$TMP/both-enc-before"
+cp "$BOTH_STATE/secrets.tsv" "$TMP/both-plain-before"
+rc=0
+OPENCODE_EXEC_STATE="$BOTH_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" encrypt >"$TMP/both-enc-out" 2>"$TMP/both-enc-err" || rc=$?
+check both-present-encrypt-exit "$rc" "64"
+assert_present both-present-encrypt-msg 'both plaintext and encrypted registry exist' "$TMP/both-enc-err"
+assert_present both-present-encrypt-rm-msg 'rm plaintext manually' "$TMP/both-enc-err"
+if cmp -s "$TMP/both-enc-before" "$BOTH_STATE/secrets.tsv.enc"; then pass=$((pass+1)); printf 'ok   %s\n' "both-present-enc-intact"; else fail=$((fail+1)); printf 'FAIL %s\n' "both-present-enc-intact"; fi
+if cmp -s "$TMP/both-plain-before" "$BOTH_STATE/secrets.tsv"; then pass=$((pass+1)); printf 'ok   %s\n' "both-present-plain-intact"; else fail=$((fail+1)); printf 'FAIL %s\n' "both-present-plain-intact"; fi
+out="$(printf 'both-secret-alpha-1 both-plain-only-1\n' | OPENCODE_EXEC_STATE="$BOTH_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
+check both-present-redact-ignores-plaintext "$out" '[REDACTED] both-plain-only-1'
+rm -f "$BOTH_STATE/secrets.tsv"
+
 # 16. Encrypted-mode add + redact (keyfile fixture, plaintext never returns).
+rc=0
 printf '%s\n' 'enc-secret-beta-22' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
   bash "$SR" add --ticket enc-b >"$TMP/encadd-out" 2>"$TMP/encadd-err" || rc=$?
 check enc-add-exit "$rc" "0"
@@ -269,6 +294,25 @@ check rekey-key-mode "$(stat -c '%a' "$XDG_CFG/regtest/registry.key")" "600"
 if [ ! -e "$ENC_STATE/secrets.tsv" ]; then pass=$((pass+1)); printf 'ok   %s\n' "rekey-no-plaintext"; else fail=$((fail+1)); printf 'FAIL %s\n' "rekey-no-plaintext"; fi
 out="$(printf 'enc-secret-alpha-1 enc-secret-beta-22\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
 check rekey-redact-under-new-key "$out" '[REDACTED] [REDACTED]'
+
+# 19b. Rekey with unwritable key dir: pre-staging the new keyfile temp
+#      fails BEFORE the .enc swap -> exit 64, .enc sha256 unchanged,
+#      old key still installed and redacting (registry not bricked).
+NEWKEY2="$TMP/new2.registry.key"
+printf '%s\n' 'fixture-key-material-3' >"$NEWKEY2"; chmod 600 "$NEWKEY2"
+_before_sha="$(sha256sum "$ENC_STATE/secrets.tsv.enc" | cut -d' ' -f1)"
+chmod 500 "$XDG_CFG/regtest"
+rc=0
+OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest \
+  bash "$SR" rekey --keyfile "$NEWKEY2" >"$TMP/rekey-uw-out" 2>"$TMP/rekey-uw-err" || rc=$?
+chmod 700 "$XDG_CFG/regtest"
+check rekey-unwritable-exit "$rc" "64"
+_after_sha="$(sha256sum "$ENC_STATE/secrets.tsv.enc" | cut -d' ' -f1)"
+check rekey-unwritable-enc-sha-unchanged "$_after_sha" "$_before_sha"
+assert_present rekey-unwritable-oldkey-intact 'fixture-key-material-2' "$XDG_CFG/regtest/registry.key"
+assert_absent rekey-unwritable-no-staged-key 'fixture-key-material-3' "$XDG_CFG/regtest/registry.key"
+out="$(printf 'enc-secret-alpha-1 enc-secret-beta-22\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
+check rekey-unwritable-oldkey-redact "$out" '[REDACTED] [REDACTED]'
 
 # 20. Tamper (documented, detection NOT asserted): flip one ciphertext
 #     byte past the salt header. openssl enc is unauthenticated, so the

@@ -10,6 +10,14 @@
 #   ^[A-Za-z_][A-Za-z0-9_]*$ or loading fails. A line without '=' fails.
 # - Split at the FIRST '=' only; later '=' characters stay in the value.
 # - One trailing CR is stripped from the line (CRLF files load cleanly).
+#   Lines split on LF only: a lone CR inside a line is data, not a
+#   separator (mirrored in ticket_lib.py via explicit LF split).
+# - File-internal duplicate keys: the LAST occurrence wins (each accepted
+#   line overwrites). Environ precedence diverges intentionally from
+#   ticket_lib.py: these shell loaders let the FILE win over any
+#   pre-existing environment (gh-agent.env must override the harness
+#   env), while python _load_file uses setdefault so a pre-existing
+#   environ value wins there (pinned by ticket-lib tests).
 # - If the value's first and last characters are the same quote character
 #   (' or "), exactly one outer quote layer is stripped; an unbalanced
 #   quote stays literal. Quoted values keep inner spaces intact.
