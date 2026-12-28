@@ -209,52 +209,6 @@ if isinstance(items, list):
 PY
 }
 
-# glob_to_regex <pattern>: print an anchored ERE for grep -E.
-glob_to_regex() {
-  # "**/" matches zero or more directories; trailing "/**" handled by @@DOUBLE@@.
-  printf '%s' "$1" \
-    | sed -e 's/[][\\.^$+(){}|]/\\&/g' \
-          -e 's~\*\*/~@@DS@@~g' \
-          -e 's/\*\*/@@DOUBLE@@/g' \
-          -e 's/\*/[^\/]*/g' \
-          -e 's/?/./g' \
-          -e 's/@@DOUBLE@@/.*/g' \
-          -e 's~@@DS@@~(.*/)?~g'
-}
-
-role_path_allowed() { # <file> <role> <path>
-  _pa_file="$1"; _pa_role="$2"; _pa_path="$3"
-  _pa_rows="$(role_patterns "$_pa_file" "$_pa_role")"
-  [ -n "$_pa_rows" ] || return 1
-  while IFS= read -r _pa_pat || [ -n "${_pa_pat:-}" ]; do
-    [ -n "${_pa_pat:-}" ] || continue
-    _pa_re="$(glob_to_regex "$_pa_pat")"
-    if printf '%s\n' "$_pa_path" | grep -qE "^${_pa_re}$"; then
-      return 0
-    fi
-  done <<EOF
-$_pa_rows
-EOF
-  return 1
-}
-
-role_designer_path_denied() { # <path>: 0 when NOT an allowlisted designer asset/token/doc type.
-  # Allowlist (not denylist): extensionless files and code/markup/template
-  # types (incl. .svg, which can carry script) are denied.
-  # shellcheck disable=SC2018,SC2019 # ASCII-only ranges intentional (locale-independent)
-  _rdp_base="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
-  _rdp_base="${_rdp_base##*/}"
-  case "$_rdp_base" in
-    *.*) ;;
-    *) return 0 ;;
-  esac
-  case "${_rdp_base##*.}" in
-    md|txt|json|yaml|yml|toml|csv|png|jpg|jpeg|gif|webp|avif|ico|pdf|woff|woff2|ttf|otf|mp4|webm)
-      return 1 ;;
-  esac
-  return 0
-}
-
 tree_entry_mode() { # <tree-lines> <path>: exact entry mode; else an ancestor
   # symlink/gitlink mode (120000/160000); else empty. Shell string compares
   # only - never awk -v, whose escape processing would mangle backslash paths.
@@ -277,40 +231,6 @@ tree_entry_mode() { # <tree-lines> <path>: exact entry mode; else an ancestor
 
 verdict_file_default() { # <state-dir>
   printf '%s/verdicts.tsv' "${1:-.opencode-exec}"
-}
-
-role_audit_ref_ok() { # <ticket> <audit_ref> <dispatch-log>: 0 when audit row matches
-  _var_ticket="${1:-}"; _var_ref="${2:-}"; _var_log="${3:-}"
-  [ -n "$_var_ticket" ] && [ -n "$_var_ref" ] && [ -f "$_var_log" ] || return 1
-  awk -F'\t' -v t="$_var_ticket" -v r="$_var_ref" '
-    NR==1 && $1=="ts_epoch" { next }
-    ($3=="audits" || $3=="audits-fallback" || $3=="research" || $3=="research-fallback") && $7==t && ($1==r || $2==r) { found=1 }
-    END { exit !found }
-  ' "$_var_log"
-}
-
-# role_verdict_ok <ticket> <verdict-file> <path>: 0 when a valid
-# audit-confirmed test-bug verdict row clears this exact path glob.
-role_verdict_ok() {
-  _vv_ticket="${1:-}"; _vv_file="${2:-}"; _vv_path="${3:-}"
-  [ -n "$_vv_ticket" ] && [ -n "$_vv_path" ] && [ -f "$_vv_file" ] || return 1
-  _vv_log="$(dirname "$_vv_file")/dispatch-log.tsv"
-  _vv_tab="$(printf '\t')"
-  while IFS="$_vv_tab" read -r _vv_ts _vv_t _vv_verdict _vv_ref _vv_vpath _vv_note || [ -n "${_vv_ts:-}" ]; do
-    [ "${_vv_ts:-}" = "ts_epoch" ] && continue
-    [ "${_vv_t:-}" = "$_vv_ticket" ] || continue
-    [ "${_vv_verdict:-}" = "test-bug" ] || continue
-    if [ -z "${_vv_ref:-}" ] || [ "${_vv_ref:-}" = "-" ]; then continue; fi
-    if [ -z "${_vv_vpath:-}" ] || [ "${_vv_vpath:-}" = "-" ]; then continue; fi
-    [ -n "${_vv_note:-}" ] || continue
-    if [ -z "${_vv_log:-}" ] || [ ! -f "$_vv_log" ]; then continue; fi
-    role_audit_ref_ok "$_vv_ticket" "$_vv_ref" "$_vv_log" || continue
-    _vv_re="$(glob_to_regex "$_vv_vpath")"
-    if printf '%s\n' "$_vv_path" | grep -qE "^${_vv_re}$"; then
-      return 0
-    fi
-  done <"$_vv_file"
-  return 1
 }
 
 # role_scope_offenders <file> <role> <ticket> <verdict-file>: read paths on
@@ -342,8 +262,8 @@ _paths = [p for p in _raw.decode("utf-8", "surrogateescape").split("\n") if p !=
 
 
 def _glob_regex(pat):
-    # Byte-for-byte port of glob_to_regex's sed pipeline (same placeholder
-    # order), so compiled patterns decide exactly as the grep -E version did.
+    # Glob translation (placeholder order matters): "**/" -> "(.*/)?",
+    # "**" -> ".*", "*" -> "[^/]*", "?" -> ".", metachars escaped first.
     s = re.sub(r"([\\\[\]\.^$+(){}|])", r"\\\1", pat)
     s = s.replace("**/", "@@DS@@")
     s = s.replace("**", "@@DOUBLE@@")
@@ -410,7 +330,7 @@ _DESIGNER_OK_EXTS = frozenset(
 
 
 def _designer_denied(path):
-    # Port of role_designer_path_denied (ASCII-only lowercasing of basename).
+    # Designer extension allowlist (ASCII-only lowercasing of basename).
     base = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in path.rsplit("/", 1)[-1])
     if "." not in base:
         return True
@@ -418,7 +338,7 @@ def _designer_denied(path):
 
 
 def _verdict_matchers():
-    # Port of role_verdict_ok + role_audit_ref_ok, pre-read once: compiled
+    # Verdict clearing, pre-read once: compiled
     # globs from verdict rows whose audit_ref has an audits/research
     # dispatch row for the ticket in the sibling dispatch-log.tsv.
     if not _ticket or not _verdict_file or not os.path.isfile(_verdict_file):
