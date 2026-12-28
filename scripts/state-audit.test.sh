@@ -27,6 +27,7 @@ hasnt() { # <name> <haystack-file> <needle>
 NOW="$(date +%s)"
 RECENT=$((NOW - 3600))
 OLD8=$((NOW - 8 * 86400))
+OLD9=$((NOW - 9 * 86400))
 OLD30=$((NOW - 30 * 86400))
 
 DLOG_HEADER="$(printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"
@@ -212,6 +213,12 @@ rc=0
 bash "$AUDIT" --root "$FIX" --state-dir= >"$TMP/out" 2>"$TMP/err" || rc=$?
 check "usage-empty-value-exit" "$rc" "2"
 rc=0
+bash "$AUDIT" --root= --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
+check "usage-empty-root-eq-exit" "$rc" "2"
+rc=0
+bash "$AUDIT" --root "" --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
+check "usage-empty-root-exit" "$rc" "2"
+rc=0
 STATE_AUDIT_STALE_DAYS=abc bash "$AUDIT" --root "$FIX" --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
 check "usage-bad-stale-days-exit" "$rc" "2"
 run_audit "$TMP/no-such-root" "$ST"
@@ -234,7 +241,78 @@ after="$(cd "$ST" && find . -type f -exec md5sum {} + | sort && find . -type f -
 check "readonly-exit" "$rc" "1"
 check "readonly-unchanged" "$after" "$before"
 
-# 16. Real repo root: never crashes (exit 0 clean or 1 genuine findings;
+# 16. STATE_AUDIT_STALE_DAYS leading zeros parse as decimal: 08 = 8 (bare
+#     arithmetic errors on the invalid octal), 010 = 10 (not octal 8),
+#     0 = threshold now (even a recent row is stale).
+FIX="$TMP/root16"; make_root "$FIX"; ST="$TMP/state16"; make_state "$ST"
+printf '%s\n' "$Q_HEADER" >"$ST/repo-queue.tsv"
+qrow "$ST/repo-queue.tsv" alpha/beta told30 queued "$OLD30"
+qrow "$ST/repo-queue.tsv" alpha/beta t9 queued "$OLD9"
+qrow "$ST/repo-queue.tsv" alpha/beta trecent queued "$RECENT"
+payload "$ST" "alpha__beta__told30"
+payload "$ST" "alpha__beta__t9"
+payload "$ST" "alpha__beta__trecent"
+rc=0
+STATE_AUDIT_STALE_DAYS=08 bash "$AUDIT" --root "$FIX" --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
+check "stale-days-08-exit" "$rc" "1"
+has "stale-days-08-finding" "$TMP/out" "ticket=told30"
+has "stale-days-08-normalized" "$TMP/out" "stale_days=8 "
+hasnt "stale-days-08-no-usage-fail" "$TMP/err" "state-audit: FAIL"
+hasnt "stale-days-08-recent-clean" "$TMP/out" "ticket=trecent "
+rc=0
+STATE_AUDIT_STALE_DAYS=010 bash "$AUDIT" --root "$FIX" --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
+check "stale-days-010-exit" "$rc" "1"
+has "stale-days-010-old30" "$TMP/out" "ticket=told30"
+hasnt "stale-days-010-not-octal" "$TMP/out" "ticket=t9 "
+rc=0
+STATE_AUDIT_STALE_DAYS=0 bash "$AUDIT" --root "$FIX" --state-dir "$ST" >"$TMP/out" 2>"$TMP/err" || rc=$?
+check "stale-days-0-exit" "$rc" "1"
+has "stale-days-0-recent" "$TMP/out" "ticket=trecent "
+has "stale-days-0-normalized" "$TMP/out" "stale_days=0 "
+
+# 17. Queue status enum: status outside queued|running|done|blocked
+#     (bogus value, and empty) is a malformed-row; valid done row passes
+#     and malformed rows raise no stale/unresolvable findings.
+FIX="$TMP/root17"; make_root "$FIX"; ST="$TMP/state17"; make_state "$ST"
+printf '%s\n' "$Q_HEADER" >"$ST/repo-queue.tsv"
+qrow "$ST/repo-queue.tsv" alpha/beta tbogus pending "$RECENT"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  alpha/beta tempty build build "" "$RECENT" "$RECENT" - - >>"$ST/repo-queue.tsv"
+qrow "$ST/repo-queue.tsv" alpha/beta tok "done" "$RECENT"
+run_audit "$FIX" "$ST"
+check "status-enum-exit" "$rc" "1"
+has "status-enum-bogus" "$TMP/out" "FINDING malformed-row repo-queue.tsv line=2 cols=9 status=pending"
+has "status-enum-empty" "$TMP/out" "FINDING malformed-row repo-queue.tsv line=3 cols=9 status="
+hasnt "status-enum-no-stale" "$TMP/out" "FINDING stale-queue"
+hasnt "status-enum-no-unresolvable" "$TMP/out" "FINDING unresolvable-row"
+
+# 18. Orphan-lock exemptions: platform slug and workspace.conf service
+#     dirs (raw, exec-slug, and queue-slug forms) never flag by age with
+#     no queue row; unknown aged locks (incl. one named only in a
+#     commented conf line) still flag.
+FIX="$TMP/root18"; make_root "$FIX"; ST="$TMP/state18"; make_state "$ST"
+mkdir -p "$FIX/scripts"
+printf '# WORKSPACE_SLUG=test\nsvc-dir|git@example.com:org/svc-dir.git\norg/svcx|git@example.com:org/svcx.git\n# commented|git@example.com:org/commented.git\n' \
+  >"$FIX/scripts/workspace.conf"
+printf '%s\n' "$Q_HEADER" >"$ST/repo-queue.tsv"
+for lk in platform svc-dir org_svcx org__svcx; do
+  : >"$ST/repo-$lk.lock"; touch -d "@$OLD30" "$ST/repo-$lk.lock"
+done
+run_audit "$FIX" "$ST"
+check "lock-exempt-exit" "$rc" "0"
+has "lock-exempt-ok" "$TMP/out" "state-audit: OK (0 findings)"
+: >"$ST/repo-ghost2.lock"; touch -d "@$OLD30" "$ST/repo-ghost2.lock"
+: >"$ST/repo-commented.lock"; touch -d "@$OLD30" "$ST/repo-commented.lock"
+run_audit "$FIX" "$ST"
+check "lock-exempt-unknown-exit" "$rc" "1"
+has "lock-unknown-finding" "$TMP/out" "FINDING orphan-lock file=repo-ghost2.lock"
+has "lock-commented-finding" "$TMP/out" "FINDING orphan-lock file=repo-commented.lock"
+hasnt "lock-exempt-platform" "$TMP/out" "file=repo-platform.lock"
+hasnt "lock-exempt-svc-dir" "$TMP/out" "file=repo-svc-dir.lock"
+hasnt "lock-exempt-exec-slug" "$TMP/out" "file=repo-org_svcx.lock"
+hasnt "lock-exempt-queue-slug" "$TMP/out" "file=repo-org__svcx.lock"
+
+# 19. Real repo root: never crashes (exit 0 clean or 1 genuine findings;
 #     never assert clean on real historical state).
 rc=0
 bash "$AUDIT" --root "$REPO_ROOT" >"$TMP/out" 2>"$TMP/err" || rc=$?

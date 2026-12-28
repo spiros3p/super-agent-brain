@@ -31,7 +31,9 @@
 #   unknown-lane      dispatch-log data row lane with no
 #                     opencode/models/<lane>.json under root
 #   malformed-row     dispatch-log cols outside 9..12, repo-queue cols
-#                     outside 8..9 (blank lines and headers skipped)
+#                     outside 8..9 or status outside
+#                     queued|running|done|blocked (incl. empty)
+#                     (blank lines and headers skipped)
 #   stale-queue       queued|running row with enqueued_epoch older than the
 #                     stale threshold; running row whose sidecar pid is dead
 #                     (pid pinned to /proc starttime via queue-lib pid_alive;
@@ -45,8 +47,13 @@
 #   orphan-lock       *.lock file in state root whose recorded pid (first
 #                     content field, when numeric) is dead; or repo-<slug>.lock
 #                     whose slug matches no repo-queue row (any status,
-#                     slug matched as queue slug, exec slug, or raw repo)
-#                     and whose mtime is older than the stale threshold.
+#                     slug matched as queue slug, exec slug, or raw repo),
+#                     is not the platform repo, and is not a configured
+#                     service dir in scripts/workspace.conf (raw dir or
+#                     slug forms), and whose mtime is older than the
+#                     stale threshold. Direct-dispatch repos and the
+#                     platform repo legitimately hold such locks with
+#                     no queue row, so they never flag by age alone.
 #                     Singleton locks (local, queue-pump, queue, verdicts,
 #                     secrets, digest, jobs, ...) are persistent flock
 #                     markers by design: never orphans by age or freeness.
@@ -76,8 +83,11 @@ while [ "$#" -gt 0 ]; do
       STATE_DIR_ARG="${1#--state-dir=}"; shift ;;
     --root)
       [ "$#" -ge 2 ] || fail_usage "--root needs a value"
+      [ -n "$2" ] || fail_usage "--root must not be empty"
       ROOT="$2"; shift 2 ;;
-    --root=*) ROOT="${1#--root=}"; shift ;;
+    --root=*)
+      [ -n "${1#--root=}" ] || fail_usage "--root must not be empty"
+      ROOT="${1#--root=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail_usage "unknown argument: $1 (expected --state-dir DIR / --root DIR)" ;;
   esac
@@ -90,6 +100,9 @@ STALE_DAYS="${STATE_AUDIT_STALE_DAYS:-7}"
 case "$STALE_DAYS" in
   ''|*[!0-9]*) fail_usage "STATE_AUDIT_STALE_DAYS must be a non-negative integer (got: $STALE_DAYS)" ;;
 esac
+# 10# forces decimal: bare arithmetic reads 08 as an invalid octal (error,
+#     010 as 8) when the env value carries leading zeros.
+STALE_DAYS=$((10#$STALE_DAYS))
 
 STATE="${STATE_DIR_ARG:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}}"
 # Absent state dir = fresh workspace: nothing to audit, clean pass.
@@ -169,6 +182,10 @@ if [ -e "$QFILE" ]; then
       printf "FINDING malformed-row repo-queue.tsv line=%d cols=%d\n", NR, NF
       next
     }
+    $5 != "queued" && $5 != "running" && $5 != "done" && $5 != "blocked" {
+      printf "FINDING malformed-row repo-queue.tsv line=%d cols=%d status=%s\n", NR, NF, $5
+      next
+    }
   ' "$QFILE" >>"$FIND_TMP" || fail_usage "cannot read queue file: $QFILE"
   # Re-emit only well-formed rows for the bash pass (awk above already
   # appended malformed findings; a second awk pass over the same file
@@ -177,6 +194,7 @@ if [ -e "$QFILE" ]; then
     NR == 1 && $1 == "repo" { next }
     $0 == "" { next }
     NF < 8 || NF > 9 { next }
+    $5 != "queued" && $5 != "running" && $5 != "done" && $5 != "blocked" { next }
     {
       slug = $1; gsub(/\//, "__", slug)
       pid = ($8 == "" ? "-" : $8); ps = ($9 == "" ? "-" : $9)
@@ -272,6 +290,21 @@ done
 
 # --- orphan-lock -------------------------------------------------------------
 mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "$NOW"; }
+
+# Lock exemptions beyond queue rows (REPO_SLUGS from the queue pass):
+# the platform repo and configured service dirs (scripts/workspace.conf
+# dir column, non-comment <dir>|<remote> lines) hold repo locks via
+# direct dispatch with no queue row; match raw dir and slug forms.
+REPO_SLUGS["platform"]=1
+CONF_FILE="$ROOT/scripts/workspace.conf"
+if [ -r "$CONF_FILE" ]; then
+  while IFS= read -r sdir || [ -n "${sdir:-}" ]; do
+    [ -n "$sdir" ] || continue
+    REPO_SLUGS["$sdir"]=1
+    REPO_SLUGS["$(exec_slug_of "$sdir")"]=1
+    REPO_SLUGS["$(printf '%s' "$sdir" | sed 's|/|__|g')"]=1
+  done < <(awk -F'|' 'NF >= 2 && $1 !~ /^[[:space:]]*#/ { d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); if (d != "") print d }' "$CONF_FILE")
+fi
 
 shopt -s nullglob
 lock_files=("$STATE"/*.lock)
