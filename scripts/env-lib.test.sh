@@ -36,6 +36,20 @@ eq good-rc "$rc" "0"
 } >"$TMP/vals.want"
 if cmp -s "$TMP/vals.want" "$TMP/vals"; then ok good-values; else not_ok good-values; diff "$TMP/vals.want" "$TMP/vals" || true; fi
 
+# 1b. Precedence pin (shell side): file value WINS over preset environment
+# (gh-agent.env must override harness env; python side keeps setdefault —
+# divergence documented in both headers, pinned in ticket-lib.test.sh).
+rc=0
+(
+  PLAIN=preset
+  export PLAIN
+  . "$HERE/env-lib.sh"
+  load_env_file "$FIX/good.fixture"
+  [ "$PLAIN" = "plain-value" ] && echo FILE_WINS || echo PRESET_WON
+) >"$TMP/prec.out" 2>"$TMP/prec.err" || rc=$?
+eq precedence-rc "$rc" "0"
+has precedence-file-wins "$TMP/prec.out" "FILE_WINS"
+
 # 2. Bad fixtures: rc!=0, stderr names line+key, never the value, and the
 #    substitution payload is never executed.
 pwn="$PWD/env-lib-pwned-marker"
