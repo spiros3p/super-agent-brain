@@ -450,6 +450,7 @@ LOCK_FILE=""
 _local_i=1
 while [ "$_local_i" -le "$LOCAL_N" ]; do
   LOCK_FILE="$STATE_ROOT/local-slot-${_local_i}.lock"
+  # Rollout: drain old executors before upgrade; N=1 uses local-slot-1.lock, stale legacy local.lock ignored.
   exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
   if flock -n "$LOCAL_LOCK_FD"; then
     break

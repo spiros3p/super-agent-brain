@@ -206,7 +206,7 @@ check_prompt_for_secrets() {
     echo "remote-opencode-exec: missing secret checker: $CHECK_SECRETS" >&2
     return 64
   fi
-  if ! printf '%s' "$text" | bash "$CHECK_SECRETS" >/dev/null 2>&1; then
+  if ! printf '%s' "$text" | ( close_lock_fds_in_child; bash "$CHECK_SECRETS" ) >/dev/null 2>&1; then
     echo "remote-opencode-exec: prompt blocked by secret scan (strip secrets before dispatch)" >&2
     return 64
   fi
@@ -229,8 +229,8 @@ check_prompt_risk() {
     return 64
   fi
   local out="" rc=0 level=""
-  out="$(printf '%s' "$text" | bash "$CHECK_RISK" 2>/dev/null)" || rc=$?
-  level="$(printf '%s\n' "$out" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
+  out="$(close_lock_fds_in_child; printf '%s' "$text" | bash "$CHECK_RISK" 2>/dev/null)" || rc=$?
+  level="$(close_lock_fds_in_child; printf '%s\n' "$out" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
   case "$rc:$level" in
     0:LOW|0:MED|3:HIGH) ;;
     *) echo "remote-opencode-exec: prompt risk scan failed (check-brief-risk.sh exit $rc, level '${level:-none}'); refusing fail-closed" >&2; return 64 ;;
@@ -240,7 +240,7 @@ check_prompt_risk() {
       echo "remote-opencode-exec: cannot determine repo for verification; refusing --owner-confirmation unverified" >&2
       return 64
     fi
-    if ! owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO"; then
+    if ! ( close_lock_fds_in_child; owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO" ); then
       echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO)" >&2
       return 64
     fi
@@ -472,6 +472,11 @@ close_lock_fds_in_child() {
   return 0
 }
 
+# Run one external command in a subshell with the lock fds closed, so the
+# child (and any orphaned descendant) can never keep a lock alive past
+# this wrapper. Parent-held fds stay open in the wrapper itself.
+without_lock_fds() { ( close_lock_fds_in_child; "$@" ); }
+
 api_get() {
   local path="$1"
   auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - "$BASE$path" )
@@ -527,8 +532,8 @@ api_interrupt_session() {
 session_is_running() {
   local sid="${1:-}" raw="" state=""
   [ -n "$sid" ] || return 1
-  raw="$(api_get "/api/session/$sid" 2>/dev/null)" || return 1
-  state="$(printf '%s' "$raw" | jq -r '((.data.status // .data.state // .status // .state // "") | tostring | ascii_downcase)' 2>/dev/null || true)"
+  raw="$(close_lock_fds_in_child; api_get "/api/session/$sid" 2>/dev/null)" || return 1
+  state="$(close_lock_fds_in_child; printf '%s' "$raw" | jq -r '((.data.status // .data.state // .status // .state // "") | tostring | ascii_downcase)' 2>/dev/null || true)"
   case "$state" in
     running|run|busy|active|working|in_progress|in-progress) return 0 ;;
     *running*|*busy*)
@@ -537,7 +542,7 @@ session_is_running() {
         *) return 0 ;;
       esac ;;
   esac
-  if [ "$(printf '%s' "$raw" | jq -r '(.data.running // .running // false) | tostring' 2>/dev/null || true)" = "true" ]; then
+  if [ "$(close_lock_fds_in_child; printf '%s' "$raw" | jq -r '(.data.running // .running // false) | tostring' 2>/dev/null || true)" = "true" ]; then
     return 0
   fi
   return 1
@@ -566,7 +571,7 @@ interrupt_session_and_verify() {
 
 # Extract session id from create-session response (data.id first, then .id).
 session_id_of() {
-  jq -r '.data.id // .id // empty' 2>/dev/null || true
+  ( close_lock_fds_in_child; jq -r '.data.id // .id // empty' ) 2>/dev/null || true
 }
 
 # Newest COMPLETE assistant message text. API returns order=desc, newest first,
@@ -580,7 +585,7 @@ session_id_of() {
 # content-array, parts-array, info/parts, text/body shapes, and
 # array/messages/data envelopes.
 last_assistant_text() {
-  jq -r '
+  ( close_lock_fds_in_child; jq -r '
     def part_text:
       if type == "string" then .
       elif type == "object" then ((.text // .content // .body // empty) | if type == "string" then . else empty end)
@@ -614,11 +619,11 @@ last_assistant_text() {
       else true end;
     (msgs | map(select(is_assistant and is_complete) | msg_text | select(. != "" and . != null)))
     | first // empty
-  ' 2>/dev/null || true
+  ' ) 2>/dev/null || true
 }
 
 workspace_path_of_text() {
-  grep -oE '/workspace/[^[:space:]`"'"'"'()]+' | tail -n 1 | sed 's/[.,;:]*$//' || true
+  ( close_lock_fds_in_child; grep -oE '/workspace/[^[:space:]`"'"'"'()]+' | tail -n 1 | sed 's/[.,;:]*$//' ) || true
 }
 
 # Branch naming for the main-dir flow: the remote build runs on branch
@@ -707,7 +712,7 @@ maindir_prompt_of() {
 # main checkout path; takes the LAST match.
 maindir_path_of_text() {
   local cand
-  cand="$(workspace_path_of_text | tail -n 1 || true)"
+  cand="$(close_lock_fds_in_child; workspace_path_of_text | tail -n 1 || true)"
   while true; do
     case "$cand" in
       */) cand="${cand%/}" ;;
@@ -719,7 +724,7 @@ maindir_path_of_text() {
 
 # Newest opencode/<ticket> branch token in the reply text.
 maindir_branch_of_text() {
-  grep -oE 'opencode/[A-Za-z0-9._-]+' 2>/dev/null | tail -n 1 | sed -e 's/[.,;:]*$//' || true
+  ( close_lock_fds_in_child; grep -oE 'opencode/[A-Za-z0-9._-]+' 2>/dev/null | tail -n 1 | sed -e 's/[.,;:]*$//' ) || true
 }
 
 # Verify the reported branch equals opencode/<ticket>.
@@ -752,8 +757,8 @@ maindir_verify_path() {
 create_session() {
   local dir="$1"
   local body sid
-  body="$(session_body_of "$dir")"
-  sid="$(api_post "/api/session" "$body" 60 | session_id_of)"
+  body="$(close_lock_fds_in_child; session_body_of "$dir")"
+  sid="$(close_lock_fds_in_child; api_post "/api/session" "$body" 60 | session_id_of)"
   [ -n "$sid" ] || { echo "remote-opencode-exec: session create returned no id" >&2; exit 1; }
   printf '%s' "$sid"
 }
@@ -761,12 +766,12 @@ create_session() {
 # Pure body builders (tested offline; keep exact contract shapes here).
 session_body_of() {
   local dir="$1"
-  jq -n --arg d "$dir" '{location: {directory: $d}}'
+  ( close_lock_fds_in_child; jq -n --arg d "$dir" '{location: {directory: $d}}' )
 }
 
 prompt_body_of() {
   local text="$1"
-  jq -n --arg p "$text" '{text: $p}'
+  ( close_lock_fds_in_child; jq -n --arg p "$text" '{text: $p}' )
 }
 
 # Pure model body builder. Splits on the FIRST slash: providerID is before,
@@ -781,9 +786,9 @@ model_body_of() {
   esac
   local prov="${m%%/*}" mid="${m#*/}"
   if [ -n "$v" ] && [ "$v" != "-" ]; then
-    jq -n --arg p "$prov" --arg i "$mid" --arg v "$v" '{model: {providerID: $p, id: $i, variant: $v}}'
+    ( close_lock_fds_in_child; jq -n --arg p "$prov" --arg i "$mid" --arg v "$v" '{model: {providerID: $p, id: $i, variant: $v}}' )
   else
-    jq -n --arg p "$prov" --arg i "$mid" '{model: {providerID: $p, id: $i}}'
+    ( close_lock_fds_in_child; jq -n --arg p "$prov" --arg i "$mid" '{model: {providerID: $p, id: $i}}' )
   fi
 }
 
@@ -815,11 +820,11 @@ lane_file_of() {
 }
 
 lane_agent_of() {
-  jq -r '.agent // empty' "$(lane_file_of "$1")" 2>/dev/null || true
+  ( close_lock_fds_in_child; jq -r '.agent // empty' "$(lane_file_of "$1")" ) 2>/dev/null || true
 }
 
 lane_variant_of() {
-  jq -r '.variant // empty' "$(lane_file_of "$1")" 2>/dev/null || true
+  ( close_lock_fds_in_child; jq -r '.variant // empty' "$(lane_file_of "$1")" ) 2>/dev/null || true
 }
 
 # Pure agent body builder. Only build|plan.
@@ -829,7 +834,7 @@ agent_body_of() {
     build|plan) ;;
     *) echo "remote-opencode-exec: agent must be build or plan (got '$a')" >&2; return 64 ;;
   esac
-  jq -n --arg a "$a" '{agent: $a}'
+  ( close_lock_fds_in_child; jq -n --arg a "$a" '{agent: $a}' )
 }
 
 # POST the agent after the model POST, before the prompt.
@@ -840,7 +845,7 @@ set_session_agent() {
     *) echo "remote-opencode-exec: agent must be build or plan (got '$a')" >&2; exit 64 ;;
   esac
   local body
-  body="$(agent_body_of "$a")" || exit 64
+  body="$(close_lock_fds_in_child; agent_body_of "$a")" || exit 64
   api_post "/api/session/$sid/agent" "$body" 30 >/dev/null
 }
 
@@ -929,7 +934,7 @@ remote_local_clone_dir_of() {
 # clone and the wrapper maps it exactly like a staged-scan 21 below.
 # Seam stubbed by fixture tests.
 scripted_remote_push() {
-  scripted_commit_push "${1:-}" "${2:-}" "${3:-}" "${4:-}"
+  ( close_lock_fds_in_child; scripted_commit_push "${1:-}" "${2:-}" "${3:-}" "${4:-}" )
 }
 
 # PR base guard: never production.
@@ -1016,10 +1021,10 @@ state_dir_of() {
 # deterministically; prints the path. Hint is sanitized like repo slugs.
 save_transcript() {
   local msg="${1:-}" hint="${2:-session}" safe="" st="" path=""
-  safe="$(printf '%s' "$hint" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_')"
+  safe="$(close_lock_fds_in_child; printf '%s' "$hint" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_')"
   [ -n "$safe" ] || safe="session"
-  st="$(state_dir_of)"
-  mkdir -p "$st" || return 1
+  st="$(close_lock_fds_in_child; state_dir_of)"
+  without_lock_fds mkdir -p "$st" || return 1
   path="$st/$safe-transcript.txt"
   printf '%s' "$msg" >"$path" || return 1
   printf '%s' "$path"
@@ -1034,7 +1039,7 @@ require_final_result() {
     printf '%s' "$parsed"
     return 0
   fi
-  tpath="$(save_transcript "$msg" "$hint" 2>/dev/null || true)"
+  tpath="$(close_lock_fds_in_child; save_transcript "$msg" "$hint" 2>/dev/null || true)"
   echo "remote-opencode-exec: no machine final line in reply (session ${sid:-$hint}); transcript saved to ${tpath:-<unsaved>}" >&2
   return 1
 }
@@ -1044,8 +1049,8 @@ require_final_result() {
 # production) is never reused. Stubbed in offline tests.
 pr_url_for_head() {
   local repo="$1" head="$2"
-  "$SCRIPT_DIR/gh-agent.sh" pr list --repo "$repo" --head "$head" --base dev --json url \
-    --jq '.[0].url // empty' 2>/dev/null || true
+  ( close_lock_fds_in_child; "$SCRIPT_DIR/gh-agent.sh" pr list --repo "$repo" --head "$head" --base dev --json url \
+    --jq '.[0].url // empty' ) 2>/dev/null || true
 }
 
 # Remote SHA of refs/heads/<branch> (opencode/<ticket> includes its slash).
@@ -1054,8 +1059,8 @@ pr_url_for_head() {
 # otherwise the push did not land (stale/old SHA rejected).
 remote_sha_of() {
   local repo="$1" branch="$2"
-  "$SCRIPT_DIR/gh-agent.sh" api "repos/$repo/git/ref/heads/$branch" \
-    --jq '.object.sha // empty' 2>/dev/null || true
+  ( close_lock_fds_in_child; "$SCRIPT_DIR/gh-agent.sh" api "repos/$repo/git/ref/heads/$branch" \
+    --jq '.object.sha // empty' ) 2>/dev/null || true
 }
 
 # True when the remote ref for <branch> equals <sha>.
@@ -1067,7 +1072,7 @@ verify_push_sha() {
   esac
   [ "${#sha}" -eq 40 ] || return 1
   local remote
-  remote="$(remote_sha_of "$repo" "$branch")"
+  remote="$(close_lock_fds_in_child; remote_sha_of "$repo" "$branch")"
   [ -n "$remote" ] || return 1
   [ "$remote" = "$sha" ]
 }
@@ -1081,23 +1086,23 @@ do_push_commit() {
   local dir="$1" ticket="${2:-}" lane="${3:-}" model="${4:-}" variant="${5:-}" summary="${6:-}"
   maindir_branch_of "$ticket" >/dev/null || return 64
   local prompt sid msg
-  prompt="$(finish_prompt_of "$ticket" "$lane")" || return 64
+  prompt="$(close_lock_fds_in_child; finish_prompt_of "$ticket" "$lane")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
   check_prompt_risk "$prompt" || return 64
-  sid="$(create_session "$dir")"
+  sid="$(close_lock_fds_in_child; create_session "$dir")"
   LAST_PUSH_SID="$sid"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
   send_prompt "$sid" "$prompt"
   wait_session "$sid" || return $?
-  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
     local _poll_rc=0
     poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
     if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
       interrupt_session_and_verify "$sid"
     fi
-    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+    msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "push: empty assistant reply (session $sid)" 1
   printf '%s' "$msg"
@@ -1108,7 +1113,7 @@ do_push_commit() {
 # line from the .data array (form items may carry .id or .formID).
 # Anything else yields empty.
 request_ids_of() {
-  jq -r '.data? // empty | if type == "array" then .[] | select(type == "object") | (.id // .formID // .requestID // empty) | select(. != "") else empty end' 2>/dev/null || true
+  ( close_lock_fds_in_child; jq -r '.data? // empty | if type == "array" then .[] | select(type == "object") | (.id // .formID // .requestID // empty) | select(. != "") else empty end' ) 2>/dev/null || true
 }
 
 # Abort helper: returns 1 and prints session + request ids when anything
@@ -1119,35 +1124,35 @@ request_ids_of() {
 check_blocked_requests() {
   local sid="$1"
   local perm_raw form_raw perm form all ids
-  if ! perm_raw="$(api_get "/api/session/$sid/permission" 2>/dev/null)"; then
+  if ! perm_raw="$(close_lock_fds_in_child; api_get "/api/session/$sid/permission" 2>/dev/null)"; then
     echo "remote-opencode-exec: session $sid permission check failed (endpoint error)" >&2
     return 1
   fi
-  if ! form_raw="$(api_get "/api/session/$sid/form" 2>/dev/null)"; then
+  if ! form_raw="$(close_lock_fds_in_child; api_get "/api/session/$sid/form" 2>/dev/null)"; then
     echo "remote-opencode-exec: session $sid form check failed (endpoint error)" >&2
     return 1
   fi
-  if [ -z "$(printf '%s' "$perm_raw" | tr -d '[:space:]')" ]; then
+  if [ -z "$(close_lock_fds_in_child; printf '%s' "$perm_raw" | tr -d '[:space:]')" ]; then
     echo "remote-opencode-exec: session $sid permission check failed (empty response)" >&2
     return 1
   fi
-  if [ -z "$(printf '%s' "$form_raw" | tr -d '[:space:]')" ]; then
+  if [ -z "$(close_lock_fds_in_child; printf '%s' "$form_raw" | tr -d '[:space:]')" ]; then
     echo "remote-opencode-exec: session $sid form check failed (empty response)" >&2
     return 1
   fi
-  if ! printf '%s' "$perm_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
+  if ! printf '%s' "$perm_raw" | ( close_lock_fds_in_child; jq -e '.data | type == "array"' ) >/dev/null 2>&1; then
     echo "remote-opencode-exec: session $sid permission check failed (invalid response)" >&2
     return 1
   fi
-  if ! printf '%s' "$form_raw" | jq -e '.data | type == "array"' >/dev/null 2>&1; then
+  if ! printf '%s' "$form_raw" | ( close_lock_fds_in_child; jq -e '.data | type == "array"' ) >/dev/null 2>&1; then
     echo "remote-opencode-exec: session $sid form check failed (invalid response)" >&2
     return 1
   fi
-  perm="$(printf '%s' "$perm_raw" | request_ids_of || true)"
-  form="$(printf '%s' "$form_raw" | request_ids_of || true)"
-  all="$(printf '%s\n%s\n' "$perm" "$form" | grep -v '^$' || true)"
+  perm="$(close_lock_fds_in_child; printf '%s' "$perm_raw" | request_ids_of || true)"
+  form="$(close_lock_fds_in_child; printf '%s' "$form_raw" | request_ids_of || true)"
+  all="$(close_lock_fds_in_child; printf '%s\n%s\n' "$perm" "$form" | grep -v '^$' || true)"
   if [ -n "$all" ]; then
-    ids="$(printf '%s\n' "$all" | paste -sd' ' -)"
+    ids="$(close_lock_fds_in_child; printf '%s\n' "$all" | paste -sd' ' -)"
     echo "remote-opencode-exec: session $sid blocked on permission/form: $ids" >&2
     return 1
   fi
@@ -1161,25 +1166,25 @@ permission_reply_body_of() {
     once|always|reject) ;;
     *) echo "remote-opencode-exec: reply must be once|always|reject (got '$r')" >&2; return 64 ;;
   esac
-  jq -n --arg r "$r" '{decision: $r}'
+  ( close_lock_fds_in_child; jq -n --arg r "$r" '{decision: $r}' )
 }
 
 form_reply_body_of() {
   local v="$1"
-  jq -n --argjson v "$v" '{answer: $v}'
+  ( close_lock_fds_in_child; jq -n --argjson v "$v" '{answer: $v}' )
 }
 
 reply_permission() {
   local sid="$1" req="$2" decision="$3"
   local body
-  body="$(permission_reply_body_of "$decision")" || exit 64
+  body="$(close_lock_fds_in_child; permission_reply_body_of "$decision")" || exit 64
   api_post "/api/session/$sid/permission/$req/reply" "$body" 30 >/dev/null
 }
 
 reply_form() {
   local sid="$1" req="$2" value="$3"
   local body
-  body="$(form_reply_body_of "$value")"
+  body="$(close_lock_fds_in_child; form_reply_body_of "$value")"
   api_post "/api/session/$sid/form/$req/reply" "$body" 30 >/dev/null
 }
 
@@ -1187,7 +1192,7 @@ cancel_form() {
   local sid="$1" req="$2" message="${3:-}"
   local path="/api/session/$sid/form/$req"
   if [ -n "$message" ]; then
-    message="$(printf '%s' "$message" | jq -sRr @uri)"
+    message="$(close_lock_fds_in_child; printf '%s' "$message" | jq -sRr @uri)"
     path="$path?message=$message"
   fi
   auth_config | ( close_lock_fds_in_child; curl -sS --fail --max-time 30 -K - -X DELETE "$BASE$path" >/dev/null )
@@ -1197,7 +1202,7 @@ cancel_form() {
 # '/' -> '_', anything outside [A-Za-z0-9_.-] -> '_'.
 repo_slug_of() {
   local r="$1"
-  printf '%s' "$r" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_'
+  ( close_lock_fds_in_child; printf '%s' "$r" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_' )
 }
 
 repo_lock_file() {
@@ -1257,7 +1262,7 @@ acquire_remote_slot() {
   [ -n "$cap" ] || return 0
   need_cmd flock
   for ((i = 1; i <= cap; i++)); do
-    lockfile="$(remote_slot_lock_file "$i")"
+    lockfile="$(close_lock_fds_in_child; remote_slot_lock_file "$i")"
     exec {REMOTE_SLOT_FD}> "$lockfile" || { echo "remote-opencode-exec: cannot open lock $lockfile" >&2; exit 1; }
     if flock -n "$REMOTE_SLOT_FD"; then
       return 0
@@ -1282,38 +1287,38 @@ log_dispatch() {
   local vlog="${variant:-}"
   [ -z "$vlog" ] && vlog="-"
   local rlog
-  rlog="$(printf '%s' "$reason" | tr '\t' ' ')"
+  rlog="$(close_lock_fds_in_child; printf '%s' "$reason" | tr '\t' ' ')"
   local logfile
-  logfile="$(dispatch_log_file)"
-  mkdir -p "$(dirname "$logfile")"
+  logfile="$(close_lock_fds_in_child; dispatch_log_file)"
+  without_lock_fds mkdir -p "$(close_lock_fds_in_child; dirname "$logfile")"
   if [ ! -f "$logfile" ]; then
     printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\n' >"$logfile"
   fi
   local ts_epoch ts_iso
-  ts_epoch="$(date +%s)"
-  ts_iso="$(date -u +%FT%TZ)"
+  ts_epoch="$(close_lock_fds_in_child; date +%s)"
+  ts_iso="$(close_lock_fds_in_child; date -u +%FT%TZ)"
   # repo = owner/repo of the target (col 10); dir empty for remote rows.
   # Redact via secret-registry.sh --all, fail closed like opencode-exec.sh
   # secret_redact_all: buffer to temp, never write the raw row on helper
   # failure or empty output for non-empty input. Absent tool = passthrough.
   local _row_tmp _redacted_tmp _rc=0
-  _row_tmp="$(mktemp)" || { echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
+  _row_tmp="$(close_lock_fds_in_child; mktemp)" || { echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$ts_epoch" "$ts_iso" "$lane" "$agent" "$model" "$vlog" "$ticket" "$task_class" "$rlog" "${REMOTE_LOG_REPO:-}" "" \
-    >"$_row_tmp" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot buffer log row" >&2; exit 64; }
+    >"$_row_tmp" || { without_lock_fds rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot buffer log row" >&2; exit 64; }
   if [ -x "$SCRIPT_DIR/secret-registry.sh" ]; then
-    _redacted_tmp="$(mktemp)" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
-    "$SCRIPT_DIR/secret-registry.sh" redact --all <"$_row_tmp" >"$_redacted_tmp" || _rc=$?
+    _redacted_tmp="$(close_lock_fds_in_child; mktemp)" || { without_lock_fds rm -f "$_row_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot create temp file" >&2; exit 64; }
+    ( close_lock_fds_in_child; "$SCRIPT_DIR/secret-registry.sh" redact --all ) <"$_row_tmp" >"$_redacted_tmp" || _rc=$?
     if [ "$_rc" -ne 0 ] || { [ -s "$_row_tmp" ] && [ ! -s "$_redacted_tmp" ]; }; then
-      rm -f "$_row_tmp" "$_redacted_tmp"
+      without_lock_fds rm -f "$_row_tmp" "$_redacted_tmp"
       echo "remote-opencode-exec: secret redaction failed (helper exit $_rc); refusing to write dispatch log unredacted" >&2
       exit 64
     fi
-    cat "$_redacted_tmp" >>"$logfile" || { rm -f "$_row_tmp" "$_redacted_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot write log row" >&2; exit 64; }
-    rm -f "$_row_tmp" "$_redacted_tmp"
+    ( close_lock_fds_in_child; cat "$_redacted_tmp" ) >>"$logfile" || { without_lock_fds rm -f "$_row_tmp" "$_redacted_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot write log row" >&2; exit 64; }
+    without_lock_fds rm -f "$_row_tmp" "$_redacted_tmp"
   else
-    cat "$_row_tmp" >>"$logfile" || { rm -f "$_row_tmp"; echo "remote-opencode-exec: cannot write log row" >&2; exit 64; }
-    rm -f "$_row_tmp"
+    ( close_lock_fds_in_child; cat "$_row_tmp" ) >>"$logfile" || { without_lock_fds rm -f "$_row_tmp"; echo "remote-opencode-exec: cannot write log row" >&2; exit 64; }
+    without_lock_fds rm -f "$_row_tmp"
   fi
 }
 
@@ -1323,9 +1328,9 @@ write_last_run() {
   [ -z "$vlog" ] && vlog="-"
   local st="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
   local slug tdir
-  slug="$(repo_slug_of "$ticket")"
+  slug="$(close_lock_fds_in_child; repo_slug_of "$ticket")"
   tdir="$st/$slug"
-  mkdir -p "$tdir"
+  without_lock_fds mkdir -p "$tdir"
   printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s\n' \
     "$lane" "$agent" "$model" "$vlog" "$dir" "$ticket" "$sid" "$task_class" \
     >"$tdir/last-run.txt"
@@ -1340,14 +1345,14 @@ set_session_model() {
     *) echo "remote-opencode-exec: --model needs providerID/id (got '$m')" >&2; exit 64 ;;
   esac
   local body
-  body="$(model_body_of "$m" "$v")" || exit 64
+  body="$(close_lock_fds_in_child; model_body_of "$m" "$v")" || exit 64
   api_post "/api/session/$sid/model" "$body" 30 >/dev/null
 }
 
 send_prompt() {
   local sid="$1" text="$2"
   local body
-  body="$(prompt_body_of "$text")"
+  body="$(close_lock_fds_in_child; prompt_body_of "$text")"
   api_post "/api/session/$sid/prompt" "$body" 60 >/dev/null
 }
 
@@ -1357,23 +1362,23 @@ send_prompt() {
 # Timeout defaults to WAIT_TIMEOUT for direct calls.
 poll_for_reply() {
   local sid="$1" timeout="${2:-$WAIT_TIMEOUT}"
-  timeout="$(effective_timeout_for "$timeout")"
+  timeout="$(close_lock_fds_in_child; effective_timeout_for "$timeout")"
   local start now elapsed msg poll_sleep="$POLL_INTERVAL"
   case "$poll_sleep" in
     ''|*[!0-9]*) ;;
-    *) poll_sleep="$(normalize_decimal "$poll_sleep")" ;;
+    *) poll_sleep="$(close_lock_fds_in_child; normalize_decimal "$poll_sleep")" ;;
   esac
-  start="$(date +%s)"
+  start="$(close_lock_fds_in_child; date +%s)"
   while true; do
     if ! check_blocked_requests "$sid"; then
       return 2
     fi
-    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" 2>/dev/null | last_assistant_text || true)"
+    msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" 2>/dev/null | last_assistant_text || true)"
     [ -n "$msg" ] && return 0
-    now="$(date +%s)"
+    now="$(close_lock_fds_in_child; date +%s)"
     elapsed=$((now - start))
     [ "$elapsed" -ge "$timeout" ] && return 1
-    sleep "$poll_sleep"
+    without_lock_fds sleep "$poll_sleep"
   done
 }
 
@@ -1389,15 +1394,15 @@ wait_session() {
   # Hard max session age (G6): the single deadline is capped at
   # OPENCODE_RUNNER_MAX_SESSION_SEC (default 3600) even if the caller
   # timeout is larger.
-  eff="$(effective_timeout_for "$WAIT_TIMEOUT")"
-  start="$(date +%s)"
-  now="$(date +%s)"
+  eff="$(close_lock_fds_in_child; effective_timeout_for "$WAIT_TIMEOUT")"
+  start="$(close_lock_fds_in_child; date +%s)"
+  now="$(close_lock_fds_in_child; date +%s)"
   elapsed=$((now - start))
   remaining=$((eff - elapsed))
   if [ "$remaining" -gt 0 ]; then
     api_post "/api/experimental/session/$sid/wait" '{}' "$remaining" >/dev/null 2>&1 || true
   fi
-  now="$(date +%s)"
+  now="$(close_lock_fds_in_child; date +%s)"
   elapsed=$((now - start))
   remaining=$((eff - elapsed))
   [ "$remaining" -lt 0 ] && remaining=0
@@ -1438,19 +1443,19 @@ do_fetch_repo() {
   check_prompt_for_secrets "$prompt" || return 64
   check_prompt_risk "$prompt" || return 64
   local sid msg path parsed pstatus
-  sid="$(create_session "/workspace")"
+  sid="$(close_lock_fds_in_child; create_session "/workspace")"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
   send_prompt "$sid" "$prompt"
   wait_session "$sid" || return $?
-  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
     local _poll_rc=0
     poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
     if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
       interrupt_session_and_verify "$sid"
     fi
-    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+    msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "fetch: empty assistant reply (session $sid)" 1
   # Marker-gated (G6): fetch consumes the poll result, so status comes
@@ -1482,19 +1487,19 @@ do_prepare_maindir() {
   prompt="$(maindir_prompt_of "$ticket" "$ref")" || return 64
   check_prompt_for_secrets "$prompt" || return 64
   check_prompt_risk "$prompt" || return 64
-  sid="$(create_session "$clone_dir")"
+  sid="$(close_lock_fds_in_child; create_session "$clone_dir")"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "build"
   send_prompt "$sid" "$prompt"
   wait_session "$sid" || return $?
-  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
     local _poll_rc=0
     poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
     if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
       interrupt_session_and_verify "$sid"
     fi
-    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+    msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   [ -n "$msg" ] || die "maindir: empty assistant reply (session $sid)" 1
   # Marker-gated (G6): status and branch come only from the strict final
@@ -1522,10 +1527,10 @@ do_prepare_maindir() {
 fetch_prep_dir_of() {
   local repo="$1" ref="$2" ticket="$3" model="$4" variant="$5"
   local out fetch_code=0
-  out="$(do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
+  out="$(close_lock_fds_in_child; do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
   [ "$fetch_code" -eq 0 ] || return "$fetch_code"
   local wout prep_code=0
-  wout="$(do_prepare_maindir "${out#* }" "$ticket" "$ref" "$model" "$variant")" || prep_code=$?
+  wout="$(close_lock_fds_in_child; do_prepare_maindir "${out#* }" "$ticket" "$ref" "$model" "$variant")" || prep_code=$?
   [ "$prep_code" -eq 0 ] || return "$prep_code"
   printf '%s' "$wout"
 }
@@ -1587,7 +1592,7 @@ cmd_fetch() {
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
   local path sid out fetch_code=0
-  out="$(do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
+  out="$(close_lock_fds_in_child; do_fetch_repo "$repo" "$ref" "$model" "$variant")" || fetch_code=$?
   if [ "$fetch_code" -eq 2 ]; then
     log_dispatch "fetch" "build" "$model" "$variant" "$repo" "fetch" "blocked"
     exit 2
@@ -1715,7 +1720,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   load_password
   need_cmd curl; need_cmd jq; need_cmd flock
   local out dir sid msg diff prep_code=0 wait_code=0
-  out="$(fetch_prep_dir_of "$repo" "$ref" "$ticket_flag" "$model" "$variant")" || prep_code=$?
+  out="$(close_lock_fds_in_child; fetch_prep_dir_of "$repo" "$ref" "$ticket_flag" "$model" "$variant")" || prep_code=$?
   if [ "$prep_code" -eq 2 ]; then
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
     exit 2
@@ -1724,7 +1729,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     exit "$prep_code"
   fi
   dir="${out#* }"
-  sid="$(create_session "$dir")"
+  sid="$(close_lock_fds_in_child; create_session "$dir")"
   set_session_model "$sid" "$model" "$variant"
   set_session_agent "$sid" "$agent"
   send_prompt "$sid" "$full_prompt"
@@ -1736,14 +1741,14 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason timeout)"
     exit "$wait_code"
   fi
-  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   if [ -z "$msg" ]; then
     local _poll_rc=0
     poll_for_reply "$sid" >/dev/null 2>&1 || _poll_rc=$?
     if [ "$_poll_rc" -eq 1 ] || [ "$_poll_rc" -eq 2 ]; then
       interrupt_session_and_verify "$sid"
     fi
-    msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+    msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   fi
   if [ -z "$msg" ]; then
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason timeout)"
@@ -1755,7 +1760,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   # dir and the run continues — except --no-push runs, where the diff
   # IS the deliverable, so failure exits nonzero.
   local diff_rc=0
-  diff="$(fetch_diff "$dir" 2>/dev/null)" || diff_rc=$?
+  diff="$(close_lock_fds_in_child; fetch_diff "$dir" 2>/dev/null)" || diff_rc=$?
   if [ "$diff_rc" -eq 0 ]; then
     printf '\n--- diff (session %s) ---\n' "$sid"
     printf '%s\n' "$diff"
@@ -1776,9 +1781,9 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   # Build lanes: finish session (model never commits), then the wrapper
   # scripted-pushes in the local clone, verifies, opens dev PR.
   local summary push_msg push_sha branch parsed_push pstatus_push pr_base pr_head pr_title pr_body pr_url
-  summary="$(push_summary_of "$msg" "$ticket_flag")"
+  summary="$(close_lock_fds_in_child; push_summary_of "$msg" "$ticket_flag")"
   [ -n "$summary" ] || summary="$ticket_flag"
-  push_msg="$(do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
+  push_msg="$(close_lock_fds_in_child; do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
     local push_code=$?
     if [ "$push_code" -eq 2 ]; then
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
@@ -1788,11 +1793,11 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     return "$push_code"
   }
   printf '\n--- finish (session %s) ---\n%s\n' "$LAST_PUSH_SID" "$push_msg"
-  branch="$(maindir_branch_of "$ticket_flag")"
+  branch="$(close_lock_fds_in_child; maindir_branch_of "$ticket_flag")"
   # Marker-gated (G6/G7): no strict final line = hard error with the full
   # transcript saved; never a push. Status/branch come only from the
   # marker line (prose ignored); any marker sha is OPTIONAL and IGNORED.
-  if ! parsed_push="$(require_final_result "$push_msg" "$ticket_flag" "$LAST_PUSH_SID")"; then
+  if ! parsed_push="$(close_lock_fds_in_child; require_final_result "$push_msg" "$ticket_flag" "$LAST_PUSH_SID")"; then
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
     return 1
   fi
@@ -1821,14 +1826,14 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   # Scripted push in the local clone (audit-p0 G7). The pushed sha comes
   # from the helper stdout, NEVER from the marker (marker sha ignored).
   local clone_dir sc_out="" sc_rc=0 sc_err=""
-  clone_dir="$(remote_local_clone_dir_of "$dir")"
-  sc_err="$(mktemp 2>/dev/null || true)"
+  clone_dir="$(close_lock_fds_in_child; remote_local_clone_dir_of "$dir")"
+  sc_err="$(close_lock_fds_in_child; mktemp 2>/dev/null || true)"
   if [ -n "$sc_err" ]; then
-    sc_out="$(scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(scripted_commit_message_of "$lane" "$ticket_flag")" 2>"$sc_err")" || sc_rc=$?
-    cat "$sc_err" >&2 2>/dev/null || true
-    rm -f "$sc_err"
+    sc_out="$(close_lock_fds_in_child; scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(close_lock_fds_in_child; scripted_commit_message_of "$lane" "$ticket_flag")" 2>"$sc_err")" || sc_rc=$?
+    without_lock_fds cat "$sc_err" >&2 2>/dev/null || true
+    without_lock_fds rm -f "$sc_err"
   else
-    sc_out="$(scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(scripted_commit_message_of "$lane" "$ticket_flag")")" || sc_rc=$?
+    sc_out="$(close_lock_fds_in_child; scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(close_lock_fds_in_child; scripted_commit_message_of "$lane" "$ticket_flag")")" || sc_rc=$?
   fi
   push_sha="$sc_out"
   case "$sc_rc" in
@@ -1869,14 +1874,14 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   pr_base="dev"
   pr_base_check "$pr_base" || exit 64
   pr_head="$branch"
-  pr_title="$(push_title_of "$lane" "$ticket_flag" "$summary")"
+  pr_title="$(close_lock_fds_in_child; push_title_of "$lane" "$ticket_flag" "$summary")"
   pr_body="Remote $lane build for ticket $ticket_flag (session $sid, finish session $LAST_PUSH_SID; scripted push by wrapper). Branch $branch SHA $push_sha."
   check_prompt_for_secrets "$pr_title $pr_body" || exit 64
   check_prompt_risk "$pr_title $pr_body" || exit 64
-  pr_url="$(pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
+  pr_url="$(close_lock_fds_in_child; pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
   if [ -z "$pr_url" ]; then
     local pr_code=0
-    pr_url="$(OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")" || pr_code=$?
+    pr_url="$(close_lock_fds_in_child; OPENCODE_TICKET="$ticket_flag" OPENCODE_AGENT="$agent" OPENCODE_MODEL="$model" "$SCRIPT_DIR/pr-create.sh" --repo "$repo" --base "$pr_base" --head "$pr_head" --title "$pr_title" --body "$pr_body")" || pr_code=$?
     if [ "$pr_code" -ne 0 ]; then
       echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
@@ -1907,7 +1912,7 @@ cmd_review_handoff() {
   load_password
   need_cmd curl; need_cmd jq
   local msg raw
-  msg="$(api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
+  msg="$(close_lock_fds_in_child; api_get "/api/session/$sid/message?order=desc&limit=10" | last_assistant_text)"
   [ -n "$msg" ] || die "review-handoff: empty assistant reply (session $sid)" 1
   printf '=== final (session %s) ===\n%s\n' "$sid" "$msg"
   if raw="$(fetch_diff "$dir" 2>/dev/null)"; then

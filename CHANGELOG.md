@@ -6,6 +6,10 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ## [Unreleased]
 
+### Added
+
+- Remote slot cap + configurable local workers (audit-p0 B3, IDEA-069, P1-12): `OPENCODE_RUNNER_MAX_CONCURRENT=N` caps concurrent remote wrappers via numbered `remote-slot-<i>.lock` flock files (unset = uncapped, invalid fails closed 64, over-cap refuses exit 1); `SABO_LOCAL_WORKERS` (env) / `LOCAL_MAX_EXECUTORS` (`workspace.conf`) caps local executors via `local-slot-<i>.lock` in `opencode-exec.sh` (default 1 = serial) with the same cap enforced in the `orchestrator-jobs.sh` ledger (idempotent re-record of an already-tracked job succeeds at any cap).
+
 ### Changed
 
 - Env files parsed as data everywhere + secret registry encrypted at rest (audit-p0 B1, IDEA-064, glm5.4 P1-3): new `scripts/env-lib.sh` `load_env_file` (mirrored in `ticket_lib.py`) replaces every env-file sourcing site (`opencode-exec.sh`, `gh-agent.sh`, `remote-opencode-exec.sh`, `token-scope-check.sh`) — command substitution/backticks/bad keys rejected fail-closed (line+key only, never values), plain `KEY=value` files unchanged. `secret-registry.sh` gains encrypted mode (`secrets.tsv.enc`, openssl AES-256-CBC pbkdf2, operator-created `registry.key` 0600; threat model in header: backup/copy protection only, no MAC, not same-UID); migrate existing plaintext with `scripts/secret-registry.sh encrypt` (idempotent; `doctor.sh` WARNs plaintext/missing-key), rotate with `rekey --keyfile <new>`.

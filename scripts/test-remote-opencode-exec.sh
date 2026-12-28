@@ -3165,5 +3165,64 @@ for _g7_sc in 10 22 23 24; do
   rm -rf "$g7_root_sc" "$g7_state_sc"
 done
 
+# 41. Lock-fd inheritance (audit-p0 B3 review Must-fix): every child spawn
+# after lock acquisition runs with REMOTE_LOCK_FD/REMOTE_SLOT_FD closed, so
+# SIGKILLing the wrapper frees both locks immediately even while an orphan
+# sleep / slow curl lingers. Parent-held fds stay open in the wrapper.
+tmp_lockfd="$(mktemp -d)"
+lockfd_repo="$(OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" repo_lock_file "owner/repo")"
+lockfd_slot="$(OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" remote_slot_lock_file 1)"
+# Kill-during-poll-sleep: stub api_get (empty replies), poll sleeps 4s.
+(
+  export OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" OPENCODE_RUNNER_MAX_CONCURRENT=1
+  acquire_repo_lock "owner/repo"
+  acquire_remote_slot
+  api_get() {
+    case "$1" in
+      */permission|*/form) cat "$FIX/permission-empty.json" ;;
+      *) : >"$tmp_lockfd/ready-sleep"; printf '{}' ;;
+    esac
+  }
+  POLL_INTERVAL=4 poll_for_reply "sess-lockfd-sleep" 60 >/dev/null 2>&1
+) &
+lockfd_pid=$!
+for _ in $(seq 1 50); do [ -f "$tmp_lockfd/ready-sleep" ] && break; sleep 0.1; done
+sleep 0.5
+set +e
+flock -n "$lockfd_repo" true; _held_repo=$?
+flock -n "$lockfd_slot" true; _held_slot=$?
+set -e
+check "lockfd-sleep-repolock-held-while-running" "$([ "$_held_repo" -ne 0 ] && printf held || printf free)" "held"
+check "lockfd-sleep-slotlock-held-while-running" "$([ "$_held_slot" -ne 0 ] && printf held || printf free)" "held"
+kill -9 "$lockfd_pid" 2>/dev/null || true
+wait "$lockfd_pid" 2>/dev/null || true
+set +e
+flock -n "$lockfd_repo" true; _free_repo=$?
+flock -n "$lockfd_slot" true; _free_slot=$?
+set -e
+check "lockfd-sleep-repolock-freed-on-wrapper-kill" "$_free_repo" "0"
+check "lockfd-sleep-slotlock-freed-on-wrapper-kill" "$_free_slot" "0"
+# Kill-during-api_get: slow stub curl inside the production $(close; api_get)
+# pattern; the substitution shell itself must hold no locks during the call.
+(
+  export OPENCODE_RUNNER_LOCK_DIR="$tmp_lockfd" OPENCODE_RUNNER_MAX_CONCURRENT=1
+  acquire_repo_lock "owner/repo"
+  acquire_remote_slot
+  curl() { : >"$tmp_lockfd/ready-apiget"; sleep 4; }
+  _msg="$(close_lock_fds_in_child; api_get "/api/session/sess-lockfd" 2>/dev/null | last_assistant_text)"
+) &
+lockfd_pid2=$!
+for _ in $(seq 1 50); do [ -f "$tmp_lockfd/ready-apiget" ] && break; sleep 0.1; done
+sleep 0.5
+kill -9 "$lockfd_pid2" 2>/dev/null || true
+wait "$lockfd_pid2" 2>/dev/null || true
+set +e
+flock -n "$lockfd_repo" true; _free2_repo=$?
+flock -n "$lockfd_slot" true; _free2_slot=$?
+set -e
+check "lockfd-apiget-repolock-freed-on-wrapper-kill" "$_free2_repo" "0"
+check "lockfd-apiget-slotlock-freed-on-wrapper-kill" "$_free2_slot" "0"
+rm -rf "$tmp_lockfd"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

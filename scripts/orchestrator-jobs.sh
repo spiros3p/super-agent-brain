@@ -166,13 +166,15 @@ case "$CMD" in
     prune_stale
     EXISTING="$(active_row || true)"
     ACTIVE_COUNT="$(awk -F'\t' 'NR > 1 && $1 != "" { n++ } END { print n + 0 }' "$JOBS_FILE")"
+    # Idempotency checked against ALL active rows before any cap refusal:
+    # re-recording an existing job succeeds even at the cap (e.g. j2 of 2).
+    if awk -F'\t' -v j="$JOB_ID" 'NR > 1 && $1 == j { found=1 } END { exit(found ? 0 : 1) }' "$JOBS_FILE"; then
+      echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
+      exit 0
+    fi
     if [ -n "$EXISTING" ]; then
       EXISTING_JID="$(printf '%s' "$EXISTING" | cut -f1)"
       EXISTING_TICKET="$(printf '%s' "$EXISTING" | cut -f2)"
-      if [ "$EXISTING_JID" = "$JOB_ID" ]; then
-        echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
-        exit 0
-      fi
       if [ "$LOCAL_CAP" = "1" ]; then
         fail_policy "second local denied: active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
       fi
