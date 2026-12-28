@@ -96,6 +96,11 @@ if [ -r "$SCRIPT_ROOT/scripts/conf-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_ROOT/scripts/conf-lib.sh"
 fi
+if [ -r "$SCRIPT_ROOT/scripts/ledger-lib.sh" ]; then
+  # shellcheck source=ledger-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_ROOT/scripts/ledger-lib.sh"
+fi
 if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
   RELEASE_SLUG="$(conf_slug_of "$(repo_slug_of "$REPO_TOP")")"
   if [ -n "$RELEASE_SLUG" ]; then
@@ -223,10 +228,20 @@ if ! awk -v h="$HEAD_LINE" 'NR>h{if(/^##[[:space:]]/)exit(found?0:1);if(/[^[:spa
 fi
 
 FOUND_LOG="$PLATFORM_ROOT/.opencode-exec/dispatch-log.tsv"
-[ -f "$FOUND_LOG" ] \
-  || fail "no dispatch-log.tsv at platform root: $FOUND_LOG (repo-top logs not consulted)"
-if ! awk -F'\t' -v t="$TICKET" '($3 == "build" || $3 == "build-fallback") && $7 == t { found=1 } END { exit(found ? 0 : 1) }' "$FOUND_LOG"; then
-  fail "no build row for ticket $TICKET in $FOUND_LOG (platform-root only; repo-top logs not consulted)"
+if [ ! -f "$FOUND_LOG" ] && [ ! -f "$FOUND_LOG.1.gz" ] && [ ! -f "$FOUND_LOG.2.gz" ] && [ ! -f "$FOUND_LOG.3.gz" ]; then
+  fail "no dispatch-log.tsv at platform root: $FOUND_LOG (repo-top logs not consulted)"
+fi
+# Scan across rotated generations via ledger_rows (ledger-lib.sh, B8):
+# current + .1.gz..3.gz, so a build row that rotated out of the
+# current file still satisfies the platform-root log gate.
+if command -v ledger_rows >/dev/null 2>&1; then
+  _log_rows_ok=1
+  ledger_rows "$FOUND_LOG" | awk -F'\t' -v t="$TICKET" '($3 == "build" || $3 == "build-fallback") && $7 == t { found=1 } END { exit(found ? 0 : 1) }' || _log_rows_ok=0
+  [ "$_log_rows_ok" = "1" ] \
+    || fail "no build row for ticket $TICKET in $FOUND_LOG (platform-root only; repo-top logs not consulted)"
+else
+  awk -F'\t' -v t="$TICKET" '($3 == "build" || $3 == "build-fallback") && $7 == t { found=1 } END { exit(found ? 0 : 1) }' "$FOUND_LOG" \
+    || fail "no build row for ticket $TICKET in $FOUND_LOG (platform-root only; repo-top logs not consulted)"
 fi
 
 echo "release-guard: PASS: version=$VERSION_ARG ticket=$TICKET branch=$BRANCH repo=$REPO_TOP log=$FOUND_LOG (log source: platform-root only)"

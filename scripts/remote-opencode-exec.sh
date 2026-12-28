@@ -62,6 +62,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/scripted-commit.sh"
 # shellcheck source=env-lib.sh
 . "$SCRIPT_DIR/env-lib.sh"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 # shellcheck disable=SC2034 # consumed by the sourced remote-* libs
 ROOT="${OPENCODE_EXEC_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 

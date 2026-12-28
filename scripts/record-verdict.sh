@@ -11,6 +11,8 @@ set -Eeuo pipefail
 trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=ledger-lib.sh
+. "$ROOT/scripts/ledger-lib.sh"
 if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
   STATE="$OPENCODE_EXEC_STATE"
 else
@@ -70,14 +72,19 @@ no_ctrl "note" "$NOTE"
 
 LOG="$STATE/dispatch-log.tsv"
 VERDICTS="$STATE/verdicts.tsv"
-[ -f "$LOG" ] || die "missing dispatch log at $LOG"
+if [ ! -f "$LOG" ] && [ ! -f "$LOG.1.gz" ] && [ ! -f "$LOG.2.gz" ] && [ ! -f "$LOG.3.gz" ]; then
+  die "missing dispatch log at $LOG"
+fi
 command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot lock verdicts ledger"
 
-if ! awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
+# Scan across rotated generations via ledger_rows (ledger-lib.sh, B8):
+# current + .1.gz..3.gz, so an audits/research row that rotated out of
+# the current file still confirms the audit-ref.
+if ! ledger_rows "$LOG" | awk -F'\t' -v t="$TICKET" -v r="$AUDIT_REF" '
   NR==1 && $1=="ts_epoch" { next }
   ($3=="audits" || $3=="audits-fallback" || $3=="research" || $3=="research-fallback") && $7==t && ($1==r || $2==r) { found=1 }
   END { exit !found }
-' "$LOG"; then
+'; then
   die "audit-ref '$AUDIT_REF' does not match an audits/research dispatch row for ticket '$TICKET' in $LOG"
 fi
 
