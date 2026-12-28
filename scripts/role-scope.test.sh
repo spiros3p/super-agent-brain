@@ -172,6 +172,25 @@ else
   bad "concurrent ledger lock + valid rows"
 fi
 
+# single-pass matcher: a 400-path check starts python3 exactly once (PATH shim)
+REAL_PY="$(command -v python3 || true)"
+if [ -n "$REAL_PY" ]; then
+  mkdir -p "$TMP/shimbin"
+  {
+    printf '#!/bin/sh\n'
+    printf 'printf "x\\n" >>"%s/py-count"\n' "$TMP"
+    printf 'exec "%s" "$@"\n' "$REAL_PY"
+  } >"$TMP/shimbin/python3"
+  chmod +x "$TMP/shimbin/python3"
+  { for i in $(seq 1 300); do printf 'tests/a/%s.ts\n' "$i"; done; for i in $(seq 1 100); do printf 'src/b/%s.ts\n' "$i"; done; } >"$TMP/many-paths.txt"
+  rm -f "$TMP/py-count"
+  out="$(PATH="$TMP/shimbin:$PATH" bash -c '. "$1/scripts/role-scope.sh"; role_scope_offenders "$2" tester tickx "$3" <"$4"' _ "$HERE/.." "$TMP/scope.json" "$TMP/verdicts-none.tsv" "$TMP/many-paths.txt")"
+  assert_eq "single python3 start for 400-path check" "$(grep -c . "$TMP/py-count" || true)" "1"
+  assert_eq "400-path check offenders" "$(printf '%s\n' "$out" | grep -c . || true)" "100"
+else
+  bad "single python3 start (no real python3 to shim)"
+fi
+
 # role names
 for r in build designer tester; do role_name_ok "$r" && ok "role $r ok" || bad "role $r ok"; done
 for r in architect "" reviewer; do if role_name_ok "$r"; then bad "role '$r' must fail"; else ok "role '$r' rejected"; fi; done
