@@ -48,7 +48,7 @@ rc=0
   [ "$PLAIN" = "plain-value" ] && echo FILE_WINS || echo PRESET_WON
 ) >"$TMP/prec.out" 2>"$TMP/prec.err" || rc=$?
 eq precedence-rc "$rc" "0"
-has precedence-file-wins "$TMP/prec.out" "FILE_WINS"
+eq precedence-file-wins "$(cat "$TMP/prec.out")" "FILE_WINS"
 
 # 2. Bad fixtures: rc!=0, stderr names line+key, never the value, and the
 #    substitution payload is never executed.
