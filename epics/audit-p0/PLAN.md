@@ -142,3 +142,24 @@ env-as-data, P1-4 scope matcher, P1-5 ledger rotation (after A3),
 P1-6 runner split, P1-7 routing config, P1-9 per-repo verify, P1-11
 python parity + failed-send exits, P1-12 concurrency cap. Skipped:
 P1-10/IDEA-050 (owner-gated conflict, recorded), P1-13 (speculative).
+
+## Extension 3: Batch B — glm5.4 P1 core minus P1-1 (2026-12-28)
+
+Owner directive: proceed Batch B, skip P1-1 (in-harness hooks) for now.
+Same workflow: feature PRs into `epic/audit-p0`, standing reviewer
+(ponytail-review format) per step, concerns to Qwen session. F3 above
+now executes after B7 (VERSION 0.4.0).
+
+| # | Step | Size | INDEX |
+|---|---|---|---|
+| B1 | P1-3 env files parsed as data (no sourcing; command-substitution rejected) in conf-lib + ticket_lib; secret registry encrypted at rest (Qwen-consulted scheme) | M | 064 |
+| B2 | P1-4 single-pass scope matcher (one python process for whole file list; 3000-file cap retained fail-closed) | S/M | 065 |
+| B3 | P1-12 remote concurrency cap + configurable local workers (default 1; ADR-009-compatible) | S/M | 069 |
+| B4 | P1-11 ruff+pytest in offline suite/CI; failed sends exit nonzero + counted (ticket.py/tickets_remind.py) | M | 015 |
+| B5 | P1-7 one routing configuration file; ROUTING.md table generated; drift check; hard-coded slugs removed from scripts | M | 014 |
+| B6 | P1-6 remote runner split (API library + push flow + maintenance flow; test file split same seams) | L | 013 |
+| B7 | P1-9 per-repository verify/release commands (workspace.conf-configured, consumed by preflight/release guards) | M | 033-adjacent |
+| B8 | P1-5 ledger rotation + ticket index (size-based rotation; lane checks read index) | M | 066 |
+
+Skipped this epic: P1-1 hooks (owner: for now), P1-10/IDEA-050 (owner-gated
+conflict stands), P1-13 (speculative second seat).
