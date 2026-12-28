@@ -104,6 +104,7 @@ Then gather facts:
 - Read ATTENTION.md and list every open item with its owner and blocking state.
 - List checks that are enabled and due/overdue; do not run check actions.
 - Run ${ROOT}/scripts/stuck-detect.sh and report any STUCK lines as active blockers.
+- Read repo-queue.tsv under \$OPENCODE_EXEC_STATE (default ${ROOT}/.opencode-exec/): report per-repo queue depth + oldest-ticket age.
 EOF
 )"
 

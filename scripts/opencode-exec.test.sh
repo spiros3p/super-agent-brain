@@ -1176,6 +1176,123 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sweep-fail >/dev/null 2>&1 || true
 
+# (v) runtime-facts block (audit-p0 A4, IDEA-038): queue counts/oldest age,
+# quota max/age/stale, endpoints, lane + orchestrator model ride in the
+# brief (after the sync preamble) and are appended to last-run post-run.
+f_has() { if grep -qF -- "$2" "$1"; then echo "ok: $3"; PASS=$((PASS+1)); else echo "NOT OK: $3 (missing [$2] in $1)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi; }
+f_range() { # <file> <key> <lo> <hi> <name>
+  local _fv=""
+  _fv="$(sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 || true)"
+  case "$_fv" in
+    ''|*[!0-9]*) echo "NOT OK: $5 (value [$_fv] not numeric)"; FAIL_COUNT=$((FAIL_COUNT+1)); return 0 ;;
+  esac
+  if [ "$_fv" -ge "$3" ] && [ "$_fv" -le "$4" ]; then echo "ok: $5"; PASS=$((PASS+1)); else echo "NOT OK: $5 (value $_fv outside [$3,$4])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+}
+git -C "$SVC" checkout -q main 2>/dev/null || true
+_now0="$(date +%s)"
+{
+  printf 'repo\tticket\tlane\ttask-class\tstatus\tenqueued_epoch\tupdated_epoch\tpid\tpump_starttime\n'
+  printf 'svc-a\tt-old\tbuild\tbuild\tqueued\t%s\t%s\t-\t-\n' "$((_now0 - 7200))" "$((_now0 - 7200))"
+  printf 'svc-a\tt-run\tbuild\tbuild\trunning\t%s\t%s\t123\t-\n' "$((_now0 - 3600))" "$((_now0 - 3600))"
+  printf 'svc-b\tt-blocked\tbuild\tbuild\tblocked\t%s\t%s\t-\t-\n' "$((_now0 - 100))" "$((_now0 - 100))"
+  printf 'svc-b\tt-done\tbuild\tbuild\tdone\t%s\t%s\t-\t-\n' "$((_now0 - 5000))" "$((_now0 - 5000))"
+  printf 'svc-b\tt-q2\tbuild\tbuild\tqueued\t%s\t%s\t-\t-\n' "$((_now0 - 400))" "$((_now0 - 400))"
+} >"$TMP/state/repo-queue.tsv"
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t42\t-\tok\n' "$((_now0 - 60))"
+  printf '%s\t2026-12-27T00:00:00Z\tweekly\t77\t-\tok\n' "$((_now0 - 60))"
+} >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-fresh" --lane plan --ticket t-facts --dir "$SVC" --task-class planning -- "facts fresh check"
+f_has "$STUB_LOG" '== SABO RUNTIME FACTS (local state, may be stale) ==' "facts-header"
+f_has "$STUB_LOG" 'queue.svc-a.queued=1' "facts-svca-queued"
+f_has "$STUB_LOG" 'queue.svc-a.running=1' "facts-svca-running"
+f_has "$STUB_LOG" 'queue.svc-a.blocked=0' "facts-svca-blocked0"
+f_has "$STUB_LOG" 'queue.svc-a.done=0' "facts-svca-done0"
+f_has "$STUB_LOG" 'queue.svc-b.queued=1' "facts-svcb-queued"
+f_has "$STUB_LOG" 'queue.svc-b.blocked=1' "facts-svcb-blocked"
+f_has "$STUB_LOG" 'queue.svc-b.done=1' "facts-svcb-done"
+f_range "$STUB_LOG" 'queue.oldest_age_sec' 7100 7300 "facts-global-oldest-age"
+f_range "$STUB_LOG" 'queue.svc-a.oldest_age_sec' 7100 7300 "facts-svca-oldest-age"
+f_range "$STUB_LOG" 'queue.svc-b.oldest_age_sec' 300 600 "facts-svcb-oldest-age"
+f_has "$STUB_LOG" 'quota.max_percent=77' "facts-quota-max"
+f_has "$STUB_LOG" 'quota.stale=false' "facts-quota-fresh"
+f_range "$STUB_LOG" 'quota.age_sec' 0 300 "facts-quota-age"
+f_has "$STUB_LOG" 'endpoint.runner=http://127.0.0.1:4096' "facts-endpoint-runner-default"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=true' "facts-endpoint-loopback"
+f_has "$STUB_LOG" 'endpoint.usage=https://opencode.ai/zen/go/v1/usage' "facts-endpoint-usage"
+f_has "$STUB_LOG" 'lane.model=opencode-go/claude-haiku-5-5' "facts-lane-model"
+f_has "$STUB_LOG" 'lane.agent=plan' "facts-lane-agent"
+f_has "$STUB_LOG" 'orchestrator.model=unknown' "facts-orchestrator-unknown"
+_off_pre="$(grep -boF -- 'clean tree; on branch opencode/t-facts' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+_off_fact="$(grep -boF -- '== SABO RUNTIME FACTS' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+_off_task="$(grep -boF -- 'facts fresh check' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+if [ -n "$_off_pre" ] && [ -n "$_off_fact" ] && [ -n "$_off_task" ] && [ "$_off_pre" -le "$_off_fact" ] && [ "$_off_fact" -lt "$_off_task" ]; then
+  echo "ok: facts-after-preamble-before-task"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts injection order pre=$_off_pre fact=$_off_fact task=$_off_task"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$TMP/state/t-facts/last-run.txt" '== SABO RUNTIME FACTS (local state, may be stale) ==' "facts-last-run-header"
+f_has "$TMP/state/t-facts/last-run.txt" 'queue.svc-a.running=1' "facts-last-run-count"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts >/dev/null 2>&1 || true
+# Orchestrator model parsed from dsh/models/orchestrator.yml when readable.
+mkdir -p "$TMP/dsh/models"
+printf '  config:\n    provider: opencode-go\n    model: deepseek-v4.1-flash\n' >"$TMP/dsh/models/orchestrator.yml"
+: >"$STUB_LOG"
+run_exec "facts-orchestrator" --lane plan --ticket t-facts-orch --dir "$SVC" --task-class planning -- "facts orchestrator check"
+f_has "$STUB_LOG" 'orchestrator.model=opencode-go/deepseek-v4.1-flash' "facts-orchestrator-parsed"
+rm -rf "$TMP/dsh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-orch >/dev/null 2>&1 || true
+# Custom runner endpoint: env wins, non-loopback labeled false.
+: >"$STUB_LOG"
+if OPENCODE_RUNNER_URL="https://runner.example:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-endpoint --dir "$SVC" --task-class planning -- "facts endpoint check" >/dev/null 2>"$TMP/facts-endpoint.err"; then
+  echo "ok: facts-endpoint-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-endpoint run failed:"; cat "$TMP/facts-endpoint.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.runner=https://runner.example:4096' "facts-endpoint-custom"
+f_has "$STUB_LOG" 'endpoint.runner_loopback=false' "facts-endpoint-not-loopback"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-endpoint >/dev/null 2>&1 || true
+# Stale quota snapshot flagged stale=true (age past QUOTA_SNAPSHOT_MAX_AGE_SEC).
+_now0="$(date +%s)"
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$((_now0 - 7200))"
+} >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-stale" --lane plan --ticket t-facts-stale --dir "$SVC" --task-class planning -- "facts stale check"
+f_has "$STUB_LOG" 'quota.max_percent=10' "facts-stale-max"
+f_has "$STUB_LOG" 'quota.stale=true' "facts-stale-flag"
+f_range "$STUB_LOG" 'quota.age_sec' 7100 7300 "facts-stale-age"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-stale >/dev/null 2>&1 || true
+# Absent state files: graceful absent lines, dispatch proceeds.
+rm -f "$TMP/state/repo-queue.tsv" "$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-absent" --lane plan --ticket t-facts-absent --dir "$SVC" --task-class planning -- "facts absent check"
+f_has "$STUB_LOG" 'queue: no queue file' "facts-absent-queue"
+f_has "$STUB_LOG" 'quota: no snapshot' "facts-absent-quota"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-absent >/dev/null 2>&1 || true
+# Malformed state files: unparsed lines, dispatch still proceeds.
+printf 'garbage header\nnot\ta\tqueue\n' >"$TMP/state/repo-queue.tsv"
+printf 'nonsense\n' >"$TMP/state/quota-snapshot.tsv"
+: >"$STUB_LOG"
+run_exec "facts-malformed" --lane plan --ticket t-facts-malformed --dir "$SVC" --task-class planning -- "facts malformed check"
+f_has "$STUB_LOG" 'queue: unparsed' "facts-malformed-queue"
+f_has "$STUB_LOG" 'quota: unparsed' "facts-malformed-quota"
+f_has "$STUB_LOG" 'quota.stale=true' "facts-malformed-stale"
+rm -f "$TMP/state/repo-queue.tsv" "$TMP/state/quota-snapshot.tsv"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-malformed >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

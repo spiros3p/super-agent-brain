@@ -206,6 +206,13 @@ eq "raw-redact-fail-reached-call-2" "$(cat "$TMP/redact-count2" 2>/dev/null || t
 if cmp -s "$TMP/prior-raw.jsonl" "$raw_file"; then ok "raw-redact-fail-prior-raw-preserved-byte-identical"; else bad "raw-redact-fail-prior-raw-preserved-byte-identical"; fi
 if [ -z "$(ls "$STATE_DIR"/digests/*-daily.md 2>/dev/null)" ]; then ok "raw-redact-fail-no-new-out"; else bad "raw-redact-fail-no-new-out (a daily .md file exists)"; fi
 
+# 13. Prompt instructs queue depth + oldest-ticket age facts (IDEA-008).
+run_digest ok daily --dry-run
+eq "queue-facts-exit" "$rc" "0"
+has "queue-facts-file" "$TMP/out" "repo-queue.tsv"
+has "queue-facts-depth" "$TMP/out" "queue depth"
+has "queue-facts-age" "$TMP/out" "oldest-ticket age"
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
