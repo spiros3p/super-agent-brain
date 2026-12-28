@@ -34,7 +34,7 @@ description: >
    Smoke then batch: new scope runs `smoke` first, then the batch with
    `--batch`; the guard requires a `smoke` row for the ticket before batch.
 2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused). Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
-3. **Queue the ticket + local cap (single-local resource guard)**:
+3. **Queue the ticket + local cap (local resource guard)**:
    default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when
    configured (`SABO_LOCAL_WORKERS` env wins); max 1 active task per repo. Enqueue
    first (`scripts/repo-queue.sh enqueue --repo <name|platform> --ticket
