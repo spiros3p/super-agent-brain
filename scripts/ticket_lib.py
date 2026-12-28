@@ -304,6 +304,64 @@ def send(envelope: dict[str, object]) -> dict[str, object]:
     return data
 
 
+# Send-failure classification (audit-p0 B4): transport = send-layer failures
+# (HTTPError is a URLError is an OSError; TimeoutError is an OSError;
+# RuntimeError is how send() normalizes HTTP/URLError, not-sent replies and
+# a missing notify token). Data = ticket-row handling (JSONDecodeError is a
+# ValueError; KeyError/TypeError from row fields / envelope encoding).
+TRANSPORT_EXCEPTIONS = (urllib.error.URLError, TimeoutError, OSError, RuntimeError)
+DATA_EXCEPTIONS = (ValueError, KeyError, TypeError)
+
+
+def classify_send_error(exc: BaseException) -> str:
+    """Return 'transport' or 'data' for a send-attempt exception."""
+    if isinstance(exc, TRANSPORT_EXCEPTIONS):
+        return "transport"
+    if isinstance(exc, DATA_EXCEPTIONS):
+        return "data"
+    return "transport"  # unknown: send() normalizes its failures; assume send-layer
+
+
+class SendFailures:
+    """Counts failed send attempts by class. Summary format (stable,
+    digest-readable): 'sends failed=N (transport=T data=D)'."""
+
+    def __init__(self) -> None:
+        self.transport = 0
+        self.data = 0
+
+    @property
+    def total(self) -> int:
+        return self.transport + self.data
+
+    def record(self, exc: BaseException) -> str:
+        kind = classify_send_error(exc)
+        if kind == "transport":
+            self.transport += 1
+        else:
+            self.data += 1
+        return kind
+
+    def summary(self) -> str:
+        return f"sends failed={self.total} (transport={self.transport} data={self.data})"
+
+
+def send_counted(build_envelope, send_fn, failures: SendFailures, ticket: str, label: str):
+    """Build the envelope and make one send attempt. On any Exception:
+    record it (classify_send_error fallback: unknown -> transport), print
+    '<ticket> <label>: <kind> (<ExcType>)' to stderr (ticket id + outcome +
+    class + exception type only; never the exception message, which can
+    echo ticket payloads/server detail), return None so remaining tickets
+    process. On success return send_fn's data dict."""
+    try:
+        envelope = build_envelope()
+        return send_fn(envelope)
+    except Exception as exc:
+        kind = failures.record(exc)
+        print(f"{ticket} {label}: {kind} ({type(exc).__name__})", file=sys.stderr)
+        return None
+
+
 def make_envelope(
     category: str, ticket: str, repo: str, branch: str,
     summary: str, action: str, links: str, deadline: str,

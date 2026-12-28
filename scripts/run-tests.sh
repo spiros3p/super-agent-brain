@@ -64,10 +64,45 @@ for suite in "${suites[@]}"; do
   fi
 done
 
-echo "Suites: $(( ${#suites[@]} - ${#failed[@]} )) passed, ${#failed[@]} failed, ${#suites[@]} total in ${total_secs}s."
-if [ "${#failed[@]}" -gt 0 ]; then
-  echo "FAILED (${#failed[@]}):"
-  printf '  %s\n' "${failed[@]}"
+# Python parity (audit-p0 B4): ruff + pytest only when binaries present —
+# offline dev machines without the tools stay green with a skip note; CI
+# installs pinned versions (see .github/workflows/offline-suite.yml).
+py_failed=()
+run_python_check() { # <label> <cmd...>
+  local label="$1"; shift
+  echo "== $label"
+  start_secs="$(date +%s)"
+  rc=0
+  if [ "$have_timeout" -eq 1 ]; then
+    timeout "$TIMEOUT_SECS" "$@" || rc=$?
+  else
+    "$@" || rc=$?
+  fi
+  secs=$(( $(date +%s) - start_secs ))
+  total_secs=$(( total_secs + secs ))
+  if [ "$rc" -eq 0 ]; then
+    echo "OK ${secs}s $label"
+  else
+    echo "FAIL ${secs}s $label"
+    py_failed+=("$label")
+  fi
+}
+if command -v ruff >/dev/null 2>&1; then
+  run_python_check "ruff check scripts" ruff check scripts
+else
+  echo "SKIP ruff check scripts (ruff binary absent)"
+fi
+if command -v pytest >/dev/null 2>&1; then
+  run_python_check "pytest (scripts/tests)" pytest -q
+else
+  echo "SKIP pytest (scripts/tests) (pytest binary absent)"
+fi
+
+shell_passed_count=$(( ${#suites[@]} - ${#failed[@]} ))
+echo "Suites: $shell_passed_count passed, ${#failed[@]} failed, ${#suites[@]} total in ${total_secs}s."
+if [ "${#failed[@]}" -gt 0 ] || [ "${#py_failed[@]}" -gt 0 ]; then
+  echo "FAILED ($(( ${#failed[@]} + ${#py_failed[@]} ))): "
+  printf '  %s\n' "${failed[@]}" "${py_failed[@]}"
   exit 1
 fi
 echo "All ${#suites[@]} offline suites passed."

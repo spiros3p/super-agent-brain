@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 
 from ticket_lib import (
-    CATEGORIES, locked, make_envelope, now, read_rows, send, stamp,
-    ticket_id, blank_dash, write_rows,
+    CATEGORIES, SendFailures, locked, make_envelope, read_rows, send,
+    send_counted, stamp, ticket_id, blank_dash, write_rows,
 )
 
 
@@ -31,14 +30,14 @@ def cmd_new(args) -> None:
                 "Reminded": "-", "Answered": "-", "Closed": "-",
             })
             write_rows(rows)
-    envelope = make_envelope(category, tid, repo, args.branch, args.summary, args.action, args.links, args.deadline)
-    try:
-        data = send(envelope)
-    except Exception as exc:
-        if category != "INFO":
-            print(f"ticket {tid} left unsent: {exc}", file=sys.stderr)
-        else:
-            print(f"send failed: {exc}", file=sys.stderr)
+    failures = SendFailures()
+    label = "left unsent" if category != "INFO" else "send failed"
+    data = send_counted(
+        lambda: make_envelope(category, tid, repo, args.branch, args.summary,
+                              args.action, args.links, args.deadline),
+        send, failures, tid, label,
+    )
+    if data is None:
         raise SystemExit(1)
     if category != "INFO":
         with locked():
@@ -115,16 +114,17 @@ def cmd_retry(args) -> None:
     with locked():
         rows = read_rows()
         pending = [r for r in rows if r["Status"] == "unsent"]
+    failures = SendFailures()
     for row in pending:
-        envelope = make_envelope(
-            row["Cat"], row["Ticket"], row["Ticket"].split("#", 1)[0],
-            blank_dash(row["Branch"]), blank_dash(row["Summary"]),
-            blank_dash(row["Action"]), blank_dash(row["Links"]), "",
+        data = send_counted(
+            lambda row=row: make_envelope(
+                row["Cat"], row["Ticket"], row["Ticket"].split("#", 1)[0],
+                blank_dash(row["Branch"]), blank_dash(row["Summary"]),
+                blank_dash(row["Action"]), blank_dash(row["Links"]), "",
+            ),
+            send, failures, row.get("Ticket", "?"), "still unsent",
         )
-        try:
-            data = send(envelope)
-        except Exception as exc:
-            print(f"{row['Ticket']} still unsent: {exc}", file=sys.stderr)
+        if data is None:
             continue
         with locked():
             rows = read_rows()
@@ -135,6 +135,9 @@ def cmd_retry(args) -> None:
                     break
             write_rows(rows)
         print(f"{row['Ticket']} sent")
+    print(failures.summary())
+    if failures.total:
+        raise SystemExit(1)
 
 
 def main() -> None:

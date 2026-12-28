@@ -8,6 +8,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ### Added
 
+- Python parity in the offline suite + CI (audit-p0 B4, IDEA-015, glm5.4 P1-11 M7 half): root `pyproject.toml` (tool-only, no package build) with ruff `line-length=120` + lint `select=["E","F"]` baseline and pytest `testpaths=["scripts/tests"]`; new offline `scripts/tests/test_ticket_lib.py` (`load_env` parity vs shared env fixtures, reminder pure helpers, send-failure classification). `run-tests.sh` runs `ruff check scripts` + `pytest` under the S8 timeout wrapper only when the binaries are present (skip-with-note otherwise); CI installs pinned `ruff==0.17.8`/`pytest==9.2.0` and fails the job on either.
 - Remote slot cap + configurable local workers (audit-p0 B3, IDEA-069, P1-12): `OPENCODE_RUNNER_MAX_CONCURRENT=N` caps concurrent remote wrappers via numbered `remote-slot-<i>.lock` flock files (unset = uncapped, invalid fails closed 64, over-cap refuses exit 1); `SABO_LOCAL_WORKERS` (env) / `LOCAL_MAX_EXECUTORS` (`workspace.conf`) caps local executors via `local-slot-<i>.lock` in `opencode-exec.sh` (default 1 = serial) with the same cap enforced in the `orchestrator-jobs.sh` ledger (idempotent re-record of an already-tracked job succeeds at any cap).
 
 ### Changed
@@ -17,6 +18,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ### Fixed
 
+- Failed ticket sends/reminders exit nonzero and are counted (audit-p0 B4, IDEA-068, glm5.4 P1-11 E5 half): `ticket.py` resend (`retry`) and both `tickets_remind.py` send paths (unsent + 24h reminder) no longer swallow failures with exit 0 — every attempt still runs, failures are counted by class in shared `ticket_lib.SendFailures` (transport: `URLError`/`HTTPError`/`TimeoutError`/`OSError`/`RuntimeError` from the send layer; data: `ValueError`/`KeyError`/`TypeError`/JSON-decode from ticket-row handling; counted separately via `send_counted`, messages name ticket id + class, never the payload), a final `sends failed=N (transport=T data=D)` summary line is printed, and the script exits 1 iff any send failed. First-send (`ticket new`) behavior unchanged (already exit 1); local/dry-run sends that succeed locally still count as sent.
 - Fail-closed secret redaction + session storage at rest (audit-p0 A1, IDEA-063, glm5.4 P1-2): `digest.sh` writes no new digest/raw copy when the redactor fails (nonzero exit or empty-for-nonempty; temp+mv only on success, prior file preserved, unredacted `cp` fallback removed); `record-verdict.sh` dies 64 without appending a verdict row on redactor failure (tool absent/missing registry passthrough unchanged); `opencode-exec.sh` creates/chmods the per-ticket state dir 0700 (incl. `data/`) at dispatch and sweeps text transcripts/logs at rest post-run (`*.txt`/`*.md`/`*.jsonl`/`*.log`, `--all`, temp+mv; sqlite `.db` excluded — protected by 0700 + gitignored state only).
 
 ## [0.3.0] - 2026-12-27
