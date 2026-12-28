@@ -20,8 +20,10 @@
 | `dispatch-rules.sh` | Shared dispatch validations sourced by `dispatch-guard.sh`/`opencode-exec.sh`/`remote-opencode-exec.sh` (task-class allowlist, lane pairing, flagship reason, model/variant shapes; per-caller differences documented in lib header) |
 | `owner-confirm.sh` | Verified owner-confirmation library sourced by `opencode-exec.sh`/`remote-opencode-exec.sh`: accepted comment-URL/shorthand GitHub references verified via `gh api` against the expected repo (free text refused with no gh call; fail-closed on lookup failure; `OWNER_CONFIRM_GH_BIN` test seam) |
 | `queue-supervisor.sh` | Sole atomic sidecar writer for spawned executor: write supervisor/executor pid+starttime, install TERM/INT group-kill trap, record `done,0`/`failed,N` outcomes |
-| `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`) |
-| `executor-mode.test.sh` | Offline tests for `executor-mode.sh`: supervisorctl/sudo PATH shims prove unknown pre-state refuses with no stop attempt, stopped makes no stop call, running stops exactly once |
+| `executor-mode.sh` | Check/ensure local CLI executor mode (`status | ensure-local | stop-local`); supervisor command from `SUPERVISOR_CMD` in `scripts/workspace.conf` (env overrides), default plain `supervisorctl` via PATH, no baked-in privilege escalation |
+| `executor-mode.test.sh` | Offline tests for `executor-mode.sh`: `SUPERVISOR_CMD` fixture in stub `workspace.conf` points at the supervisorctl shim; unset-config cases keep unknown pre-state refusing with no stop attempt, stopped makes no stop call, running stops exactly once |
+| `check-residue.sh` | Zero-token workspace residue lint (audit-p0 A2): tracked production files (`scripts/*.sh` non-test, root `*.md`, `docs/*.md`, `RUNBOOKS/*.md`, `.agents/tools/*.md`, skills `SKILL.md`) scanned for internal-host names, hard-coded dsh path, passwordless privilege-escalated supervisor calls, and bracketed FILL placeholders (templates/raw/tests/CHANGELOG excluded; AGENTS.md platform-name + INIT.md Children lines allowlisted, R4 FILL-only — guidance lines lint-clean); exit 0 clean / 1 findings / 2 usage-io |
+| `check-residue.test.sh` | Offline tests for `check-residue.sh` (tmp fixture git trees: per-rule FAILs naming rule+file, clean pass, allowlisted line passes, untracked ignored, empty scan exit 2) |
 | `executor-preflight.sh` | Remote-first health probe + local fallback preflight |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml`/`opencode/models/*.json`; enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, `thinking` variant for `minimax-m3.1-flash` in opencode |
 | `check-brief-secrets.sh` | Scan briefs for accidental API keys/tokens/secret literals pre-dispatch |
@@ -54,7 +56,7 @@
 | `condense-context.sh` | Opt-in context condenser: budget-cap oversized dispatch context stdout (passthrough ≤ budget, else head/tail elision/`--summary` content + `raw:`/`digest:` pointer footer); unwired helper, exit 2 usage/io error |
 | `remote-opencode-exec.sh` | Optional remote runner client: remote build leaves changes uncommitted (finish session never prompts model stage/commit/push), wrapper scripted-pushes from the local clone (`OPENCODE_REMOTE_LOCAL_CLONE_DIR`, default clone path; `scripted-commit.sh`, message `<lane>(<ticket>): sabo dispatch`), verifies pushed sha vs remote ref, opens dev PR, read-only `audits`/`architect` allowed, `--no-push` suppresses finish+push+PR; every prompt risk-scanned beside the secret scan (HIGH needs `--owner-confirmation` verified GitHub reference for `--repo`, MED warns); gated sessions end with a strict `SABO_RESULT` marker final line (sha field optional + ignored at finish/push; no marker = transcript hard error), timeout/abort interrupts the session and verifies state, hard max session age `OPENCODE_RUNNER_MAX_SESSION_SEC` (default 3600) (`.agents/tools/REMOTE_RUNNER.md`) |
 | `gsc.sh` | Optional Google Search Console CLI wrapper (`.agents/tools/GSC.md`) |
-| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN); `--json`, opt-in `--network` (executor-preflight + token-scope verdict via `token-scope-check.sh`; offline token-scope=WARN skipped); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
+| `doctor.sh` | Operator readiness: binaries+versions, git identity, `workspace.conf`, lane files, core exec bits, harness pins (`HARNESS_*_PIN`; unset=WARN), `placeholders` check (root brain docs + `RUNBOOKS/*.md`, INIT.md excluded human-owned: instantiated workspace — slug differs from template slug or uncommented service line — FAILs on unfilled FILL + `(populate during SETUP.md:` guidance markers, template clone WARNs); `--json`, opt-in `--network` (executor-preflight + token-scope verdict via `token-scope-check.sh`; offline token-scope=WARN skipped); routing parity delegated to `check-model-routing.sh`; exit 0/1/2 |
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |
 | `demo.sh` | Deterministic offline two-repo demo (`examples/demo-platform/`, `--keep-workdir`): REAL init/intake/preflight/critic/site-build steps, STUB-labelled dispatch one-line fix; no network/keys/model calls |
 | `demo.test.sh` | Offline tests for `demo.sh` (runs twice: markers/honesty labels, cli fail-then-pass evidence, `workspace.conf` on disk, elapsed <60s) |
@@ -82,13 +84,14 @@ Generated by `scripts/generate-suite-list.sh` (same discovery as `run-tests.sh`)
 | `scripts/check-brief-risk.test.sh` | Tests for scripts/check-brief-risk.sh. |
 | `scripts/check-brief-secrets.test.sh` | Tests for scripts/check-brief-secrets.sh. |
 | `scripts/check-model-routing.test.sh` | Offline tests for scripts/check-model-routing.sh. |
+| `scripts/check-residue.test.sh` | Offline tests for scripts/check-residue.sh: fixture git trees in tmp only (tracked-file basis via git ls-files; untracked files ignored). |
 | `scripts/check-skills-drift.test.sh` | Offline tests for scripts/check-skills-drift.sh. |
 | `scripts/condense-context.test.sh` | Offline tests for scripts/condense-context.sh: local files only, no network. |
 | `scripts/demo.test.sh` | Offline tests for scripts/demo.sh: run it twice (determinism), assert step markers + honesty labels, fail-then-pass evidence, <60s runtime. |
 | `scripts/digest.test.sh` | Offline tests for scripts/digest.sh: DSH_BIN stub only (no dsh, no network). |
 | `scripts/dispatch-guard.test.sh` | Offline tests for scripts/dispatch-guard.sh. |
 | `scripts/doctor.test.sh` | Offline tests for scripts/doctor.sh: PATH-shim fake binaries only (no real dsh/opencode, no network). |
-| `scripts/executor-mode.test.sh` | Offline tests for scripts/executor-mode.sh: web_stop refuses when the pre-stop supervisor state is unknown, and never attempts a privileged stop. |
+| `scripts/executor-mode.test.sh` | Offline tests for scripts/executor-mode.sh: web_stop refuses when the pre-stop supervisor state is unknown. |
 | `scripts/executor-preflight.test.sh` | Tests for scripts/executor-preflight.sh. |
 | `scripts/generate-suite-list.test.sh` | Offline tests for scripts/generate-suite-list.sh. |
 | `scripts/init.test.sh` | Offline tests for scripts/init.sh + bootstrap.sh upgrade: local tmp fixtures only, no network (fake remotes never contacted; bootstrap uses a local file:// bare remote). |

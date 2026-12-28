@@ -3,7 +3,7 @@
 Keep entries 1–3 lines. Add domain terms during `SETUP.md` and when `continuous-improvement` spots term used twice without entry.
 
 **Platform / business**
-- **[FILL: domain term]** - [FILL: definition populated during `SETUP.md`].
+- **(populate during SETUP.md: domain term)** - (populate during SETUP.md: definition populated during `SETUP.md`).
 
 **Workspace / brain**
 - **brain** - markdown knowledge base in repo (`AGENTS.md`, `INIT.md`, `ORCHESTRATOR.md`, `BUSINESS.md`, `SERVICES.md`, `PLATFORM.md`, `ROUTING.md`, `CHECKS.md`, `AUTONOMY.md`, `GLOSSARY.md`, `ARCHITECTURE.md`, `DEPLOY.md`, `ACCESS.md`, `COMMS.md`, `RISK-LOG.md`, `ATTENTION.md`, `RUNBOOKS/`, `DECISIONS/`).

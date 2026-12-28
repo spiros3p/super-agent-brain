@@ -4,7 +4,8 @@
 # an unattended prompt from blocking.
 set -euo pipefail
 
-export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
+# SEARXNG_URL is env-only: unset stays unset (no host-local default baked
+# in); hosts with a search service export it in their shell environment.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,10 +26,8 @@ PATCH_PROVIDER="$(sed -n 's/^[[:space:]]*provider:[[:space:]]*//p' "$PATCH" 2>/d
 PATCH_MODEL="$(sed -n 's/^[[:space:]]*model:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo deepseek-v4.1-flash)"
 PATCH_EFFORT="$(sed -n 's/^[[:space:]]*reasoningEffort:[[:space:]]*//p' "$PATCH" 2>/dev/null | head -n1 || echo high)"
 MODEL_LABEL="${PATCH_PROVIDER}/${PATCH_MODEL} ${PATCH_EFFORT} (dsh/models/digest.yml)"
+# PATH/env only: no hard-coded harness path fallback (audit-p0 A2).
 DSH_BIN="${DSH_BIN:-$(command -v dsh || true)}"
-if [ -z "$DSH_BIN" ] && [ -x /usr/local/bin/dsh ]; then
-  DSH_BIN=/usr/local/bin/dsh
-fi
 MODE="daily"
 DRY_RUN=0
 

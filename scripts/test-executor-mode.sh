@@ -183,14 +183,21 @@ else
   check "no-executor-flag-in-wrappers" "absent" "absent"
 fi
 
-# 10. sudo denied -> status unknown, ensure-local nonzero (never claimed stopped).
+# 10. Privilege denied on the configured supervisor command -> status
+# unknown, ensure-local nonzero (never claimed stopped). Audit-p0 A2: the
+# privileged command is no longer baked in; it is configured here via a
+# fixture workspace.conf SUPERVISOR_CMD (so the sudo shim is exercised).
+mkdir -p "$STUB/root-priv/scripts"
+printf '# SUPERVISOR_CMD=sudo -n supervisorctl\n' >"$STUB/root-priv/scripts/workspace.conf"
 rm -f "$STUB_STATE/pgrep_error"
 printf 'RUNNING' >"$STUB_STATE/web"; printf '0' >"$STUB_STATE/runs"; : >"$STUB_LOG"
 : >"$STUB_STATE/sudo_deny"
+export EXECUTOR_MODE_ROOT="$STUB/root-priv"
 got="$(run_mode status)"
 check "status-sudo-denied-unknown" "$got" '{"web":"unknown","local_runs":0,"code_server":"unknown"}'
 set +e; run_mode ensure-local >/dev/null 2>&1; code=$?; set -e
 check "ensure-sudo-denied-nonzero" "$code" "1"
+unset EXECUTOR_MODE_ROOT
 if grep -q "stop opencode-web" "$STUB_LOG"; then
   check "ensure-sudo-denied-no-stop" "called-stop" "no-stop"
 else

@@ -7,7 +7,7 @@
 - **Steps**:
   1. Read failure log; write classification into ticket.
   2. Re-run via job system's native re-run (gh run rerun, scheduler
-     re-trigger) [FILL: exact commands at init].
+     re-trigger) (populate during SETUP.md: exact commands).
   3. Watch re-run to completion.
 - **Verification**: job green; artifact/output present.
 - **Rollback**: none - second infra failure parks job, files incident (logic failures never re-run at all).

@@ -7,7 +7,7 @@
 - **Steps**:
   1. Confirm trigger conditions from logs (not from memory).
   2. `ssh <server-alias>` then `docker compose restart <service>`
-     [FILL: actual compose project path and service names at init].
+     (populate during SETUP.md: actual compose project path and service names).
   3. Wait 60s; run healthcheck manually.
 - **Verification**: healthcheck green twice, 30s apart; Sentry error rate flat 5 minutes.
 - **Rollback**: restart has no rollback; if service will not come back up, escalate to human immediately (new incident, not retry).

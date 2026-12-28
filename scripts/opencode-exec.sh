@@ -10,7 +10,8 @@
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
-export SEARXNG_URL="${SEARXNG_URL:-http://searxng:8080}"
+# SEARXNG_URL is env-only: unset stays unset (no host-local default baked
+# in); hosts with a search service export it in their shell environment.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

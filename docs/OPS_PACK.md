@@ -9,10 +9,10 @@ Source: `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-
 | Layer | What | Schedule | Destination | Drill |
 |---|---|---|---|---|
 | Site source/content | Git repo + Pages deploys | continuous (git) + Pages history | GitHub | clone build on clean dir; deploy rollback check |
-| Sveltia Additions | Durable Object state (auth/config) | per-tenant DO export [FILL: cadence] OR recorded accepted-loss decision | owner storage/R2 | restore into staging tenant at intake |
+| Sveltia Additions | Durable Object state (auth/config) | per-tenant DO export (populate during SETUP.md: cadence) OR recorded accepted-loss decision | owner storage/R2 | restore into staging tenant at intake |
 | Postgres (Supabase/Neon/Strapi) | logical dump | nightly `pg_dump` | R2 bucket (`eu` jurisdiction) | restore to scratch DB weekly (check U5) |
 | Media | R2 bucket | versioned copies per policy | R2 (`eu` jurisdiction) | sample restore at intake |
-| Umami analytics | Postgres dump | [FILL: cadence] | owner server/R2 | tested restore at intake |
+| Umami analytics | Postgres dump | (populate during SETUP.md: cadence) | owner server/R2 | tested restore at intake |
 | Secrets/config | secret store export (owner-only) | on change | owner password manager | inventory check, no values in repo |
 
 Rules:
