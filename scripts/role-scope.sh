@@ -105,9 +105,17 @@ role_lane_to_role() { # <lane>: designer*/tester* map to their editing role; els
   esac
 }
 
+# Dispatch-log lookups delegate to ledger-lib.sh (audit-p0 B8) when the
+# caller sourced it (pr-merge.sh / check-pr-provenance.sh do): index-first
+# with ledger_rows scan fallback across rotations. Without it (direct
+# role-scope consumers/tests) the legacy single-file awk scan below runs.
 log_has_ticket_row() { # <log> <ticket>: 0 when log has any dispatch row for ticket
   _lht_log="${1:-}"; _lht_ticket="${2:-}"
-  [ -f "$_lht_log" ] && [ -n "$_lht_ticket" ] || return 1
+  [ -n "$_lht_ticket" ] || return 1
+  if command -v ledger_has_ticket >/dev/null 2>&1; then
+    ledger_has_ticket "$_lht_log" "$_lht_ticket"; return $?
+  fi
+  [ -f "$_lht_log" ] || return 1
   awk -F'\t' -v t="$_lht_ticket" '
     NR==1 && $1=="ts_epoch" { next }
     $7==t { found=1 }
@@ -119,8 +127,12 @@ log_latest_role_lane_ok() { # <log> <ticket> <role>: 0 when the most recent buil
   # (build/designer/tester) dispatch for the ticket belongs to <role>. Review/audit
   # rows after it (pipeline order) do not change the builder identity.
   _llr_log="${1:-}"; _llr_ticket="${2:-}"; _llr_role="${3:-}"
-  [ -f "$_llr_log" ] && [ -n "$_llr_ticket" ] || return 1
+  [ -n "$_llr_ticket" ] || return 1
   case "$_llr_role" in build|designer|tester) ;; *) return 1 ;; esac
+  if command -v ledger_latest_role_lane_ok >/dev/null 2>&1; then
+    ledger_latest_role_lane_ok "$_llr_log" "$_llr_ticket" "$_llr_role"; return $?
+  fi
+  [ -f "$_llr_log" ] || return 1
   awk -F'\t' -v t="$_llr_ticket" -v r="$_llr_role" '
     NR==1 && $1=="ts_epoch" { next }
     {
@@ -135,8 +147,12 @@ log_latest_role_lane_ok() { # <log> <ticket> <role>: 0 when the most recent buil
 
 log_has_role_lane() { # <log> <ticket> <role>: 0 when log has a lane dispatch for the role+ticket
   _lhr_log="${1:-}"; _lhr_ticket="${2:-}"; _lhr_role="${3:-}"
-  [ -f "$_lhr_log" ] && [ -n "$_lhr_ticket" ] || return 1
+  [ -n "$_lhr_ticket" ] || return 1
   case "$_lhr_role" in build|designer|tester) ;; *) return 1 ;; esac
+  if command -v ledger_has_role_lane >/dev/null 2>&1; then
+    ledger_has_role_lane "$_lhr_log" "$_lhr_ticket" "$_lhr_role"; return $?
+  fi
+  [ -f "$_lhr_log" ] || return 1
   awk -F'\t' -v t="$_lhr_ticket" -v r="$_lhr_role" '
     NR==1 && $1=="ts_epoch" { next }
     $7 != t { next }

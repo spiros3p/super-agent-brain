@@ -9,6 +9,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 LOG=""
 WINDOW=20
@@ -54,11 +57,15 @@ esac
 
 LOG="${LOG:-$STATE_ROOT/dispatch-log.tsv}"
 
-# Nothing dispatched yet must never block a first run.
-[ -f "$LOG" ] || exit 0
+# Nothing dispatched yet must never block a first run. Window scan
+# reads across rotations via ledger_rows (ledger-lib.sh, B8): last-N
+# rows in chronological generation order.
+if [ ! -f "$LOG" ] && [ ! -f "$LOG.1.gz" ] && [ ! -f "$LOG.2.gz" ] && [ ! -f "$LOG.3.gz" ]; then
+  exit 0
+fi
 
 rc=0
-out="$(awk -F'\t' -v window="$WINDOW" -v threshold="$THRESHOLD" '
+out="$(ledger_rows "$LOG" | awk -F'\t' -v window="$WINDOW" -v threshold="$THRESHOLD" '
 NR==1 && $1=="ts_epoch" { next }
 NF==0 { next }
 {
@@ -89,7 +96,7 @@ END {
   }
   exit (found ? 1 : 0)
 }
-' "$LOG")" || rc=$?
+')" || rc=$?
 
 if [ -n "$out" ]; then
   printf '%s\n' "$out" | sort

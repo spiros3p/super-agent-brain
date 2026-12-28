@@ -366,8 +366,19 @@ log_dispatch() {
   local logfile
   logfile="$(close_lock_fds_in_child; dispatch_log_file)"
   without_lock_fds mkdir -p "$(close_lock_fds_in_child; dirname "$logfile")"
+  # Ledger rotation + ticket index (audit-p0 B8, ledger-lib.sh): append
+  # under the dispatch-log flock; rotate by size BEFORE appending (fail
+  # closed 64 on rotation failure); index best-effort after append.
+  if ! ledger_lock_acquire "$logfile"; then
+    echo "remote-opencode-exec: cannot lock dispatch ledger $logfile; refusing to log dispatch" >&2
+    exit 64
+  fi
   if [ ! -f "$logfile" ]; then
     printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\n' >"$logfile"
+  fi
+  if ! ledger_rotate_if_needed "$logfile" $'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir'; then
+    echo "remote-opencode-exec: dispatch ledger rotation failed for $logfile; refusing to append to oversized unrotated ledger" >&2
+    exit 64
   fi
   local ts_epoch ts_iso
   ts_epoch="$(close_lock_fds_in_child; date +%s)"
@@ -390,11 +401,14 @@ log_dispatch() {
       exit 64
     fi
     ( close_lock_fds_in_child; cat "$_redacted_tmp" ) >>"$logfile" || { without_lock_fds rm -f "$_row_tmp" "$_redacted_tmp"; echo "remote-opencode-exec: secret redaction failed: cannot write log row" >&2; exit 64; }
+    ledger_index_upsert "$logfile" "$ticket" "$lane" "$ts_epoch" remote
     without_lock_fds rm -f "$_row_tmp" "$_redacted_tmp"
   else
     ( close_lock_fds_in_child; cat "$_row_tmp" ) >>"$logfile" || { without_lock_fds rm -f "$_row_tmp"; echo "remote-opencode-exec: cannot write log row" >&2; exit 64; }
+    ledger_index_upsert "$logfile" "$ticket" "$lane" "$ts_epoch" remote
     without_lock_fds rm -f "$_row_tmp"
   fi
+  ledger_lock_release
 }
 
 

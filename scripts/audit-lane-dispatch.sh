@@ -11,6 +11,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
+# shellcheck source=ledger-lib.sh
+. "$SCRIPT_DIR/ledger-lib.sh"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # Flagship patterns from routing.json (single home), lowercased |-joined
 # for awk substring checks; dispatch-rules.sh getter degrades to the
@@ -43,13 +45,19 @@ PROV_OUT="$(mktemp /tmp/audit-pr-provenance-out.XXXXXX)"
 PROV_ERR="$(mktemp /tmp/audit-pr-provenance-err.XXXXXX)"
 trap 'rm -f "$TMP" "$PROV_OUT" "$PROV_ERR"' EXIT INT TERM
 
-if [ ! -f "$LOG" ]; then
+# Scan across rotations via ledger_rows (ledger-lib.sh, B8): current
+# file plus .1.gz..3.gz generations in order.
+HAVE_LOG=0
+if [ -f "$LOG" ] || [ -f "$LOG.1.gz" ] || [ -f "$LOG.2.gz" ] || [ -f "$LOG.3.gz" ]; then
+  HAVE_LOG=1
+fi
+if [ "$HAVE_LOG" = "0" ]; then
   echo "audit-lane-dispatch: no log at $LOG; lane checks skipped"
 fi
-if [ -f "$LOG" ]; then
+if [ "$HAVE_LOG" = "1" ]; then
 
 # 1+2: per-row checks via awk (tab-separated, header ts_epoch ts_iso lane agent model variant ticket task_class reason)
-awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
+ledger_rows "$LOG" | awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
 function is_flag_model(m,   n, fp, i) {
   n = split(flag_pats, fp, "|")
   for (i = 1; i <= n; i++) if (fp[i] != "" && index(tolower(m), fp[i]) > 0) return 1
@@ -73,7 +81,7 @@ NR==1 && $1=="ts_epoch" { next }
     printf "VIOLATION flagship-task-class lane=%s model=%s ticket=%s task_class=%s\n", lane, model, ticket, tc
   }
 }
-' "$LOG" > "$TMP" || exit 2
+' > "$TMP" || exit 2
 
 if grep -q '^VIOLATION' "$TMP"; then
   cat "$TMP"
@@ -81,7 +89,7 @@ if grep -q '^VIOLATION' "$TMP"; then
 fi
 
 # 3: more than 2 flagship dispatches in any 24h window (epochs sorted)
-EPOCHS="$(awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
+EPOCHS="$(ledger_rows "$LOG" | awk -F'\t' -v flag_pats="$FLAGSHIP_PATS" '
 function is_flag_model(m,   n, fp, i) {
   n = split(flag_pats, fp, "|")
   for (i = 1; i <= n; i++) if (fp[i] != "" && index(tolower(m), fp[i]) > 0) return 1
@@ -89,7 +97,7 @@ function is_flag_model(m,   n, fp, i) {
 }
 NR==1 && $1=="ts_epoch" { next }
 is_flag_model($5) && $1 ~ /^[0-9]+$/ { print $1 }
-' "$LOG" | sort -n)"
+' | sort -n)"
 
 if [ -n "$EPOCHS" ]; then
   WINDOW_HIT="$(printf '%s\n' "$EPOCHS" | awk '

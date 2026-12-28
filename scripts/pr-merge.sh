@@ -26,6 +26,8 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 . "$ROOT/dispatch-rules.sh"
 # shellcheck disable=SC1091
 . "$ROOT/pr-gate.sh"
+# shellcheck disable=SC1091
+. "$ROOT/ledger-lib.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
@@ -200,14 +202,10 @@ merge_outcomes_state_dir() {
 
 log_has_review_ticket() { # <ticket>: true when dispatch-log has a review-lane row
   # for the ticket (lane "review" or its "review-fallback" chain rung).
+  # Index-first with ledger_rows scan fallback (ledger-lib.sh, B8).
   LOG="$(merge_log_file)"
-  [ -f "$LOG" ] || return 1
   [ -n "${1:-}" ] || return 1
-  awk -F'\t' -v t="$1" '
-    NR==1 && $1=="ts_epoch" { next }
-    ($3=="review" || $3=="review-fallback") && $7==t { found=1 }
-    END { exit !found }
-  ' "$LOG"
+  ledger_has_review "$LOG" "$1"
 }
 
 main_pr_merge() {

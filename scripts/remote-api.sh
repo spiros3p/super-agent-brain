@@ -185,6 +185,7 @@ auth_config() {
 close_lock_fds_in_child() {
   [ -n "${REMOTE_LOCK_FD:-}" ] && exec {REMOTE_LOCK_FD}>&-
   [ -n "${REMOTE_SLOT_FD:-}" ] && exec {REMOTE_SLOT_FD}>&-
+  [ -n "${LEDGER_LOCK_FD:-}" ] && exec {LEDGER_LOCK_FD}>&-
   return 0
 }
 
