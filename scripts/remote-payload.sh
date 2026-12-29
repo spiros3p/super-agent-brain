@@ -70,7 +70,7 @@ check_prompt_risk() {
     MED) echo "remote-opencode-exec: WARN: prompt risk=MED ($out); proceeding" >&2 ;;
     HIGH)
       if [ -z "$REMOTE_OWNER_CONFIRMATION" ]; then
-        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=${REMOTE_CONFIRM_BRIEF_SHA256:-<sha256-of-raw-brief>} (free text refused)" >&2
+        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=${REMOTE_CONFIRM_BRIEF_SHA256:-<sha256-of-canonical-brief>} (free text refused)" >&2
         return 64
       fi
       echo "remote-opencode-exec: NOTE: prompt risk=HIGH proceeding with verified owner confirmation ($out)" >&2 ;;
