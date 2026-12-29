@@ -49,6 +49,23 @@ printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
 printf 'env lane=%s role=%s agent=%s\n' "${OPENCODE_LANE:-}" "${OPENCODE_ROLE:-}" "${OPENCODE_AGENT:-}" >>"${STUB_LOG:?missing STUB_LOG}"
 if [ -n "${GH_TOKEN:-}" ]; then printf 'env_gh_token=present\n' >>"${STUB_LOG:?missing STUB_LOG}"; else printf 'env_gh_token=absent\n' >>"${STUB_LOG:?missing STUB_LOG}"; fi
 printf 'env_config=%s\n' "${OPENCODE_CONFIG_CONTENT:-ABSENT}" >>"${STUB_LOG:?missing STUB_LOG}"
+# S3 fd-close probe: the model child must inherit NO wrapper lock fd
+# (LOCAL_LOCK_FD/REPO_LOCK_FD closed at spawn), while the wrapper keeps
+# holding the slot lock (flock -n new-open probe stays held by wrapper).
+for _lfd in /proc/self/fd/*; do
+  _ltgt="$(readlink "$_lfd" 2>/dev/null || true)"
+  case "$_ltgt" in
+    *local-slot-*.lock|*repo-*.lock) printf 'lockfd-inherited=%s\n' "$_ltgt" >>"${STUB_LOG:?missing STUB_LOG}" ;;
+  esac
+done
+printf 'lockfd-probe-done\n' >>"${STUB_LOG:?missing STUB_LOG}"
+if [ -n "${OPENCODE_EXEC_STATE:-}" ] && [ -f "$OPENCODE_EXEC_STATE/local-slot-1.lock" ]; then
+  if flock -n "$OPENCODE_EXEC_STATE/local-slot-1.lock" true 2>/dev/null; then
+    printf 'lockprobe slot=free\n' >>"${STUB_LOG:?missing STUB_LOG}"
+  else
+    printf 'lockprobe slot=held\n' >>"${STUB_LOG:?missing STUB_LOG}"
+  fi
+fi
 # S2: review lanes must end output with the verdict marker (last
 # non-empty line, head = current HEAD); other lanes print no marker.
 case "${OPENCODE_LANE:-}" in
@@ -404,6 +421,42 @@ grep -qF -- "Scope: svc-a file.txt" "$STUB_LOG" || { echo "NOT OK: review brief 
 echo "ok: review-scope-forwarded"; PASS=$((PASS+1))
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-rev-ok >/dev/null 2>&1 || true
+
+# (k3) S3: brief-length guard (die 64 over BRIEF_MAX_BYTES=100000,
+# pre-preamble bytes) + Scope herestring on a ~150KB brief: the long
+# brief fails ONLY on length, never on the Scope gate (herestring feed
+# does not SIGPIPE-abort under pipefail and finds the anchored line).
+_LONG_PAD="$(printf 'x%.0s' $(seq 1 75000))"
+run_exec_fail "brief-too-long" "brief too long" --lane review --ticket t-long --dir "$SVC" --task-class review -- "Scope: svc-a file.txt" "${_LONG_PAD}" "${_LONG_PAD}"
+if grep -qF "without a Scope:" "$TMP/brief-too-long.err"; then echo "NOT OK: long brief failed on Scope instead of length:"; cat "$TMP/brief-too-long.err"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: brief-long-not-scope-fail"; PASS=$((PASS+1)); fi
+if grep -qF "BRIEF_MAX_BYTES=100000" "$TMP/brief-too-long.err"; then echo "ok: brief-long-names-limit"; PASS=$((PASS+1)); else echo "NOT OK: brief-too-long err misses limit:"; cat "$TMP/brief-too-long.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# Boundary: exactly 100000 pre-preamble bytes passes; 100001 dies 64.
+_PAY_PREFIX="Scope: svc-a file.txt
+"
+_PREFIX_BYTES="$(printf '%s' "$_PAY_PREFIX" | wc -c | tr -d ' ')"
+_EXACT_PAD="$(printf 'x%.0s' $(seq 1 $((100000 - _PREFIX_BYTES))))"
+: >"$STUB_LOG"
+run_exec "brief-exact-100000" --lane review --ticket t-exact --dir "$SVC" --task-class review -- "${_PAY_PREFIX}${_EXACT_PAD}"
+grep -qF -- "Scope: svc-a file.txt" "$STUB_LOG" || { echo "NOT OK: exact-100000 brief never reached executor"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+echo "ok: brief-exact-100000-reaches-executor"; PASS=$((PASS+1))
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-exact >/dev/null 2>&1 || true
+run_exec_fail "brief-100001-too-long" "exceeds BRIEF_MAX_BYTES=100000" --lane review --ticket t-over --dir "$SVC" --task-class review -- "${_PAY_PREFIX}${_EXACT_PAD}x"
+unset _LONG_PAD _EXACT_PAD _PAY_PREFIX
+
+# (k4) S3 FD close at spawn: the opencode child inherits no wrapper lock
+# fd (stub /proc/self/fd probe finds none), while the wrapper keeps the
+# slot lock for the whole run (flock -n new-open probe = held by
+# wrapper). A flock-free probe from the child cannot succeed while the
+# wrapper holds its fd, so child-freedom is asserted as fd absence.
+: >"$STUB_LOG"
+run_exec "fd-close-child" --lane build --ticket t-fdclose --dir "$SVC" --task-class build -- "fd close check"
+grep -qF "lockfd-probe-done" "$STUB_LOG" || { echo "NOT OK: fd probe never ran"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "lockfd-inherited=" "$STUB_LOG"; then echo "NOT OK: child inherited wrapper lock fd:"; grep -F "lockfd-inherited=" "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: child-fd-close-no-lockfd"; PASS=$((PASS+1)); fi
+grep -qF "lockprobe slot=held" "$STUB_LOG" || { echo "NOT OK: wrapper slot lock not held during run (want held):"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "lockprobe slot=held" "$STUB_LOG"; then echo "ok: wrapper-keeps-slot-lock"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-fdclose >/dev/null 2>&1 || true
 
 # (l) branch-restore failure surfaces (exit nonzero + message), never silent.
 REAL_GIT="$(command -v git)"

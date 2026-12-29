@@ -73,6 +73,7 @@ MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
+QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
 # shellcheck disable=SC1091
@@ -116,6 +117,12 @@ PREP_PIDFILE=""; PREP_JOB_ID=""; PREP_EXEC_PID=""; PREP_START_TS=""
 # (back to queued) is never re-picked in the same drain (loop safety);
 # the next pump process retries them fresh.
 declare -A QP_PARKED_SKIP=()
+
+# Infra-failure latch (sonnet-phase1 S3): ensure-local / jobs-record
+# refusal paths requeue then stop the pump via run_one_prepare rc=1;
+# main records it here so the pump PROCESS exits 1 (header contract:
+# "1 on error"), not the drained-exit 0.
+PUMP_INFRA_FAIL=0
 
 for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
@@ -566,7 +573,45 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
   return 0
 }
 
+# Quota snapshot refresh before drain (sonnet-phase1 S3): when the
+# snapshot is missing/stale (max age QUOTA_SNAPSHOT_MAX_AGE_SEC, default
+# 3600 — same env + default as dispatch-guard.sh) run quota-meter.sh
+# --snapshot. Path resolution mirrors dispatch-guard.sh:
+# QUOTA_SNAPSHOT_FILE wins, else $OPENCODE_EXEC_STATE (this pump's
+# resolved STATE, exported above) quota-snapshot.tsv. Fail-open: meter
+# missing/failing warns and the drain continues; never aborts the pump.
+refresh_quota_snapshot() {
+  local max_age="${QUOTA_SNAPSHOT_MAX_AGE_SEC:-3600}" snap_path now ts age
+  case "$max_age" in ''|*[!0-9]*) max_age=3600 ;; esac
+  snap_path="${QUOTA_SNAPSHOT_FILE:-$STATE/quota-snapshot.tsv}"
+  ts=""
+  if [ -r "$snap_path" ]; then
+    ts="$(awk -F'\t' '/^#/ { next } $1 == "ts_epoch" { next } $1 ~ /^[0-9]+$/ { print $1; exit }' "$snap_path" 2>/dev/null || true)"
+  fi
+  now="$(date +%s 2>/dev/null || true)"
+  case "$now" in ''|*[!0-9]*) return 0 ;; esac
+  case "$ts" in
+    ''|*[!0-9]*)
+      : ;; # missing/malformed: stale, refresh below
+    *)
+      age=$((now - ts))
+      if [ "$age" -le "$max_age" ]; then
+        return 0 # fresh: nothing to do
+      fi
+      ;;
+  esac
+  if [ ! -x "$QUOTA_BIN" ]; then
+    echo "queue-pump: WARN quota snapshot missing/stale ($snap_path) and quota-meter.sh unavailable; continuing fail-open" >&2
+    return 0
+  fi
+  if ! bash "$QUOTA_BIN" --snapshot "$snap_path"; then
+    echo "queue-pump: WARN quota-meter refresh failed for $snap_path; continuing fail-open" >&2
+  fi
+  return 0
+}
+
 main() {
+  refresh_quota_snapshot || true
   if ! mem_ok; then
     echo "queue-pump: parking the queue" >&2
     exit 0
@@ -614,6 +659,9 @@ main() {
         B_PIDFILES+=("$PREP_PIDFILE"); B_JOB_IDS+=("$PREP_JOB_ID")
         B_EXEC_PIDS+=("$PREP_EXEC_PID"); B_STARTS+=("$PREP_START_TS")
       elif [ "$rc" -eq 1 ]; then
+        # Infra failure (ensure-local / jobs-record refusal): the ticket
+        # was already requeued inside run_one_prepare; stop + exit 1.
+        PUMP_INFRA_FAIL=1
         batch_stop=1
         break
       fi
@@ -663,6 +711,11 @@ main() {
       break
     fi
   done
+  # Infra-failure exit (S3): requeue already happened in prepare; the
+  # pump process now exits 1 per its header contract.
+  if [ "$PUMP_INFRA_FAIL" = "1" ]; then
+    exit 1
+  fi
 }
 
 main

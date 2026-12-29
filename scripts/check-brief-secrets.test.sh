@@ -57,8 +57,21 @@ expect_hit "ghp-hit" "github_pat_prefix" "Token ghp_abcDEF1234567890 here."
 expect_hit "pkey-hit" "private_key" "-----BEGIN PRIVATE KEY-----"
 # 10. Authorization header hits
 expect_hit "auth-header-hit" "Authorization_header" "Authorization: Bearer abc"
-# 11. bearer token hits
-expect_hit "bearer-hit" "bearer_token" "Bearer abcDEF123._~+/-xyz"
+# 11. bearer token hits (runtime-constructed mixed-charset token, no
+# literal secret in this fixture)
+BEARER_TOKEN="$(printf 'Ab3'; printf 'xY9%.0s' $(seq 1 8))"
+expect_hit "bearer-hit" "bearer_token" "header value: Bearer ${BEARER_TOKEN}"
+expect_hit "bearer-header-hit" "bearer_token" "Authorization: Bearer ${BEARER_TOKEN}"
+# 11b. S3 FP tighten: ordinary prose using the word for token-carried
+# auth followed by a common noun/short word stays clean.
+expect_clean "bearer-prose-clean" "Bearer token authentication and bearer bonds are ordinary English prose terms here."
+expect_clean "bearer-prose-short-clean" "a bearer shares certificate and bearer instruments are described in this paragraph"
+# 11c. S3 DSN-with-password hits (runtime-constructed; no literal secret).
+DSN_PASS="$(printf 'pA'; printf 's5%.0s' $(seq 1 8))"
+DB_SCHEME="$(printf 'post'; printf 'gres')"
+DB_USER="$(printf 'app'; printf 'user')"
+expect_hit "db-dsn-hit" "db_dsn_password" "connect to ${DB_SCHEME}://${DB_USER}:${DSN_PASS}@db.internal/app for the run"
+expect_clean "db-dsn-no-password-clean" "postgres://db.internal/app and redis://cache.internal:6379 are passwordless DSNs in prose"
 # 12. file-arg mode: clean file passes
 printf 'plain brief\n' >"$TMP/clean.txt"
 if bash "$CHECK" "$TMP/clean.txt" >/dev/null 2>"$TMP/file-clean.err"; then

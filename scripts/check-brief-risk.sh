@@ -39,6 +39,9 @@ HIGH_PATTERNS=(
   "${A}mkfs(\.[a-zA-Z0-9]+)?[[:space:]]+[^|;]+@@mkfs"
   "${A}(shutdown|reboot|poweroff|halt)([[:space:]]+[^|;]*)?${T}[^|;]*@@power_command"
   "${A}(drop[[:space:]]+table|truncate[[:space:]]+table)${T}[^|;]*@@destructive_sql"
+  "${A}drop[[:space:]]+database${T}[^|;]*@@drop_database"
+  "${A}drop[[:space:]]+schema${T}[^|;]*@@drop_schema"
+  "${A}(terraform|tofu)[[:space:]]+destroy${T}[^|;]*@@terraform_destroy"
 )
 
 # shellcheck disable=SC2034 # used via collect() nameref indirection by name

@@ -2446,12 +2446,13 @@ set -e
 check "named-required-ws-env-falls-back-conf-refused" "$code" "1"
 rm -f "$FAKE_DIR/rollup-327"
 
-# 23i. G1 fix, production-path outcomes state-dir: WITHOUT
-# ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is found
-# (writer-aligned: opencode-exec.sh honors the env unconditionally), and a
-# default-dir outcome does NOT satisfy when alt is set. Dispatch-log
-# resolution stays role_state_dir (here: the default dir), so the real
-# default state files are backed up and restored around both runs.
+# 23i. S3 state-env gating (production-path outcomes state-dir): WITHOUT
+# ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is NOT
+# honored (outcomes resolve to the default dir, which here has no ok
+# row -> refuse); WITH the flag the alt-state row is found and stamps
+# the merge. Dispatch-log resolution is role_state_dir either way, so
+# the real default state files are backed up and restored around both
+# runs; the alt dir also gets a dispatch-log copy for the flagged run.
 _prod_default_state="$(cd "$HERE/.." && pwd -P)/.opencode-exec"
 _prod_bak="$Tworking/prod-default-backup"
 _prod_dir_existed=0; if [ -d "$_prod_default_state" ]; then _prod_dir_existed=1; fi
@@ -2475,37 +2476,36 @@ trap '_prod_restore; rm -rf "$Tworking"' EXIT INT TERM
 mkdir -p "$_prod_default_state"
 cp "$Tstate/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_prod_default_state/review-outcomes.tsv"
-printf '1700000040\t2026-01-01T00:00:40Z\tt1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview\n' >>"$_prod_default_state/review-outcomes.tsv"
 _alt_outcomes="$Tworking/alt-outcomes"; mkdir -p "$_alt_outcomes"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_alt_outcomes/review-outcomes.tsv"
 printf '1700000041\t2026-01-01T00:00:41Z\tt1\tdeadbeef\tok\topencode-go/claude-haiku-5-5\treview\n' >>"$_alt_outcomes/review-outcomes.tsv"
+cp "$Tstate/dispatch-log.tsv" "$_alt_outcomes/dispatch-log.tsv"
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-312"
 printf 'dev' >"$FAKE_DIR/base-312"
 : >"$FAKE_LOG"
 set +e
 out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_alt_outcomes"; main_pr_merge o/r 312 2>&1)"; code=$?
 set -e
-check "merge-prod-outcomes-alt-found" "$code" "0"
-case "$(cat "$FAKE_DIR/edited-body-312")" in
-  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-prod-outcomes-alt-model-stamped" "yes" "yes" ;;
-  *) check "merge-prod-outcomes-alt-model-stamped" "$(cat "$FAKE_DIR/edited-body-312")" "*claude-haiku-5-5*" ;;
-esac
-case "$(cat "$FAKE_DIR/edited-body-312")" in
-  *"minimax-m3.1-flash"*) check "merge-prod-outcomes-default-model-ignored" "leaked" "ignored" ;;
-  *) check "merge-prod-outcomes-default-model-ignored" "yes" "yes" ;;
-esac
-_empty_alt="$Tworking/alt-empty"; mkdir -p "$_empty_alt"
+check "merge-prod-outcomes-alt-ignored-without-flag" "$code" "1"
+case "$out" in *"no ok review outcome"*) check "merge-prod-outcomes-alt-ignored-msg" "yes" "yes" ;; *) check "merge-prod-outcomes-alt-ignored-msg" "$out" "*no ok review outcome*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-prod-outcomes-alt-no-merge-without-flag" "merged" "not-merged"; else check "merge-prod-outcomes-alt-no-merge-without-flag" "yes" "yes"; fi
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-313"
 printf 'dev' >"$FAKE_DIR/base-313"
 : >"$FAKE_LOG"
 set +e
-out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_empty_alt"; main_pr_merge o/r 313 2>&1)"; code=$?
+out="$(export ROLE_SCOPE_ALLOW_TESTS=1; export OPENCODE_EXEC_STATE="$_alt_outcomes"; main_pr_merge o/r 313 2>&1)"; code=$?
 set -e
-check "merge-prod-outcomes-default-no-satisfy" "$code" "1"
-case "$out" in *"no ok review outcome"*) check "merge-prod-outcomes-default-no-satisfy-msg" "yes" "yes" ;; *) check "merge-prod-outcomes-default-no-satisfy-msg" "$out" "*no ok review outcome*" ;; esac
-if grep -q "pr merge" "$FAKE_LOG"; then check "merge-prod-outcomes-default-no-merge" "merged" "not-merged"; else check "merge-prod-outcomes-default-no-merge" "yes" "yes"; fi
+check "merge-test-outcomes-alt-found-with-flag" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-313")" in
+  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-test-outcomes-alt-model-stamped" "yes" "yes" ;;
+  *) check "merge-test-outcomes-alt-model-stamped" "$(cat "$FAKE_DIR/edited-body-313")" "*claude-haiku-5-5*" ;;
+esac
+case "$(cat "$FAKE_DIR/edited-body-313")" in
+  *"minimax-m3.1-flash"*) check "merge-test-outcomes-default-model-ignored" "leaked" "ignored" ;;
+  *) check "merge-test-outcomes-default-model-ignored" "yes" "yes" ;;
+esac
 _prod_restore
-rm -rf "$_alt_outcomes" "$_empty_alt" "$_prod_bak"
+rm -rf "$_alt_outcomes" "$_prod_bak"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

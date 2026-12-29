@@ -55,6 +55,10 @@ has "dryrun-plan-python" "$TMP/out" "python"
 has "dryrun-shows-conf" "$TMP/out" "web-app|https://example.invalid/web-app.git"
 has "dryrun-shows-fill" "$TMP/out" "api-service|FILL"
 eq "dryrun-fs-untouched" "$(snapshot "$FIX")" "$BEFORE"
+has "dryrun-scope-intent" "$TMP/out" "would scaffold"
+has "dryrun-scope-intent-file" "$TMP/out" ".opencode-scope.json"
+has "dryrun-scope-commit-instruction" "$TMP/out" "commit it to the base branch"
+if [ ! -e "$FIX/web-app/.opencode-scope.json" ]; then ok "dryrun-no-scope-file"; else bad "dryrun-no-scope-file"; fi
 if [ ! -e "$FIX/scripts" ]; then ok "dryrun-no-scripts-dir"; else bad "dryrun-no-scripts-dir"; fi
 if [ ! -e "$FIX/scripts/workspace.conf.bak" ]; then ok "dryrun-no-bak"; else bad "dryrun-no-bak"; fi
 
@@ -96,10 +100,28 @@ has "gitignore-preserved" "$FIX/.gitignore" "preexisting-no-newline"
 eq "gitignore-web-once" "$(count_line "$FIX/.gitignore" "web-app")" "1"
 eq "gitignore-api-once" "$(count_line "$FIX/.gitignore" "api-service")" "1"
 
+# S3 scope scaffold: both child repos lacking .opencode-scope.json get
+# the template copy + commit-to-base instruction printed.
+if cmp -s "$FIX/web-app/.opencode-scope.json" "$HERE/../templates/opencode-scope.json"; then ok "scope-scaffold-web"; else bad "scope-scaffold-web"; fi
+if cmp -s "$FIX/api-service/.opencode-scope.json" "$HERE/../templates/opencode-scope.json"; then ok "scope-scaffold-api"; else bad "scope-scaffold-api"; fi
+has "scope-scaffold-printed" "$TMP/out" "scaffolded"
+has "scope-commit-instruction" "$TMP/out" "commit it to the base branch"
+has "scope-base-ref-note" "$TMP/out" "role-scope reads the base ref via API"
+
+# S3 ruleset template: protects main AND dev; required-check context is
+# an adjust-per-repo placeholder (print-only payload shape verified).
+has "ruleset-main-ref" "$TMP/out" '"refs/heads/main"'
+has "ruleset-dev-ref" "$TMP/out" '"refs/heads/dev"'
+has "ruleset-placeholder-note" "$TMP/out" "adjust-per-repo"
+
 # 3. Pre-existing conf is preserved as .bak (cp -p content) before rewrite.
+# S3: an existing .opencode-scope.json is never overwritten by scaffold.
+printf 'custom-scope\n' >"$FIX/web-app/.opencode-scope.json"
 printf 'OLDCONF=1\n' >"$CONF"
 run_init --dir "$FIX"
 eq "rerun-exit" "$rc" "0"
+if cmp -s "$FIX/web-app/.opencode-scope.json" <(printf 'custom-scope\n'); then ok "scope-never-overwrite"; else bad "scope-never-overwrite"; fi
+has "scope-existing-note" "$TMP/out" "leaving untouched"
 if cmp -s "$CONF.bak" <(printf 'OLDCONF=1\n'); then ok "bak-content-old"; else bad "bak-content-old"; fi
 has_line "conf-regenerated" "$CONF" "api-service|FILL"
 

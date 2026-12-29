@@ -47,6 +47,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/ledger-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+# Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
+# than this is refused (die 64) before any lock/check touches state,
+# instead of failing opaquely downstream. Named constant for tests.
+BRIEF_MAX_BYTES=100000
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
 [ -n "$OPENCODE_BIN" ] || { echo "opencode-exec: opencode not found in PATH" >&2; exit 4; }
 
@@ -454,10 +458,14 @@ TASK="$*"
 [ -n "$DIR" ] || die "--dir is required"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
+_brief_bytes="$(printf '%s' "$TASK" | wc -c)"
+_brief_bytes="${_brief_bytes//[[:space:]]/}"
+[ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
+  || die "brief too long: $_brief_bytes bytes exceeds BRIEF_MAX_BYTES=$BRIEF_MAX_BYTES (pre-preamble brief byte length); shorten the brief and re-dispatch"
 
 # Local worker slots hard gate (audit-p0 B3 / IDEA-069): exclusive
 # flock on local-slot-<i>.lock (i=1..N), first free slot wins, held
-# for the lifetime of the executor (fd inherited across exec below).
+# by the wrapper for the lifetime of the run (child FD closed at spawn).
 # N from SABO_LOCAL_WORKERS (env wins) else LOCAL_MAX_EXECUTORS in
 # workspace.conf (conf_value) else 1. Default/unset = 1 = today
 # byte-identical behavior (slot-1 only). Invalid (non-integer/<1)
@@ -581,7 +589,7 @@ case "$LANE" in
   review|review-*)
     # Scoped review (AGENTS.md review protocol): the frozen mandate Scope: line
     # anchors the review; the anchored grep kills empty and mid-sentence passes.
-    printf '%s\n' "$TASK" | grep -qE '^Scope: [^[:space:]]+ [^[:space:]]+' \
+    grep -qE '^Scope: [^[:space:]]+ [^[:space:]]+' <<<"$TASK" \
       || die "refusing review lane without a Scope: line (want an anchored 'Scope: <service> <file>' line carrying the frozen mandate scope)" ;;
 esac
 dr_review_class_ok "opencode-exec:" "$LANE" "$TASK_CLASS" || exit 64
@@ -992,6 +1000,10 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # args above) so this injected config and the stripped env actually
 # reach the model process rather than a reused background service.
 # Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
+# S3: every opencode spawn closes LOCAL_LOCK_FD + REPO_LOCK_FD in the
+# child via redirection (the wrapper keeps its own copies and holds both
+# locks for the whole run; the model child must not inherit — and so
+# cannot release or leak — the lock FDs).
 rc=0
 # S2 capture (review lanes only, local exec): tee child output to the
 # per-ticket capture file (0600; the state dir is already 0700) so the
@@ -1014,15 +1026,15 @@ fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
   else
     OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
 else
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" || rc=$?
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
 fi
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
