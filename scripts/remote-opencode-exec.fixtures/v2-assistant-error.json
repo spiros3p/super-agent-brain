@@ -1,1 +1,0 @@
-{"data": [{"id": "m9", "time": {"created": 1, "completed": 2}, "type": "assistant", "agent": "build", "content": [], "finish": "error", "error": {"message": "boom"}}]}

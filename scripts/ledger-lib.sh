@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ledger-lib.sh - dispatch-ledger rotation + ticket index (audit-p0 B8,
-# IDEA-066/P1-5 PF3). Single home for the two append-only ledgers that
-# share <state>/dispatch-log.tsv: opencode-exec.sh (12 cols, +risk) and
-# remote-opencode-exec.sh via remote-payload.sh log_dispatch (11 cols).
-# Sourced by both writers and by the lane-check readers; sourcing defines
+# IDEA-066/P1-5 PF3). Single home for the append-only dispatch ledger at
+# <state>/dispatch-log.tsv: opencode-exec.sh (12 cols, +risk; local writer only).
+# Historical 11-col rows from the deleted writer remain readable.
+# Sourced by the writer and by the lane-check readers; sourcing defines
 # functions only (no side effects). repo-queue.tsv is NOT rotated here.
 #
 # Rotation (writers, before append, under ledger_lock_acquire):
@@ -18,7 +18,7 @@
 #
 # Ticket index (best-effort acceleration cache, never gates evidence):
 #   <state>/ledger-index.sqlite3, dispatch_rows(ticket TEXT, lane TEXT,
-#   ts_epoch INTEGER, source TEXT) with source in {local,remote}, a
+#   ts_epoch INTEGER, source TEXT) with source local, a
 #   UNIQUE constraint on (ticket, lane, ts_epoch, source) and an index
 #   on ticket. Writers upsert one row per append (INSERT OR IGNORE, so
 #   a repeated identical append is a no-op) when the sqlite3 CLI is
@@ -54,7 +54,7 @@
 
 ledger_close_lock_fds() { # close known lock fds in the CURRENT (sub)shell only; parent keeps its own
   local _fd
-  for _fd in "${LEDGER_LOCK_FD:-}" "${REMOTE_LOCK_FD:-}" "${REMOTE_SLOT_FD:-}" "${LOCAL_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
+  for _fd in "${LEDGER_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
     case "$_fd" in ''|0|1|2|*[!0-9]*) continue ;; esac
     eval "exec ${_fd}>&-" 2>/dev/null || true
   done
@@ -62,11 +62,9 @@ ledger_close_lock_fds() { # close known lock fds in the CURRENT (sub)shell only;
 }
 
 ledger_close_other_lock_fds() { # like ledger_close_lock_fds, but keep LEDGER_LOCK_FD (flock child locks via it)
-  local _fd
-  for _fd in "${REMOTE_LOCK_FD:-}" "${REMOTE_SLOT_FD:-}" "${LOCAL_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
-    case "$_fd" in ''|0|1|2|*[!0-9]*) continue ;; esac
-    eval "exec ${_fd}>&-" 2>/dev/null || true
-  done
+  local _fd="${REPO_LOCK_FD:-}"
+  case "$_fd" in ''|0|1|2|*[!0-9]*) return 0 ;; esac
+  eval "exec ${_fd}>&-" 2>/dev/null || true
   return 0
 }
 
@@ -145,6 +143,31 @@ ledger_lock_release() {
     LEDGER_LOCK_FD=""
   fi
   return 0
+}
+
+# ledger_append_locked <file> <header> <field>...: append ONE tab-joined
+# row under the per-directory ledger flock (ledger_lock_acquire), creating
+# the parent dir (0700, the state-dir pattern) and the header on first use
+# under the same lock, so parallel writers across repos can never interleave
+# rows or duplicate the header on a fresh file. Nonzero on any failure
+# (mkdir/lock/header/append); the lock is always released. Callers must not
+# already hold the ledger lock.
+ledger_append_locked() {
+  local _file="$1" _header="$2" _dir _row="" _f _rc=0
+  shift 2
+  for _f in "$@"; do _row="${_row:+$_row$'\t'}$_f"; done
+  _dir="$( ledger_close_lock_fds; dirname "$_file" )" || return 1
+  mkdir -p "$_dir" 2>/dev/null || return 1
+  chmod 700 "$_dir" 2>/dev/null || true
+  ledger_lock_acquire "$_file" || return 1
+  if [ ! -f "$_file" ]; then
+    printf '%s\n' "$_header" >"$_file" 2>/dev/null || _rc=1
+  fi
+  if [ "$_rc" -eq 0 ]; then
+    printf '%s\n' "$_row" >>"$_file" 2>/dev/null || _rc=1
+  fi
+  ledger_lock_release
+  return "$_rc"
 }
 
 ledger_index_db_for() { # <logfile>: <dir>/ledger-index.sqlite3

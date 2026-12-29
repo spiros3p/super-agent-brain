@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 # Launch one opencode executor in a repo main checkout. Keys come from the
-# opencode auth file; state is isolated per ticket so concurrent executors do
-# not share a session database.
-# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): the per-ticket state
-# dir ($STATE_ROOT/<ticket>/, incl. data/) is created/chmod 0700 at dispatch
-# (idempotent on existing dirs); after the session completes a post-run sweep
-# redacts text transcripts/logs under it in place (--all, temp+mv per file;
-# sqlite .db excluded — see secret-registry.sh header KNOWN GAPS).
+# opencode auth file. Per-run evidence state (logs/transcripts/capture/
+# last-run/gh) is isolated per (repo,ticket) under
+# $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/ (ticket id alone collides
+# when the pump runs the same ticket in two repos concurrently); the
+# opencode model DB is split out (local-only-sessions R3, ADR-015):
+# non-smoke lanes share a persistent per-(repo x role) XDG trio +
+# deterministic session id (ses_<queue_slug(repo)>_<role>, role = lane
+# minus -fallback) under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/,
+# so the session continues across tickets; smoke stays ephemeral
+# (per-run trio + --title, no --session). Explicit --session-id wins.
+# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are
+# created/chmod 0700 at dispatch (idempotent on existing dirs); after the
+# session completes a post-run sweep redacts text transcripts/logs under
+# the per-run dir in place (--all, temp+mv per file; the role-dir
+# sqlite .db is outside that dir and excluded in any case — see
+# secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 # S2 verdict + outcomes (sonnet-phase1 S2):
 # - Review lanes (review|review-fallback, local exec only) tee child
-#   stdout+stderr to <ticket-state>/review-output.txt (chmod 600); the
+#   stdout+stderr to $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/review-output.txt (chmod 600); the
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
 #   at completion (pre-restore), else no review-outcomes row + FAIL.
@@ -45,6 +54,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/env-lib.sh"
 # shellcheck source=ledger-lib.sh
 . "$SCRIPT_DIR/ledger-lib.sh"
+# shellcheck source=queue-lib.sh
+. "$SCRIPT_DIR/queue-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
@@ -59,6 +70,11 @@ TICKET=""
 DIR=""
 VARIANT_OVERRIDE=""
 SESSION_ID=""
+ROLE=""
+ROLE_DIR=""
+ROLE_SESSION_ID=""
+SESSION_CREATED=0
+EFFECTIVE_SESSION_ID=""
 TITLE=""
 ARCHITECT_REASON=""
 OWNER_CONFIRMATION=""
@@ -79,8 +95,9 @@ required:
 
 options:
   --variant <name>        override the lane variant
-  --session-id <id>       resume an existing opencode session
-  --title <text>          session title
+  --session-id <id>       resume an existing opencode session (wins over
+                          the generated per-(repo x role) session id)
+  --title <text>          session title (smoke lane only)
   --architect-reason <text> required for --lane architect or any resolved
                           model matching a flagship pattern in
                           routing.json flagship_models (any lane):
@@ -138,7 +155,7 @@ Notes:
     (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
     wrapper rc (after scripted-commit mapping + restore outcome) and
     the pre-restore head.
-  * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
+  * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/runs/<queue_slug(repo)>__<ticket>/
 EOF
 }
 
@@ -173,9 +190,8 @@ secret_redact_all() {
 # Sanitized endpoint origin + lowercase host (audit-p0 A4 review): prints
 # "<scheme://host[:port]>\t<host>" with userinfo, path, query and fragment
 # stripped, so endpoint facts never echo embedded URL credentials or query
-# tokens. Host parse mirrors scripts/remote-opencode-exec.sh
-# validate_runner_url() (strip userinfo/path/query/fragment, bracketed IPv6,
-# lowercase host); a non-numeric port is dropped, never printed.
+# tokens. Host parse: strip userinfo/path/query/fragment, bracketed IPv6,
+# lowercase host; a non-numeric port is dropped, never printed.
 endpoint_origin_host() {
   local _url="$1" _scheme="" _rest="" _authority="" _hostport="" _host="" _port="" _after="" _disp_host="" _scheme_lc="" _host_lc=""
   case "$_url" in
@@ -257,7 +273,7 @@ yaml_value_clean() {
 #   queue: no queue file | queue: unparsed | queue.repos=0 (header only)
 #   quota.max_percent=<n|-> quota.age_sec=<sec|-> quota.stale=true|false
 #   quota: no snapshot | quota: unparsed
-#   endpoint.runner=<scheme://host[:port]> endpoint.runner_loopback=true|false endpoint.usage=<scheme://host[:port]>
+#   endpoint.usage=<scheme://host[:port]>
 #   lane.name=<lane> lane.model=<model> lane.variant=<v|-> lane.agent=<agent>
 #   orchestrator.model=<provider/model|unknown>
 # Sources (local reads only, no network, no quota-meter call): queue
@@ -266,8 +282,7 @@ yaml_value_clean() {
 # queued|running|blocked|done); quota ${QUOTA_SNAPSHOT_FILE:-$STATE_ROOT/
 # quota-snapshot.tsv} per quota-meter.sh TSV (col1 ts_epoch, col4 percent),
 # stale vs QUOTA_SNAPSHOT_MAX_AGE_SEC (default 3600) as in dispatch-guard.sh;
-# endpoints OPENCODE_RUNNER_URL (default http://127.0.0.1:4096) and
-# OPENCODE_GO_USAGE_URL (default https://opencode.ai/zen/go/v1/usage);
+# endpoint OPENCODE_GO_USAGE_URL (default https://opencode.ai/zen/go/v1/usage);
 # lane vars already resolved; orchestrator from dsh/models/orchestrator.yml
 # provider/model lines. Advisory only: missing/malformed inputs degrade to
 # absent/unparsed lines and never fail dispatch (guard stays enforcement).
@@ -361,24 +376,12 @@ build_runtime_facts() {
       printf '%s\n' 'quota: unparsed' 'quota.max_percent=-' 'quota.age_sec=-' 'quota.stale=true'
     fi
   fi
-  # Endpoints (env or defaults): display is the sanitized origin only
-  # (scheme://host[:port]; userinfo/path/query/fragment stripped), and
-  # loopback compares the parsed lowercase host exactly (127.0.0.1,
-  # localhost, ::1) — a path containing a loopback string never matches.
-  local _runner _usage _loopback _runner_disp _usage_disp _runner_host _parts
-  _runner="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
+  # Endpoint (env or default): display is the sanitized origin only
+  # (scheme://host[:port]; userinfo/path/query/fragment stripped).
+  local _usage _usage_disp _parts
   _usage="${OPENCODE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}"
-  _loopback=false
-  _parts="$(endpoint_origin_host "$_runner")"
-  _runner_disp="${_parts%%$'\t'*}"
-  _runner_host="${_parts#*$'\t'}"
-  case "$_runner_host" in
-    127.0.0.1|localhost|::1) _loopback=true ;;
-  esac
   _parts="$(endpoint_origin_host "$_usage")"
   _usage_disp="${_parts%%$'\t'*}"
-  printf 'endpoint.runner=%s\n' "$_runner_disp"
-  printf 'endpoint.runner_loopback=%s\n' "$_loopback"
   printf 'endpoint.usage=%s\n' "$_usage_disp"
   # Resolved lane + orchestrator model.
   printf 'lane.name=%s\n' "${LANE:-unknown}"
@@ -399,19 +402,31 @@ build_runtime_facts() {
 }
 
 # Post-run transcript sweep (audit-p0 A1, IDEA-063/P1-2): redact text
-# artifacts at rest under $STATE (per-ticket dir) in place — transcripts/
+# artifacts at rest under $STATE (per-(repo,ticket) run dir) in place — transcripts/
 # logs (*.txt *.md *.jsonl *.log) NOT sqlite .db files — via
 # secret-registry.sh redact --all (a session may echo any ticket's secret)
 # through temp+mv per file. Best-effort hygiene layer over the already
 # fail-closed evidence surfaces: a per-file failure (nonzero exit OR
 # empty output for nonempty input, same detection as secret_redact_all)
 # warns loudly on stderr and never changes the dispatch outcome/rc.
+# Scans the per-run dir plus, for persistent lanes, the role-dir
+# opencode text logs ($MODEL_STATE/data/opencode/log): pre-R3 those logs
+# lived under per-run data/ and were swept; post-R3 they live in the
+# role dir and must not escape redaction. The role-dir model DB (sqlite,
+# R3) lives outside both scanned trees' text set and is not swept
+# (sqlite *.db excluded in any case). Smoke: MODEL_STATE==$STATE, so
+# the role-log root dedupes away (no double scan of the same tree).
 # Called immediately after the executor exits (success or failure), before
 # every post-exec restore/exit path below.
 sweep_session_transcripts() {
   [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
-  local _state="${STATE:-$STATE_ROOT/$TICKET}"
+  local _state="${STATE:-$STATE_ROOT/runs/$(queue_slug "${REPO_LOG:-platform}")__$TICKET}"
   [ -d "$_state" ] || return 0
+  local -a _roots=("$_state")
+  local _rolelog="${MODEL_STATE:-}/data/opencode/log"
+  if [ -n "${MODEL_STATE:-}" ] && [ "$MODEL_STATE" != "$_state" ] && [ -d "$_rolelog" ]; then
+    _roots+=("$_rolelog")
+  fi
   local _f _tmp _rc _destdir
   while IFS= read -r -d '' _f; do
     # Same-dir temp: mv onto $_f is then a same-filesystem atomic rename,
@@ -433,7 +448,7 @@ sweep_session_transcripts() {
       echo "opencode-exec: WARN: transcript redaction sweep: cannot move redacted temp into place for $_f; dispatch outcome unchanged" >&2
       rm -f "$_tmp"
     fi
-  done < <(find "$_state" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
+  done < <(find "${_roots[@]}" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
   return 0
 }
 
@@ -466,6 +481,11 @@ TASK="$*"
 [ -n "$DIR" ] || die "--dir is required"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
+# --title is smoke-only: persistent lanes continue via --session (explicit
+# --session-id or the generated per-(repo x role) id), never a fresh title.
+if [ -n "$TITLE" ] && [ "$LANE" != "smoke" ]; then
+  die "--title is smoke-only (persistent lanes use --session)"
+fi
 _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
@@ -488,62 +508,64 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
     || die "cannot compute brief sha256 for --owner-confirmation ticket $TICKET; refusing"
 fi
 
-# Local worker slots hard gate (audit-p0 B3 / IDEA-069): exclusive
-# flock on local-slot-<i>.lock (i=1..N), first free slot wins, held
-# by the wrapper for the lifetime of the run (child FD closed at spawn).
-# N from SABO_LOCAL_WORKERS (env wins) else LOCAL_MAX_EXECUTORS in
-# workspace.conf (conf_value) else 1. Default/unset = 1 = today
-# byte-identical behavior (slot-1 only). Invalid (non-integer/<1)
-# dies 64 fail-closed before touching any state. Checked first so an
-# over-cap launch refuses with exit 64 before touching any state.
-# The ledger (orchestrator-jobs.sh) is the orchestration record only;
-# these locks are the enforcement. Non-goals: no two executors in one
-# checkout ever (per-repo lock below still refuses the second), no
-# worktree/clone-per-worker (ADR-009).
-command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce local worker slots"
-LOCAL_N=""
-if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
-  LOCAL_N="$SABO_LOCAL_WORKERS"
-else
-  LOCAL_N="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
-fi
-case "${LOCAL_N:-1}" in
-  ''|*[!0-9]*) die "invalid LOCAL_MAX_EXECUTORS '${LOCAL_N:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
-esac
-LOCAL_N="$((10#${LOCAL_N:-1}))"
-[ "$LOCAL_N" -ge 1 ] \
-  || die "invalid LOCAL_MAX_EXECUTORS '$LOCAL_N' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
-mkdir -p "$STATE_ROOT"
-LOCAL_LOCK_FD=""
-LOCK_FILE=""
-_local_i=1
-while [ "$_local_i" -le "$LOCAL_N" ]; do
-  LOCK_FILE="$STATE_ROOT/local-slot-${_local_i}.lock"
-  # Rollout: drain old executors before upgrade; N=1 uses local-slot-1.lock, stale legacy local.lock ignored.
-  exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
-  if flock -n "$LOCAL_LOCK_FD"; then
-    break
-  fi
-  exec {LOCAL_LOCK_FD}>&-
-  LOCAL_LOCK_FD=""
-  _local_i=$((_local_i + 1))
-done
-if [ "$_local_i" -gt "$LOCAL_N" ]; then
-  die "second local executor denied: all $LOCAL_N local slot(s) held ($STATE_ROOT/local-slot-*.lock); up to $LOCAL_N local executor(s) globally (kill then clear the active run first)"
-fi
-# No explicit unlock: the fd closes (releasing the lock) when the
-# executor exits. The lock file itself stays as a marker.
+# No global parallel cap (local-only-sessions R2, ADR-015): executors run
+# 1-active-per-repo in parallel across repos, bounded by the machine only.
+# The per-repo lock below is the only hard gate (plus the queue running
+# row); the jobs ledger is record-only evidence, never enforcement.
+command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce per-repo lock"
+mkdir -p "$STATE_ROOT" || die "cannot create state root $STATE_ROOT"
 
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 
+LANE_FILE="$ROOT/opencode/models/$LANE.json"
+[ -f "$LANE_FILE" ] || die "unknown lane: $LANE (missing $LANE_FILE)"
+
+[ -d "$DIR" ] || die "no such directory: $DIR"
+REAL_DIR="$("$ROOT/scripts/main-dir.sh" --root "$ROOT" --dir "$DIR")" \
+  || die "main-dir check failed for --dir $DIR"
+git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  || die "not a git checkout: $REAL_DIR"
+
+# Per-repo hard gate: exclusive flock on a per-repo lock, held for the
+# lifetime of the executor. The queue
+# (repo-queue.sh) is the waiting room; this lock is the enforcement:
+# at most one running executor per repo.
+repo_slug() {
+  local rel="$1"
+  if [ "$rel" = "$ROOT" ]; then
+    printf 'platform'
+  else
+    printf '%s' "${rel#$ROOT/}" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_'
+  fi
+}
+REPO_LOCK_FILE="$STATE_ROOT/repo-$(repo_slug "$REAL_DIR").lock"
+exec {REPO_LOCK_FD}>"$REPO_LOCK_FILE" || die "cannot open lock file $REPO_LOCK_FILE"
+flock -n "$REPO_LOCK_FD" \
+  || die "repo busy: $REPO_LOCK_FILE is held; one executor per repo (queue via repo-queue.sh)"
+
+# Per-(repo,ticket) run state (single source; every $STATE consumer below
+# follows): REPO_LOG is the dispatch-log col-10 repo key, derived here
+# (before the gh dir) from REAL_DIR. $STATE_ROOT/runs/ is the parent of
+# per-run dirs, so a ticket named 'runs' (…__runs) never collides; a
+# ticket named 'sessions' needs no reservation either (run state sits
+# under runs/, role sessions under sessions/ — no collision).
+if [ "$REAL_DIR" = "$ROOT" ]; then
+  REPO_LOG="platform"
+else
+  REPO_LOG="${REAL_DIR#"$ROOT"/}"
+fi
+STATE="$STATE_ROOT/runs/$(queue_slug "$REPO_LOG")__$TICKET"
+
 # Agent git identity + credentials: commits and pushes are the bot, never the
-# owner. Parse the 0600 bot token file as data; use an isolated gh config per ticket.
+# owner. Parse the 0600 bot token file as data; use an isolated gh config per
+# run. Runs only AFTER the repo lock is held, so a refused (repo-busy)
+# launch mutates no run state (this block creates $STATE/gh).
 if [ -f "$GH_AGENT_ENV" ]; then
   load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
   if [ -n "${GH_TOKEN:-}" ]; then
     export GH_TOKEN
-    GH_DIR="$STATE_ROOT/$TICKET/gh"
+    GH_DIR="$STATE/gh"
     mkdir -p "$GH_DIR"
     chmod 700 "$GH_DIR"
     export GH_CONFIG_DIR="$GH_DIR"
@@ -561,32 +583,6 @@ if [ -f "$GH_AGENT_ENV" ]; then
   fi
 fi
 
-LANE_FILE="$ROOT/opencode/models/$LANE.json"
-[ -f "$LANE_FILE" ] || die "unknown lane: $LANE (missing $LANE_FILE)"
-
-[ -d "$DIR" ] || die "no such directory: $DIR"
-REAL_DIR="$("$ROOT/scripts/main-dir.sh" --root "$ROOT" --dir "$DIR")" \
-  || die "main-dir check failed for --dir $DIR"
-git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-  || die "not a git checkout: $REAL_DIR"
-
-# Per-repo hard gate: exclusive flock on a per-repo lock, held for the
-# lifetime of the executor (same pattern as local-slot locks). The queue
-# (repo-queue.sh) is the waiting room; this lock is the enforcement:
-# at most one running executor per repo.
-repo_slug() {
-  local rel="$1"
-  if [ "$rel" = "$ROOT" ]; then
-    printf 'platform'
-  else
-    printf '%s' "${rel#$ROOT/}" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_'
-  fi
-}
-REPO_LOCK_FILE="$STATE_ROOT/repo-$(repo_slug "$REAL_DIR").lock"
-exec {REPO_LOCK_FD}>"$REPO_LOCK_FILE" || die "cannot open lock file $REPO_LOCK_FILE"
-flock -n "$REPO_LOCK_FD" \
-  || die "repo busy: $REPO_LOCK_FILE is held; one executor per repo (queue via repo-queue.sh)"
-
 AGENT="$(jq -r '.agent // "build"' "$LANE_FILE")"
 MODEL="$(jq -r '.model // empty' "$LANE_FILE")"
 VARIANT="$(jq -r '.variant // empty' "$LANE_FILE")"
@@ -597,7 +593,7 @@ dr_agent_ok "opencode-exec:" exec "$LANE" "$AGENT" || exit 64
 dr_model_shape_ok "opencode-exec:" exec "$LANE" "$MODEL" || exit 64
 dr_variant_hash_ok "opencode-exec:" "$VARIANT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-dr_model_provider_ok "opencode-exec:" exec "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
+dr_model_provider_ok "opencode-exec:" "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
 # Incident 2026-11-19: the flagship/architect model was used for routine
 # build, config, research, and review-fix work. Guard the RESOLVED model,
 # not just the lane: --lane architect OR any resolved model matching a
@@ -623,7 +619,7 @@ dr_reason_cntrl_ok "opencode-exec:" "$ARCHITECT_REASON" || exit 64
 dr_tsv_safe_ok "opencode-exec:" "$LANE" "$MODEL" "$VARIANT" || exit 64
 NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
 dr_flagship_class_ok "opencode-exec:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
-dr_reason_presence_ok "opencode-exec:" exec "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
+dr_reason_presence_ok "opencode-exec:" "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
 # Shared dirty-lines helper (Must-fix 1): at the platform root, live
 # orchestrator state (ATTENTION.md, RISK-LOG.md) never blocks a dispatch
@@ -660,8 +656,7 @@ fi
 
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
 # scan; HIGH requires a verified --owner-confirmation GitHub reference
-# (recorded in last-run only). The remote path (remote-opencode-exec.sh)
-# runs the same classification beside its secret scan (audit-p0 G5).
+# (recorded in last-run only).
 CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
 [ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
 if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
@@ -835,18 +830,52 @@ else
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
-STATE="$STATE_ROOT/$TICKET"
-mkdir -p "$STATE/data/opencode" "$STATE/state" "$STATE/cache"
-# 0700 session storage at rest (audit-p0 A1): tighten the ticket dir, its
-# data/ subdir (XDG_DATA_HOME below, holds the opencode session DB), and the
-# sibling state/cache dirs on every dispatch — idempotent for existing dirs
-# created loose by older runs. (gh dir above is already chmod 700.)
-chmod 700 "$STATE" "$STATE/data" "$STATE/state" "$STATE/cache"
-ln -sfn "$AUTH_FILE" "$STATE/data/opencode/auth.json"
+# REPO_LOG + STATE were derived before the gh block above (single source);
+# the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
+mkdir -p "$STATE"
+# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-run
+# XDG trio; every other lane uses the persistent role dir (role = lane
+# minus -fallback suffix). AUTH_FILE was resolved at the top, before this
+# XDG override — only the trio target changes.
+if [ "$LANE" = "smoke" ]; then
+  MODEL_STATE="$STATE"
+else
+  ROLE="${LANE%-fallback}"
+  ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
+  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
+  MODEL_STATE="$ROLE_DIR"
+fi
+# Effective session id (single source for the last-run header, the spawn
+# --session arg, and the post-run NOTE): explicit --session-id wins, else
+# the generated per-(repo x role) id; empty only for smoke without an
+# explicit id (header records '-', spawn uses --title).
+if [ -n "$SESSION_ID" ]; then
+  EFFECTIVE_SESSION_ID="$SESSION_ID"
+elif [ "$LANE" != "smoke" ]; then
+  EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
+fi
+mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+# 0700 session storage at rest (audit-p0 A1): tighten the per-run dir,
+# the model-state dir (role dir, or per-run dir for smoke), and the
+# data/state/cache trio (XDG_* below; data/ holds the opencode session
+# DB) on every dispatch — idempotent for existing dirs created loose by
+# older runs. (gh dir above is already chmod 700.)
+chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
+# Session-creation marker (R3): read pre-spawn, written post-spawn
+# only on the generated-id path (SESSION_ID empty) and only when the
+# raw spawn exits rc==0 (write site below, before the NOTE append), so a
+# failed spawn never leaves a false marker claiming this run created
+# the session, and an explicit --session-id run never touches it (else
+# the next generated run would falsely say 'continued'). The post-run
+# last-run NOTE reads created vs continued from SESSION_CREATED
+# (derived pre-spawn from marker existence); a marker write failure
+# warns only, outcome unchanged, and the note still treats the run as
+# created.
 
-export XDG_DATA_HOME="$STATE/data"
-export XDG_STATE_HOME="$STATE/state"
-export XDG_CACHE_HOME="$STATE/cache"
+export XDG_DATA_HOME="$MODEL_STATE/data"
+export XDG_STATE_HOME="$MODEL_STATE/state"
+export XDG_CACHE_HOME="$MODEL_STATE/cache"
 export OPENCODE_DISABLE_AUTOUPDATE=1
 
 TITLE="${TITLE:-$WORKSPACE_SLUG $LANE $TICKET}"
@@ -870,7 +899,7 @@ OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"
 export OPENCODE_ORCHESTRATOR_VARIANT
 
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
-  "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
+  "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${EFFECTIVE_SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
   | secret_redact_all >"$STATE/last-run.txt"
 printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
 if [ -n "$OWNER_CONFIRMATION" ]; then
@@ -895,11 +924,7 @@ REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
 # (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
 # dispatch-guard --batch binds its smoke row to col 10 when present
 # (legacy 9-col rows: ticket+recency only).
-if [ "$REAL_DIR" = "$ROOT" ]; then
-  REPO_LOG="platform"
-else
-  REPO_LOG="${REAL_DIR#"$ROOT"/}"
-fi
+# (REPO_LOG derived before state setup above; reused here, not re-derived.)
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
   | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
@@ -912,9 +937,12 @@ else
   args=(run --standalone --agent "$AGENT" -m "$MODEL")
 fi
 [ "$AUTO" = "1" ] && args+=(--auto)
-if [ -n "$SESSION_ID" ]; then
-  args+=(--session "$SESSION_ID")
+if [ -n "$EFFECTIVE_SESSION_ID" ]; then
+  # Explicit --session-id wins over the generated role session (R3); the
+  # effective id is the single source computed at state setup.
+  args+=(--session "$EFFECTIVE_SESSION_ID")
 else
+  # Smoke only (validated above): ephemeral per-run session via --title.
   args+=(--title "$TITLE")
 fi
 args+=("$TASK")
@@ -1025,15 +1053,15 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # args above) so this injected config and the stripped env actually
 # reach the model process rather than a reused background service.
 # Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
-# S3: every opencode spawn closes LOCAL_LOCK_FD + REPO_LOCK_FD in the
-# child via redirection (the wrapper keeps its own copies and holds both
-# locks for the whole run; the model child must not inherit — and so
-# cannot release or leak — the lock FDs). Capture pipelines close them
-# on the whole `( opencode | tee )` subshell, so tee cannot inherit
-# them either (an orphaned tee must not wedge the locks).
+# S3: every opencode spawn closes REPO_LOCK_FD in the child via
+# redirection (the wrapper keeps its own copy and holds the lock for the
+# whole run; the model child must not inherit — and so cannot release or
+# leak — the lock FD). Capture pipelines close it on the whole
+# `( opencode | tee )` subshell, so tee cannot inherit it either
+# (an orphaned tee must not wedge the lock).
 rc=0
 # S2 capture (review lanes only, local exec): tee child output to the
-# per-ticket capture file (0600; the state dir is already 0700) so the
+# per-run capture file (0600; the state dir is already 0700) so the
 # verdict marker can be machine-parsed post-run. pipefail (set at the
 # top of this script) preserves the child rc through the tee pipeline;
 # the `|| rc=$?` arm captures it without set -e aborting. Every other
@@ -1050,19 +1078,38 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     REVIEW_CAPTURE_FILE=""
   fi
 fi
+# Session-creation marker (R3): generated-id path only (SESSION_ID
+# empty); explicit --session-id runs never read/write it. Pre-spawn
+# only READ the marker to derive SESSION_CREATED: a regular marker file
+# means the role session was already created by an earlier generated
+# run (continued); anything else is treated as created by this run.
+# The marker WRITE happens post-spawn, only on raw spawn rc==0 (see
+# below), so a spawn that fails leaves no marker and the next run still
+# says created.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
+  if [ -f "$ROLE_DIR/session-created" ]; then
+    SESSION_CREATED=0
+  else
+    SESSION_CREATED=1
+  fi
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
+# Raw spawn rc, captured before plan integrity below may rewrite rc to
+# 1: the session-created marker gates on this (spawn succeeded), not on
+# the final rc (a plan integrity failure still proves the session ran).
+spawn_rc=$rc
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
 # content digest (tracked diff and/or pre-existing untracked contents)
@@ -1084,12 +1131,38 @@ fi
 # path below, so no exit branch (review-outcome, scripted-commit, restore
 # failure, final rc) can skip it. Best-effort: warns only, rc preserved.
 sweep_session_transcripts || true
+# Session-creation marker write (R3): post-spawn, only when the RAW
+# spawn rc==0 (spawn_rc, captured before plan integrity may rewrite rc)
+# and this run derived created (generated-id path, no pre-existing
+# marker). A failed spawn leaves no marker (next run still says
+# created); a write failure warns only and never changes the outcome.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
+  : >"$ROLE_DIR/session-created" 2>/dev/null \
+    || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
+fi
 # Runtime-facts (audit-p0 A4): append the same pre-exec block to last-run
 # post-run (advisory evidence copy; redaction failure warns only and never
 # changes the dispatch outcome/rc, like the transcript sweep above).
 if [ -n "${RUNTIME_FACTS:-}" ]; then
   printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append runtime facts to $STATE/last-run.txt; dispatch outcome unchanged" >&2
+fi
+# Session-creation NOTE (R3): append the note for the effective session
+# id — generated id: created/continued by the marker; explicit
+# --session-id: 'explicit' only (no created/continued claim). Same
+# redacted append pattern as runtime facts; failure warns only and never
+# changes the dispatch outcome/rc. Smoke has no persistent session: no note.
+if [ "$LANE" != "smoke" ]; then
+  if [ -n "$SESSION_ID" ]; then
+    _session_note_word="explicit"
+  elif [ "$SESSION_CREATED" = "1" ]; then
+    _session_note_word="created"
+  else
+    _session_note_word="continued"
+  fi
+  printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" \
+    | secret_redact_all >>"$STATE/last-run.txt" \
+    || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
 # Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6; S2 marker):
 # after the S1 integrity check above, a review-lane run
@@ -1134,13 +1207,9 @@ case "$LANE" in
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"
       [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
-      if [ ! -f "$_outcome_file" ]; then
-        printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
-          || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
-      fi
-      if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" \
-          >>"$_outcome_file" 2>/dev/null; then
+      if ! ledger_append_locked "$_outcome_file" \
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE"; then
         echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
       fi
       if [ "$_row_outcome" = "rejected" ]; then
@@ -1223,15 +1292,11 @@ fi
 # failure warns only (rc preserved) — consumers then simply find no row.
 _dispatch_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
 _dispatch_outcomes_file="$STATE_ROOT/dispatch-outcomes.tsv"
-write_dispatch_outcome() { # <final-rc>: append the one outcomes row
+write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
   local _orc="${1:-$rc}"
-  if [ ! -f "$_dispatch_outcomes_file" ]; then
-    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$_dispatch_outcomes_file" 2>/dev/null \
-      || echo "opencode-exec: WARN: could not create $_dispatch_outcomes_file; run outcome for ticket $TICKET not recorded" >&2
-  fi
-  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head" \
-      >>"$_dispatch_outcomes_file" 2>/dev/null; then
+  if ! ledger_append_locked "$_dispatch_outcomes_file" \
+      "$(printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha')" \
+      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head"; then
     echo "opencode-exec: WARN: could not append run outcome to $_dispatch_outcomes_file for ticket $TICKET; dispatch exit preserved" >&2
   fi
   return 0
@@ -1258,7 +1323,8 @@ fi
 # failures warn only). The platform-root ATTENTION/RISK-LOG exemption
 # already ran inside dirty_lines, so exempt-only dirt never stashes.
 dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
-  local _f="$STATE_ROOT/tickets/$TICKET-dirty-finish.md"
+  local _f
+  _f="$STATE_ROOT/tickets/$(queue_slug "${REPO_LOG:-platform}")__$TICKET-dirty-finish.md"
   mkdir -p "$STATE_ROOT/tickets" || return 1
   {
     printf '# ACTION dirty-finish ticket=%s\n\n' "$TICKET"
@@ -1326,13 +1392,9 @@ if [ -n "$_restored_dirty" ]; then
     _stash_ref="FAILED"
   fi
   _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
-  if [ ! -f "$_df_ledger" ]; then
-    printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc\n' >"$_df_ledger" 2>/dev/null \
-      || echo "opencode-exec: WARN: could not create dirty-finish ledger $_df_ledger for ticket $TICKET; executor exit preserved" >&2
-  fi
-  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc" \
-      >>"$_df_ledger" 2>/dev/null; then
+  if ! ledger_append_locked "$_df_ledger" \
+      "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" \
+      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc"; then
     echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
   fi
   dirty_finish_ticket "$_stash_ref"

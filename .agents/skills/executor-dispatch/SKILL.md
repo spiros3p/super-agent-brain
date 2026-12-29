@@ -18,9 +18,7 @@ description: >
    high; fallback `nvidia/stepfun-ai/step-5-preview` high; then queue). Read
    `opencode/models/build.json` (or the selected lane file); do not guess.
    Model/agent are lane-derived: local never passes `--model`/`--agent`.
-   Narrow exception: remote transport passes the exact lane-file `.model`
-   as `--model` (guard requires equality, rejects mismatch/missing with
-   exit 64); never pass `--agent`. `scripts/dispatch-guard.sh` enforces both.
+   `scripts/dispatch-guard.sh` enforces both.
    **Lane preflight (hard):** task-class -> lane map, designer/tester exclusivity,
    pipeline, architect/planning reason rules: `ROUTING.md` §Lane resolution
    (authoritative; `scripts/dispatch-guard.sh` enforces both directions, rejects
@@ -30,28 +28,43 @@ description: >
    (`REVIEW.md` §Role scope gate). If quota at/above warning, queue instead.
    Gate every dispatch first:
    `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class
-   <class>` plus dir/remote flags; block on failure.
+   <class>` plus `--dir <main-dir>`; block on failure.
    Smoke then batch: new scope runs `smoke` first, then the batch with
    `--batch`; the guard requires a `smoke` row for the ticket before batch.
-2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused): the reference must be a comment/issue authored personally by the configured owner (`OWNER_CONFIRM_USER` in `scripts/workspace.conf`, exact case-sensitive login; unset refuses fail-closed) containing the exact phrase `SABO-APPROVE ticket=<ticket> brief-sha256=<hex>` where hex = sha256 over the brief text with trailing newlines removed (orchestrator: `printf '%s' "$(cat brief-file)" | sha256sum`; computed before dispatch, same brief string passed after `--`). The OWNER must post that comment personally — agent-posted comments never satisfy (author != owner), and the orchestrator must never post as the owner; any existing issue/comment without the exact phrase does not count. Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
-3. **Queue the ticket + local cap (local resource guard)**:
-   default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when
-   configured (`SABO_LOCAL_WORKERS` env wins); max 1 active task per repo. Enqueue
+2. **Dispatch local-only**: guard first:
+   `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class
+   <class> --dir <main-dir>`; block on failure. Model/agent are
+   lane-derived: local never passes `--model`/`--agent` (guard rejects,
+   exit 64). HIGH-risk briefs require a verified `--owner-confirmation`
+   GitHub reference (free text refused): a comment/issue authored
+   personally by the configured owner (`OWNER_CONFIRM_USER` in
+   `scripts/workspace.conf`, exact case-sensitive login; unset refuses
+   fail-closed) containing the exact phrase
+   `SABO-APPROVE ticket=<ticket> brief-sha256=<hex>`, hex = sha256 over
+   the brief text with trailing newlines removed (orchestrator:
+   `printf '%s' "$(cat brief-file)" | sha256sum`; computed before
+   dispatch, same brief string passed after `--`). The owner must post
+   that comment personally — agent-posted comments never satisfy, and
+   the orchestrator must never post as the owner. Reviews stay local.
+   Per-repo rule (step 3) still holds.
+3. **Queue the ticket (per-repo parallelism)**:
+   no global cap (`DECISIONS/ADR-015-local-only-execution.md`); max 1 active
+   task per repo, parallel across repos. Enqueue
    first (`scripts/repo-queue.sh enqueue --repo <name|platform> --ticket
    <short> --lane <lane> --task-class <class> --dir <main-dir>
    --brief "<brief>"`), start when free (`scripts/repo-queue.sh start
    --repo <name|platform> --ticket <short> --pid <pid>` with an explicit
    positive pid; omitted/non-numeric `--pid` dies with exit 64).
-   If the repo is busy or all local slots are taken, the ticket waits in the
-   queue; second/third waits until a slot frees. Reviews count as
-   executors and sort first in the queue. No parallel local runs within
-   one repo; parallel across repos only up to the configured cap.
-   Watchdog may kill a stalled job at any time; the kill frees its
-   slot, then requeue; never start an over-cap run (concurrent locals
-   beyond the configured cap crash small VPS).
+   If the repo is busy, the ticket waits in the queue; second/third waits
+   until the repo frees. Reviews count as executors and sort first in the
+   queue. No parallel local runs within one repo; parallel across repos
+   uncapped.
+   Watchdog may kill a stalled job at any time; the kill frees the repo
+   lock, then requeue; never start a second run in the same repo.
    Zero worktrees: main checkout (or platform root) on `opencode/<ticket>`.
-   Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement: `repo-queue.sh` + in-wrapper per-repo flock (`repo-<slug>.lock`) + global `local-slot-<i>.lock` up to `LOCAL_MAX_EXECUTORS`. The cron pump
-   (`scripts/queue-pump.sh`) drains queued tickets in review-first order.
+   Lane/review rules unchanged (`ROUTING.md`, `REVIEW.md`). Enforcement: `repo-queue.sh` + in-wrapper per-repo flock (`repo-<slug>.lock`). The cron pump
+   (`scripts/queue-pump.sh`, singleton + batch barrier) drains queued
+   tickets in review-first order.
 4. **Prepare the branch (main dir, no worktrees)**: target = repo main checkout (platform root for brain tickets) on `opencode/<ticket>`.
    Wrapper (`scripts/opencode-exec.sh` usage Notes ll.85-88; fail-closed/recorded-base ll.664-703; `npm ci` footer ll.766-768): fetch, clean check, safe-attach never `-B`, fail-closed base, return-to-base. Diff >3000 lines needs `--allow-large-diff` (`scripts/dispatch-guard.sh` usage l.59, guard ll.194-221). Brief carries exact main-dir path + sync mandate + return-to-base last.
 5. **Write the task brief**:
@@ -65,18 +78,29 @@ description: >
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,
      leave changes uncommitted (wrapper stages/scans/commits/pushes post-session; model never commits/pushes/tags).
-   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/<ticket>/context.md` for the next dispatch to read.
+   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/context.md` for the next dispatch to read.
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
-6. **Launch (local path; remote-first preflight failed)** as a DSH background job:
-    first `scripts/executor-mode.sh ensure-local` (stops `opencode-web` via
-    the supervisor command configured in `scripts/workspace.conf`
-    (`SUPERVISOR_CMD`, default plain `supervisorctl` via PATH) if running; never starts it;
-    never kills `opencode run`), then record the job
+6. **Launch (local)** as a DSH background job:
+    pump path: `scripts/executor-mode.sh ensure-local` runs once per drain
+    before any spawn (stops `opencode-web` via the supervisor command
+    configured in `scripts/workspace.conf` (`SUPERVISOR_CMD`, default plain
+    `supervisorctl` via PATH) if running; never starts it; never kills
+    `opencode run`) — pump-owned, not per-ticket; direct launch: run
+    `ensure-local` once before spawn. Then record the job
     (`scripts/orchestrator-jobs.sh record --job-id <id> --ticket
     <ticket-short-name>`), then
     `scripts/opencode-exec.sh --lane build --ticket <ticket-short-name>
     --dir <main-dir> --task-class build -- "<brief>"`. The wrapper isolates
-    opencode state per ticket and runs the built-in `build` agent with `--auto`.
+    per-ticket state (logs/transcripts/capture/last-run) per ticket but runs a
+    persistent opencode session per (repo x role): deterministic
+    `ses_<queue_slug(repo)>_<role>` id (role = lane minus `-fallback`, so
+    `build-fallback` continues the build session), model state under
+    `.opencode-exec/sessions/<queue_slug(repo)>__<role>/` (0700, auth symlink
+    refreshed per dispatch); smoke stays ephemeral; an explicit `--session-id`
+    wins over the generated id; last-run records `session=ses_... created` vs
+    `continued` for the generated id (explicit `--session-id` records
+    `session=<id> explicit` only) — delete the role dir to reset (next dispatch recreates it).
+    It runs the built-in `build` agent with `--auto`.
     Track the job id; never block the loop polling it. Do not use `dsh-exec.sh`.
     Do not start `opencode-web`. Never touch `code-server`. Queued tickets
     can also drain via the cron pump (`scripts/queue-pump.sh`); same wrapper,
@@ -88,9 +112,13 @@ description: >
    Send the owner an `ACTION` ticket with the PR URL:
    `scripts/pr-notify.sh <owner/repo> <pr-number> "<context>"`. Context = what
    changed, why, evidence, risk; 2-3 short lines.
-8. **Reviewer (local only; remote review forbidden)**: `scripts/opencode-exec.sh --lane review --ticket
+8. **Reviewer (local only)**: `scripts/opencode-exec.sh --lane review --ticket
    <ticket-short-name> --dir <same main-dir> --task-class review -- "<review brief>"`. The review
    lane uses the read-only `plan` agent: edit and bash are denied, no edits.
+    Like build, review sessions persist per (repo x review) — `review-fallback`
+    shares the review session; continuity across rounds/tickets is intentional
+    (ADR-015, mitigated by the head-bound verdict marker + per-run S1 digest);
+    delete `.opencode-exec/sessions/<queue_slug(repo)>__review/` to reset.
    Brief: anchored `Scope:` line + frozen acceptance criteria per
    `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
    read (reviewer cannot run `git diff`; PR pointer alone useless). Output
@@ -115,9 +143,10 @@ description: >
    times with backoff) vs logic (never auto-retried - report and park).
    opencode retries only the same route; re-dispatch the next lane file
    (`review-fallback`, `build-fallback`, ...) manually.
-11. **Cleanup**: after terminal state/merge run
-    `scripts/executor-mode.sh stop-local` (refuses when an `opencode run` is
-    active; no force kill). Then remove `.opencode-exec/<ticket>/` and finish
+11. **Cleanup**: pump path: `scripts/executor-mode.sh stop-local` runs
+    once after the final barrier (pump-owned, not per-ticket); direct
+    launch: after terminal state/merge run it once (refuses when an
+    `opencode run` is active; no force kill). Then remove `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/` and finish
     the queue row (`scripts/repo-queue.sh finish`). Keep the branch for
     record. No worktrees exist to delete.
 
@@ -163,7 +192,7 @@ row. Block on failure; fix via `build`, never direct edit.
 ## Guardrails
 
 - Orchestrator never writes product code or fixes tests directly — dispatches an executor for every task (`AGENTS.md` §Hard rules).
-- Caps, remote priority, zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees slot, then requeue; never start an over-cap local run. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh` (steps 6/11).
+- Per-repo rule (no global cap, ADR-015), zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees the repo lock, then requeue; never start a second run in the same repo. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh`: pump-owned once per drain (steps 6/11), not per-ticket.
 - Production: `AGENTS.md` §Hard rules (owner request in main chat; owner merges).
 - Release prep: template section below (dispatch `build`, never direct edit; transport after guard pass).
 - On restart mid-ticket, the executor gets a recovery note: check the

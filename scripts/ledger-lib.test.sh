@@ -5,7 +5,8 @@
 # (schema, hit/miss queries; python3 sqlite3 stub when the CLI is absent),
 # reader parity index-vs-fallback on a rotated fixture (review row only
 # in .2.gz found both modes), stuck/audit readers across generations,
-# local + remote writer integration (rotation + index, invalid env),
+# local writer integration (rotation + index, invalid env), historical
+# 11-col row reader tolerance,
 # and sqlite3-absent degradation (append+rotate still work, silent skip).
 set -euo pipefail
 
@@ -117,10 +118,10 @@ expect_rc "index-pruned-rotated-out-rot-3" 1 ledger_index_has_ticket "$IDXLOG" r
 expect_rc "index-has-role-lane-build" 0 ledger_index_has_role_lane "$IDXLOG" rot-8 build
 expect_rc "index-has-role-lane-wrong-role" 1 ledger_index_has_role_lane "$IDXLOG" rot-8 designer
 expect_rc "index-has-review-build-only-miss" 1 ledger_index_has_review "$IDXLOG" rot-8
-ledger_index_upsert "$IDXLOG" rot-3 review 1700000099 remote
+ledger_index_upsert "$IDXLOG" rot-3 review 1700000099 local
 expect_rc "index-has-review-hit" 0 ledger_index_has_review "$IDXLOG" rot-3
 src="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/rot/ledger-index.sqlite3').execute(\"select source from dispatch_rows where ticket='rot-3' and lane='review'\").fetchone()[0])")"
-[ "$src" = "remote" ] && ok "index-source-recorded" || not_ok "index-source-recorded (got $src)"
+[ "$src" = "local" ] && ok "index-source-recorded" || not_ok "index-source-recorded (got $src)"
 # identical re-upsert is a no-op (UNIQUE + INSERT OR IGNORE)
 ledger_index_upsert "$IDXLOG" rot-3 build 1700000003 local
 n_dup="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/rot/ledger-index.sqlite3').execute(\"select count(*) from dispatch_rows where ticket='rot-3' and lane='build' and ts_epoch=1700000003\").fetchone()[0])")"
@@ -192,6 +193,16 @@ ledger_rows "$PLOG" >"$TMP/par/rows.tsv"
 ord="$(grep -n 'revrot\|mid-1\|late-1' "$TMP/par/rows.tsv" | cut -d: -f1 | tr '\n' ' ')"
 case "$ord" in *" "*) set -- $ord; [ "$1" -lt "$2" ] && [ "$2" -lt "$3" ] && ok "parity-generation-order" || not_ok "parity-generation-order ($ord)" ;; *) not_ok "parity-generation-order ($ord)" ;; esac
 
+# --- historical 11-col row reader tolerance (deleted writer) -----------------
+mkdir -p "$TMP/hist"
+HDR11=$'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir'
+{
+  printf '%s\n' "$HDR11"
+  printf '1700000150\t2026-12-01T00:00:00Z\treview\tplan\tm\t-\thist-1\tbuild\t\tplatform\t/workspace/x\n'
+} >"$TMP/hist/dispatch-log.tsv"
+expect_rc "hist11-ticket-via-fallback" 0 ledger_has_ticket "$TMP/hist/dispatch-log.tsv" hist-1
+expect_rc "hist11-review-via-fallback" 0 ledger_has_review "$TMP/hist/dispatch-log.tsv" hist-1
+
 # --- stuck-detect + audit-lane readers across generations -------------------
 mkdir -p "$TMP/scan"
 {
@@ -211,7 +222,7 @@ rc=0; out="$(bash "$HERE/audit-lane-dispatch.sh" "$TMP/scan/dispatch-log.tsv" 2>
 
 # --- local writer integration (minimal exec harness, stub opencode) ----------
 ROOT="$TMP/lroot"; mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"
-for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh conf-lib.sh dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh; do
+for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh conf-lib.sh dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh; do
   cp "$HERE/$f" "$ROOT/scripts/$f"
 done
 chmod +x "$ROOT/scripts/"*.sh
@@ -249,26 +260,6 @@ out="$(LEDGER_ROTATE_BYTES=abc bash "$ROOT/scripts/opencode-exec.sh" --lane buil
 rows_after="$(wc -l <"$OPENCODE_EXEC_STATE/dispatch-log.tsv" | tr -d ' ')"
 [ "$rows_before" = "$rows_after" ] && ok "local-writer-invalid-threshold-no-append" || not_ok "local-writer-invalid-threshold-no-append"
 
-# --- remote writer integration (source entry, call log_dispatch) -------------
-(
-  unset OPENCODE_RUNNER_PASSWORD || true
-  export OPENCODE_RUNNER_ENV=/nonexistent
-  export OPENCODE_EXEC_STATE="$TMP/rstate"
-  # shellcheck disable=SC1091
-  source "$HERE/remote-opencode-exec.sh"
-  mkdir -p "$TMP/rstate"
-  LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" remote-1 build "$PAD"
-  LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" remote-2 build "$PAD"
-  LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" remote-3 build "$PAD"
-) 2>"$TMP/remote.err" || { cat "$TMP/remote.err"; not_ok "remote-writer-runs"; }
-[ -f "$TMP/rstate/dispatch-log.tsv.1.gz" ] && ok "remote-writer-rotated" || not_ok "remote-writer-rotated"
-hdr_cols="$(head -n 1 "$TMP/rstate/dispatch-log.tsv" | awk -F'\t' '{print NF}')"
-[ "$hdr_cols" = "11" ] && ok "remote-writer-fresh-header-11col" || not_ok "remote-writer-fresh-header-11col (cols=$hdr_cols)"
-check_contains "remote-writer-row-after-rotation" "$TMP/rstate/dispatch-log.tsv" "remote-3"
-if [ -f "$TMP/rstate/ledger-index.sqlite3" ]; then ok "remote-writer-index-created"; else not_ok "remote-writer-index-created"; fi
-rsrc="$(python3 -c "import sqlite3;print(sqlite3.connect('$TMP/rstate/ledger-index.sqlite3').execute(\"select source from dispatch_rows where ticket='remote-2'\").fetchone()[0])" 2>/dev/null || echo MISSING)"
-[ "$rsrc" = "remote" ] && ok "remote-writer-index-source-remote" || not_ok "remote-writer-index-source-remote (got $rsrc)"
-
 # --- sqlite3-absent degradation ----------------------------------------------
 mkdir -p "$TMP/emptybin"
 # upsert is a silent no-op without sqlite3 and creates no db
@@ -291,26 +282,50 @@ fi
 if ( PATH="$ABSENT_PATH"; ! command -v sqlite3 >/dev/null 2>&1 ); then
   rc=0; ( PATH="$ABSENT_PATH"; ledger_has_review "$PLOG" revrot ) || rc=$?
   check_rc "absent-sqlite-reader-fallback-review" "$rc" "0"
-  (
-    unset OPENCODE_RUNNER_PASSWORD || true
-    export OPENCODE_RUNNER_ENV=/nonexistent
-    export OPENCODE_EXEC_STATE="$TMP/rstate-absent"
-    # shellcheck disable=SC1091
-    source "$HERE/remote-opencode-exec.sh"
-    mkdir -p "$TMP/rstate-absent"
-    PATH="$ABSENT_PATH" LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" absent-1 build "$PAD"
-    PATH="$ABSENT_PATH" LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" absent-2 build "$PAD"
-    PATH="$ABSENT_PATH" LEDGER_ROTATE_BYTES=200 log_dispatch build build "opencode-go/muse-ember-1.1" "" absent-3 build "$PAD"
-  ) 2>"$TMP/remote-absent.err" || { cat "$TMP/remote-absent.err"; not_ok "absent-sqlite-remote-writer-runs"; }
-  check_contains "absent-sqlite-remote-append-works" "$TMP/rstate-absent/dispatch-log.tsv" "absent-3"
-  [ -f "$TMP/rstate-absent/dispatch-log.tsv.1.gz" ] && ok "absent-sqlite-remote-rotation-works" || not_ok "absent-sqlite-remote-rotation-works"
-  [ ! -e "$TMP/rstate-absent/ledger-index.sqlite3" ] && ok "absent-sqlite-no-index-db" || not_ok "absent-sqlite-no-index-db"
 else
   not_ok "absent-sqlite-simulation-available"
 fi
 
+# --- ledger_append_locked concurrent-append test (R2) --------------------------
+# Parallel appenders racing on a FRESH file: exactly one header, exact row
+# count, every row intact (3 tab fields, no interleave).
+mkdir -p "$TMP/concappend"
+CONC_FILE="$TMP/concappend/outcomes.tsv"
+cat >"$TMP/concappend/worker.sh" <<'EOF'
+#!/usr/bin/env bash
+# $1=lib $2=file $3=worker-id $4=rows-per-worker
+. "$1" || exit 1
+_w="$3"; _n="$4"; _i=0
+while [ "$_i" -lt "$_n" ]; do
+  ledger_append_locked "$2" "$(printf 'ts_epoch\tticket\trow')" \
+    "1700000000" "ticket-$_w-$_i" "w${_w}r${_i}" || exit 1
+  _i=$((_i + 1))
+done
+EOF
+CONC_WORKERS=6; CONC_ROWS=5
+_conc_pids=""
+_wi=0
+while [ "$_wi" -lt "$CONC_WORKERS" ]; do
+  bash "$TMP/concappend/worker.sh" "$HERE/ledger-lib.sh" "$CONC_FILE" "$_wi" "$CONC_ROWS" &
+  _conc_pids="$_conc_pids $!"
+  _wi=$((_wi + 1))
+done
+_conc_rc=0
+for _p in $_conc_pids; do wait "$_p" || _conc_rc=1; done
+check_rc "concappend-workers-exit0" "$_conc_rc" "0"
+_conc_hdr="$(grep -cF "$(printf 'ts_epoch\tticket\trow')" "$CONC_FILE" 2>/dev/null || true)"
+_conc_lines="$(wc -l <"$CONC_FILE" 2>/dev/null || true)"
+_conc_want=$((1 + CONC_WORKERS * CONC_ROWS))
+if [ "$_conc_hdr" = "1" ] && [ "$_conc_lines" = "$_conc_want" ] \
+  && awk -F'\t' 'NR > 1 { if (NF != 3 || $2 !~ /^ticket-[0-9]+-[0-9]+$/) bad = 1; seen[$2]++ } END { for (k in seen) if (seen[k] != 1) bad = 1; exit bad }' "$CONC_FILE"; then
+  ok "concappend-one-header-exact-rows-no-interleave"
+else
+  not_ok "concappend-one-header-exact-rows-no-interleave (hdr=$_conc_hdr lines=$_conc_lines want=$_conc_want)"
+  cat "$CONC_FILE" 2>/dev/null
+fi
+
 # --- lock-FD inheritance kill tests -------------------------------------------
-# Parent holds every lock (repo/remote/slot/local + ledger) and spawns
+# Parent holds every lock (repo + ledger) and spawns
 # a slow external child (gzip during rotation, sqlite3 during
 # indexing, sed via the sql-escape substitution, dirname via the db
 # path substitution). SIGKILL the parent while the child sleeps: every
@@ -323,9 +338,6 @@ cat >"$TMP/killtest/parent.sh" <<'EOF'
 # $1 = gzip|sqlite3|sed|dirname, $2 = logfile, $3 = other-locks dir
 . "$KILL_LIB"
 exec {REPO_LOCK_FD}>"$3/repo.lock"; ( flock "$REPO_LOCK_FD" ) || exit 1
-exec {REMOTE_LOCK_FD}>"$3/remote.lock"; ( flock "$REMOTE_LOCK_FD" ) || exit 1
-exec {REMOTE_SLOT_FD}>"$3/remote-slot.lock"; ( flock "$REMOTE_SLOT_FD" ) || exit 1
-exec {LOCAL_LOCK_FD}>"$3/local.lock"; ( flock "$LOCAL_LOCK_FD" ) || exit 1
 ledger_lock_acquire "$2" || exit 1
 if [ "$1" = "gzip" ]; then
   _hdr="$( ledger_close_lock_fds; printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"

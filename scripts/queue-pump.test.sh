@@ -46,6 +46,7 @@ done
 # Stub executor-mode: always healthy (no real slot probing here).
 cat >"$TMP/scripts/executor-mode.sh" <<'EOF'
 #!/usr/bin/env bash
+if [ -n "${PUMP_MODE_COUNT_FILE:-}" ]; then printf '%s\n' "${1:-}" >>"$PUMP_MODE_COUNT_FILE"; fi
 if [ -n "${PUMP_MODE_FAIL_FILE:-}" ] && [ -f "$PUMP_MODE_FAIL_FILE" ] && [ "${1:-}" = "ensure-local" ]; then
   echo "executor-mode stub: ensure-local refused" >&2; exit 1
 fi
@@ -89,6 +90,9 @@ fi
 # OPENCODE_EXEC_STATE (proves the pump exported its resolved STATE there).
 if [ -n "${PUMP_STUB_LOG_DISPATCH:-}" ] && [ -n "${stub_ticket:-}" ]; then
   printf '%s\t2026-11-20T00:00:00Z\t%s\tbuild\tm\t-\t%s\tbuild\t-\n' "$(date +%s)" "${stub_lane:-build}" "$stub_ticket" >>"${OPENCODE_EXEC_STATE:?}/dispatch-log.tsv"
+fi
+if [ -n "${PUMP_STUB_FAIL_TICKET:-}" ] && [ -n "$stub_ticket" ] && [ "$stub_ticket" = "$PUMP_STUB_FAIL_TICKET" ]; then
+  exit 3
 fi
 stub_mode="${PUMP_STUB_MODE:-}"
 if [ -z "$stub_mode" ]; then
@@ -356,32 +360,20 @@ esac
 expect_pass "pump-drain-pr1" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a pr1)" = "done" ] || { echo "NOT OK: pr1 not drained (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
-# 10. jobs record refusal: pump kills the spawned executor TREE (group),
-# requeues, stops. Child pid captured from the stub must be dead after.
-bash "$Q" enqueue --repo svc-a --ticket rr1 --lane build --task-class build --dir "$TMP/svc-a" --brief "refusal" >/dev/null
+# 10. jobs record failure continues (R2 record-only): the stub refuses
+#     record -> pump WARNs, the spawn is NOT killed/requeued, ticket finishes.
+bash "$Q" enqueue --repo svc-a --ticket rr1 --lane build --task-class build --dir "$TMP/svc-a" --brief "record fails" >/dev/null
 export PUMP_REFUSE_FILE="$TMP/refuse-record"
-export PUMP_EXEC_PIDFILE="$TMP/rr1.pid"
-: >"$PUMP_REFUSE_FILE"; rm -f "$PUMP_EXEC_PIDFILE"
+: >"$PUMP_REFUSE_FILE"
 refuse_rc=0
-PUMP_EXEC_SLEEP=30 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-record-refused-stops.err" || refuse_rc=$?
-[ "$refuse_rc" = "1" ] || { echo "NOT OK: pump-record-refused-stops want pump rc1 (got $refuse_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if [ "$refuse_rc" = "1" ]; then echo "ok: pump-record-refused-exit1"; PASS=$((PASS+1)); fi
-# The refusal is instant, so the group kill can land before the stub's
-# first line runs; the recorded --pid in the jobs log is the spawned child.
-rr_pid="$(grep -- "--ticket rr1" "$PUMP_JOBS_LOG" | grep -o -- '--pid [0-9]*' | tail -n 1 | awk '{print $2}')"
-[ -n "$rr_pid" ] || rr_pid="$(cat "$PUMP_EXEC_PIDFILE" 2>/dev/null || true)"
-sleep 0.3
-[ -n "$rr_pid" ] || { echo "NOT OK: refusal child never ran"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if [ -n "$rr_pid" ] && kill -0 "$rr_pid" 2>/dev/null; then
-  rr_state="$(awk '{print $3}' "/proc/$rr_pid/stat" 2>/dev/null || true)"
-  [ "$rr_state" = "Z" ] || { echo "NOT OK: refusal child $rr_pid still alive (group kill failed)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-fi
-[ "$(row_status svc-a rr1)" = "queued" ] || { echo "NOT OK: rr1 not requeued after refusal (got [$(row_status svc-a rr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -f "$TMP/state/queue/svc-a__rr1.running" ] || { echo "NOT OK: refusal sidecar left behind"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+PUMP_EXEC_SLEEP=1 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-record-fail-continues.err" || refuse_rc=$?
+[ "$refuse_rc" = "0" ] || { echo "NOT OK: pump-record-fail-continues want rc0 (got $refuse_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$refuse_rc" = "0" ]; then echo "ok: pump-record-fail-exit0"; PASS=$((PASS+1)); fi
+[ "$(row_status svc-a rr1)" = "done" ] || { echo "NOT OK: rr1 should finish done despite record failure (got [$(row_status svc-a rr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -q -- "--ticket rr1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran rr1 (spawn killed?)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "WARN: jobs record failed for rr1" "$TMP/pump-record-fail-continues.err"; then echo "ok: pump-record-fail-warns-continues"; PASS=$((PASS+1)); else echo "NOT OK: record-fail WARN line missing:"; cat "$TMP/pump-record-fail-continues.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 rm -f "$PUMP_REFUSE_FILE"
-unset PUMP_REFUSE_FILE PUMP_EXEC_PIDFILE
-expect_pass "pump-post-refusal-drains" bash "$PUMP" --root "$TMP" --max 1
-[ "$(row_status svc-a rr1)" = "done" ] || { echo "NOT OK: rr1 not done after refusal cleared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+unset PUMP_REFUSE_FILE
 
 # 10b. ensure-local failure (S3 infra exit): stub executor-mode refuses
 # ensure-local -> pump requeues the ticket and exits 1; after the stub
@@ -632,26 +624,18 @@ grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: e
 grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv lacks --owner-confirmation value"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" && grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG"; then echo "ok: pump-owner-confirmation-argv"; PASS=$((PASS+1)); fi
 
-# 13. free(1) missing -> pump parks loudly (exit 0), queue stays queued.
-bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no free" >/dev/null
-NOFREE_BIN="$TMP/nofree-bin"
-mkdir -p "$NOFREE_BIN"
-for t in bash dirname mkdir flock awk cat; do ln -s "$(command -v "$t")" "$NOFREE_BIN/$t"; done
-exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
-set +e
-out="$(PATH="$NOFREE_BIN" bash "$PUMP" --root "$TMP" --max 1 2>&1)"; code=$?
-set -e
-if [ "$code" -eq 0 ]; then
-  echo "ok: pump-missing-free-exit0"; PASS=$((PASS+1))
-else
-  echo "NOT OK: pump-missing-free-exit0 (got $code): $out"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-[ "$(row_status svc-a mem1)" = "queued" ] || { echo "NOT OK: mem1 should stay queued (got [$(row_status svc-a mem1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran while free unavailable"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-case "$out" in
-  *"free -m unavailable"*"parking"*) echo "ok: pump-missing-free-parks"; PASS=$((PASS+1)) ;;
-  *) echo "NOT OK: pump-missing-free-parks: $out"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
-esac
+# 13. No RAM machinery (R2): a near-zero-memory report no longer parks or
+#     stops the pump — the drain proceeds normally (no memory floor).
+bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "low mem drains" >/dev/null
+LOWFREE_BIN="$TMP/lowfree-bin"
+mkdir -p "$LOWFREE_BIN"
+cat >"$LOWFREE_BIN/free" <<'EOF'
+#!/usr/bin/env bash
+echo "Mem: 16384 0 0 0 0 1"
+EOF
+chmod +x "$LOWFREE_BIN/free"
+expect_pass "pump-low-mem-still-drains" env PATH="$LOWFREE_BIN:$PATH" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a mem1)" = "done" ] || { echo "NOT OK: mem1 should drain done under tiny-memory report (got [$(row_status svc-a mem1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 14. quota park-on-refusal (M1c, IDEA-004): a crit quota snapshot makes
 # the guard re-run refuse (exit 64, 'FAIL: quota'); the pump parks the
@@ -750,12 +734,12 @@ expect_pass "pump-token-second-drain" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.ts
 [ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: pump-token-second-drain-outcome"; PASS=$((PASS+1))
 
-# 15. Configurable local workers (audit-p0 B3 / IDEA-069): with
-# SABO_LOCAL_WORKERS=2, tickets in DIFFERENT repos overlap (proven by
-# stub start/end marks), same-repo tickets stay serial, the batch cap
-# is respected with 3 queued, and a huge LOCAL_WORKER_RAM_EST_MB stops
-# spawning after the first worker. Default (unset) stays serial in all
-# sections above.
+# 15. Uncapped parallel drain (local-only-sessions R2): tickets in
+#     DIFFERENT repos overlap (3 repos, proven by stub start/end marks),
+#     same-repo tickets stay serial, --max bounds tickets per drain, a
+#     sibling failure blocks only its own ticket, ensure-local runs once
+#     per drain and stop-local once after the final barrier (only when
+#     something spawned). Jobs-record-failure-continues is section 10.
 MARKS="$TMP/marks"
 mkdir -p "$MARKS"
 marks_overlap() { # <ticketA> <ticketB>
@@ -764,21 +748,6 @@ marks_overlap() { # <ticketA> <ticketB>
   _s2="$(cat "$MARKS/$2.start")"; _e2="$(cat "$MARKS/$2.end")"
   [ "$_s1" -lt "$_e2" ] && [ "$_s2" -lt "$_e1" ]
 }
-# 15a. two repos run concurrently at N=2.
-bash "$Q" enqueue --repo svc-a --ticket par-a --lane build --task-class build --dir "$TMP/svc-a" --brief "parallel A" >/dev/null
-bash "$Q" enqueue --repo svc-b --ticket par-b --lane build --task-class build --dir "$TMP/svc-b" --brief "parallel B" >/dev/null
-PUMP_EXEC_SLEEP=2 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-par2" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a par-a)" = "done" ] || { echo "NOT OK: par-a not done (got [$(row_status svc-a par-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(row_status svc-b par-b)" = "done" ] || { echo "NOT OK: par-b not done (got [$(row_status svc-b par-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if marks_overlap par-a par-b; then echo "ok: pump-par2-overlap"; PASS=$((PASS+1)); else echo "NOT OK: par-a/par-b did not overlap at N=2"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-# 15b. same-repo pair stays serial at N=2 (running-row skip).
-bash "$Q" enqueue --repo svc-a --ticket ser-a --lane build --task-class build --dir "$TMP/svc-a" --brief "serial A" >/dev/null
-bash "$Q" enqueue --repo svc-a --ticket ser-b --lane build --task-class build --dir "$TMP/svc-a" --brief "serial B" >/dev/null
-PUMP_EXEC_SLEEP=1 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-same-repo-serial" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a ser-a)" = "done" ] || { echo "NOT OK: ser-a not done (got [$(row_status svc-a ser-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(row_status svc-a ser-b)" = "done" ] || { echo "NOT OK: ser-b not done (got [$(row_status svc-a ser-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if marks_overlap ser-a ser-b; then echo "NOT OK: same-repo ser-a/ser-b overlapped at N=2"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-same-repo-serial-no-overlap"; PASS=$((PASS+1)); fi
-# 15c. cap respected: 3 queued across 3 repos, max concurrency == 2.
 mkdir -p "$TMP/svc-c"
 git init -q "$TMP/svc-c" 2>/dev/null
 git -C "$TMP/svc-c" config user.email "test@example.com"
@@ -788,38 +757,72 @@ printf 'x\n' >"$TMP/svc-c/file.txt"
 git -C "$TMP/svc-c" add -A
 git -C "$TMP/svc-c" commit -qm "init svc-c"
 printf 'svc-c|git@example.com:org/svc-c.git\n' >>"$TMP/scripts/workspace.conf"
-bash "$Q" enqueue --repo svc-a --ticket cap-a --lane build --task-class build --dir "$TMP/svc-a" --brief "cap A" >/dev/null
-bash "$Q" enqueue --repo svc-b --ticket cap-b --lane build --task-class build --dir "$TMP/svc-b" --brief "cap B" >/dev/null
-bash "$Q" enqueue --repo svc-c --ticket cap-c --lane build --task-class build --dir "$TMP/svc-c" --brief "cap C" >/dev/null
-PUMP_EXEC_SLEEP=2 PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-cap2" bash "$PUMP" --root "$TMP"
-for _t in "svc-a cap-a" "svc-b cap-b" "svc-c cap-c"; do
+# 15a. three repos run concurrently (no cap env needed anymore).
+bash "$Q" enqueue --repo svc-a --ticket par-a --lane build --task-class build --dir "$TMP/svc-a" --brief "parallel A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket par-b --lane build --task-class build --dir "$TMP/svc-b" --brief "parallel B" >/dev/null
+bash "$Q" enqueue --repo svc-c --ticket par-c --lane build --task-class build --dir "$TMP/svc-c" --brief "parallel C" >/dev/null
+PUMP_EXEC_SLEEP=2 PUMP_EXEC_MARK_DIR="$MARKS" expect_pass "pump-par3" bash "$PUMP" --root "$TMP"
+for _t in "svc-a par-a" "svc-b par-b" "svc-c par-c"; do
   set -- $_t
   [ "$(row_status "$1" "$2")" = "done" ] || { echo "NOT OK: $2 not done (got [$(row_status "$1" "$2")])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 done
-_maxconc="$(for _t in cap-a cap-b cap-c; do
+if marks_overlap par-a par-b && marks_overlap par-a par-c && marks_overlap par-b par-c; then echo "ok: pump-par3-all-overlap"; PASS=$((PASS+1)); else echo "NOT OK: par-a/par-b/par-c did not all overlap"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+_maxconc="$(for _t in par-a par-b par-c; do
   printf '%s 1\n' "$(cat "$MARKS/$_t.start")"
   printf '%s -1\n' "$(cat "$MARKS/$_t.end")"
 done | sort -n | awk '{ c += $2; if (c > m) m = c } END { print m + 0 }')"
-if [ "$_maxconc" = "2" ]; then echo "ok: pump-cap2-max-concurrency-2"; PASS=$((PASS+1)); else echo "NOT OK: max concurrency with 3 queued at N=2 was [$_maxconc] (want 2)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-# 15d. memory estimate admission: huge estimate + free shim reporting
-# 600MB available -> only the first worker spawns this drain, the
-# second ticket stays queued (never killed, just not spawned).
-printf '# LOCAL_WORKER_RAM_EST_MB=100000\n' >>"$TMP/scripts/workspace.conf"
-mkdir -p "$TMP/fakefree"
-cat >"$TMP/fakefree/free" <<'EOF'
-#!/usr/bin/env bash
-echo "Mem: 16384 0 0 0 0 600"
-EOF
-chmod +x "$TMP/fakefree/free"
-bash "$Q" enqueue --repo svc-a --ticket mempar-a --lane build --task-class build --dir "$TMP/svc-a" --brief "mem A" >/dev/null
-bash "$Q" enqueue --repo svc-b --ticket mempar-b --lane build --task-class build --dir "$TMP/svc-b" --brief "mem B" >/dev/null
-PATH="$TMP/fakefree:$PATH" PUMP_EXEC_MARK_DIR="$MARKS" SABO_LOCAL_WORKERS=2 expect_pass "pump-mem-est" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a mempar-a)" = "done" ] || { echo "NOT OK: mempar-a not done (got [$(row_status svc-a mempar-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(row_status svc-b mempar-b)" = "queued" ] || { echo "NOT OK: mempar-b should stay queued under huge RAM estimate (got [$(row_status svc-b mempar-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if [ -e "$MARKS/mempar-b.start" ]; then echo "NOT OK: mempar-b spawned despite memory admission"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-mem-est-only-first-spawns"; PASS=$((PASS+1)); fi
-sed -i '/^# LOCAL_WORKER_RAM_EST_MB=/d' "$TMP/scripts/workspace.conf"
-expect_pass "pump-mem-est-drain-leftover" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-b mempar-b)" = "done" ] || { echo "NOT OK: mempar-b leftover not drained (got [$(row_status svc-b mempar-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$_maxconc" = "3" ]; then echo "ok: pump-par3-max-concurrency-3"; PASS=$((PASS+1)); else echo "NOT OK: max concurrency with 3 repos queued was [$_maxconc] (want 3)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 15b. same-repo pair stays serial (running-row skip).
+bash "$Q" enqueue --repo svc-a --ticket ser-a --lane build --task-class build --dir "$TMP/svc-a" --brief "serial A" >/dev/null
+bash "$Q" enqueue --repo svc-a --ticket ser-b --lane build --task-class build --dir "$TMP/svc-a" --brief "serial B" >/dev/null
+PUMP_EXEC_SLEEP=1 PUMP_EXEC_MARK_DIR="$MARKS" expect_pass "pump-same-repo-serial" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a ser-a)" = "done" ] || { echo "NOT OK: ser-a not done (got [$(row_status svc-a ser-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-a ser-b)" = "done" ] || { echo "NOT OK: ser-b not done (got [$(row_status svc-a ser-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if marks_overlap ser-a ser-b; then echo "NOT OK: same-repo ser-a/ser-b overlapped"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-same-repo-serial-no-overlap"; PASS=$((PASS+1)); fi
+# 15c. --max bounds tickets per drain: exactly one of two repos finishes.
+bash "$Q" enqueue --repo svc-a --ticket max-a --lane build --task-class build --dir "$TMP/svc-a" --brief "max A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket max-b --lane build --task-class build --dir "$TMP/svc-b" --brief "max B" >/dev/null
+expect_pass "pump-max1-bounds-drain" env PUMP_EXEC_SLEEP=1 bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a max-a)" = "done" ] || { echo "NOT OK: max-a should be the one finished under --max 1 (got [$(row_status svc-a max-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b max-b)" = "queued" ] || { echo "NOT OK: max-b should stay queued under --max 1 (got [$(row_status svc-b max-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+expect_pass "pump-max-leftover-drains" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-b max-b)" = "done" ] || { echo "NOT OK: max-b leftover not drained (got [$(row_status svc-b max-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 15c2. rc=2 prepares do not consume --max budget (pre-R2 semantics
+#       restored): under a crit quota snapshot the build-lane ticket is
+#       guard-parked (rc=2, no spawn) while the build-fallback ticket in
+#       the SAME drain still finishes done under --max 1. Under the old
+#       finishes+consumed counting the park ate the budget and the
+#       fallback ticket stayed queued.
+bash "$Q" enqueue --repo svc-a --ticket maxpark-a --lane build --task-class build --dir "$TMP/svc-a" --brief "max park A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket maxpark-b --lane build-fallback --task-class build --dir "$TMP/svc-b" --brief "max park B fallback" >/dev/null
+expect_pass "pump-max1-rc2-does-not-consume" env QUOTA_SNAPSHOT_FILE="$TMP/quota-crit.tsv" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a maxpark-a)" = "queued" ] || { echo "NOT OK: maxpark-a should be parked queued under crit quota (got [$(row_status svc-a maxpark-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b maxpark-b)" = "done" ] || { echo "NOT OK: maxpark-b should finish done same drain under --max 1 despite rc2 park (got [$(row_status svc-b maxpark-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -q -- "--ticket maxpark-b" "$PUMP_EXEC_LOG"; then echo "ok: pump-max1-rc2-does-not-consume-outcome"; PASS=$((PASS+1)); else echo "NOT OK: exec stub never ran maxpark-b under --max 1 + crit quota"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+expect_pass "pump-maxpark-leftover-drains" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a maxpark-a)" = "done" ] || { echo "NOT OK: maxpark-a leftover not drained (got [$(row_status svc-a maxpark-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 15d. sibling failure isolation: svc-a exec fails (blocked), svc-b finishes.
+bash "$Q" enqueue --repo svc-a --ticket sib-fail --lane build --task-class build --dir "$TMP/svc-a" --brief "sibling fail" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket sib-ok --lane build --task-class build --dir "$TMP/svc-b" --brief "sibling ok" >/dev/null
+PUMP_STUB_FAIL_TICKET=sib-fail PUMP_EXEC_SLEEP=1 expect_pass "pump-sibling-failure" bash "$PUMP" --root "$TMP"
+[ "$(row_status svc-a sib-fail)" = "blocked" ] || { echo "NOT OK: sib-fail should be blocked (got [$(row_status svc-a sib-fail)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b sib-ok)" = "done" ] || { echo "NOT OK: sib-ok should finish done despite sibling failure (got [$(row_status svc-b sib-ok)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 15e. ensure-local once per drain; stop-local once after final barrier
+#      (only when >=1 spawned: an empty drain ensures once, stops never).
+export PUMP_MODE_COUNT_FILE="$TMP/mode-count.log"
+: >"$PUMP_MODE_COUNT_FILE"
+bash "$Q" enqueue --repo svc-a --ticket once-a --lane build --task-class build --dir "$TMP/svc-a" --brief "once A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket once-b --lane build --task-class build --dir "$TMP/svc-b" --brief "once B" >/dev/null
+expect_pass "pump-ensure-stop-once" bash "$PUMP" --root "$TMP"
+_ensure_n="$(grep -cxF "ensure-local" "$PUMP_MODE_COUNT_FILE" || true)"
+_stop_n="$(grep -cxF "stop-local" "$PUMP_MODE_COUNT_FILE" || true)"
+if [ "$_ensure_n" = "1" ] && [ "$_stop_n" = "1" ]; then echo "ok: pump-ensure-once-stop-once"; PASS=$((PASS+1)); else echo "NOT OK: ensure/stop counts ensure=$_ensure_n stop=$_stop_n (want 1/1)"; cat "$PUMP_MODE_COUNT_FILE"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+: >"$PUMP_MODE_COUNT_FILE"
+expect_pass "pump-empty-drain-ensure-once" bash "$PUMP" --root "$TMP"
+_ensure_n="$(grep -cxF "ensure-local" "$PUMP_MODE_COUNT_FILE" || true)"
+_stop_n="$(grep -cxF "stop-local" "$PUMP_MODE_COUNT_FILE" || true)"
+if [ "$_ensure_n" = "1" ] && [ "$_stop_n" = "0" ]; then echo "ok: pump-empty-ensure-once-no-stop"; PASS=$((PASS+1)); else echo "NOT OK: empty-drain ensure/stop counts ensure=$_ensure_n stop=$_stop_n (want 1/0)"; cat "$PUMP_MODE_COUNT_FILE"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+unset PUMP_MODE_COUNT_FILE
 
 # 16. Quota snapshot refresh before drain (S3): a stale snapshot is
 # refreshed by the stub meter (snapshot rewritten fresh) before the

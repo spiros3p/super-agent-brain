@@ -12,7 +12,7 @@ Teams running 3-15 repos who want governed multi-repo agents: one coordinated lo
 
 - No UI. No hosted service. No dashboard, no SaaS control plane.
 - No minutes-to-value claim. Setup is interactive (`SETUP.md`); time varies by repos/harnesses. Demo proves loop mechanics offline only.
-- No zero-worktree change. Governance kept: main-checkout queued execution, default 1 local executor globally (up to `LOCAL_MAX_EXECUTORS` when configured; `SABO_LOCAL_WORKERS` env wins), one active task per repo (`DECISIONS/ADR-009-zero-worktree-queued-execution.md`).
+- No zero-worktree change. Governance kept: main-checkout queued execution, no global cap, 1 active task per repo in parallel across repos (`DECISIONS/ADR-015-local-only-execution.md`; `DECISIONS/ADR-009-zero-worktree-queued-execution.md`).
 
 ## Differentiation
 
@@ -20,4 +20,4 @@ Guardrails/brain/review enforcement: `scripts/README.md`, `AGENTS.md` §Open on 
 
 ## Status
 
-v0.5.1 (current release), self-hosted. License AGPL-3.0-only for current releases, dual-licensed with a commercial license by separate agreement (`LICENSE`, `COMMERCIAL.md`, no pricing published); v0.1.0 release remains under MITNC-1.0 (historical). Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.
+v0.6.0 (current release), self-hosted. License AGPL-3.0-only for current releases, dual-licensed with a commercial license by separate agreement (`LICENSE`, `COMMERCIAL.md`, no pricing published); v0.1.0 release remains under MITNC-1.0 (historical). Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.

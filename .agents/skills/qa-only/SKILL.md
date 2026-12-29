@@ -11,7 +11,7 @@ Workspace adaptation of `garrytan/gstack` `qa-only` (MIT, see `LICENSE`). The up
 ## Hard boundary
 
 - **Never fix anything.** Do not edit product code, tests, test config, dependencies, or tracked state; no commits, stashes, renames, deletions, or edit-then-restore.
-- Write only the QA report and evidence files under the gitignored per-ticket state dir (default `.opencode-exec/<ticket>/qa/<run-utc>/`). Never write into repo source paths.
+- Write only the QA report and evidence files under the gitignored per-ticket state dir (default `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/qa/<run-utc>/`). Never write into repo source paths.
 - Code fixes are proposed for the `build` lane. Regression tests are proposed for the `tester` lane (with a value card below). Never call another skill or lane to fix during this run.
 - Use dev/staging/preview targets only. Never mutate production data. Never print secrets; redact them from evidence and disclose the redaction.
 - Accessibility is excluded by owner decision.
@@ -22,7 +22,7 @@ Workspace adaptation of `garrytan/gstack` `qa-only` (MIT, see `LICENSE`). The up
 |---|---|---|
 | Target | infer from request or diff; ask if ambiguous | browser URL, API route, CLI command, webhook |
 | Mode | full | `--quick`, `--regression <previous-report-or-baseline>` |
-| Output dir | `.opencode-exec/<ticket>/qa/` | `Output to /tmp/qa` |
+| Output dir | `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/qa/` | `Output to /tmp/qa` |
 | Scope | selected target or diff-scoped | `Focus on form error path` |
 | Worst-case | off | probe worst-case data shapes in report-only mode |
 

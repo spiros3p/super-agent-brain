@@ -26,7 +26,7 @@ make_bin() { # <dir> [omit-binary ...]
   local dir="$1"; shift
   mkdir -p "$dir"
   local tool src skip b
-  for tool in bash env awk basename cat chmod cp dirname grep head ls mkdir rm sed sort tail tr wc flock pgrep free; do
+  for tool in bash env awk basename cat chmod cp dirname grep head ls mkdir rm sed sort tail tr wc flock pgrep; do
     skip=0
     for o in "$@"; do [ "$o" = "$tool" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -322,68 +322,6 @@ if [ -f "$CUSTOM_SNAP" ]; then ok "token-override-written"; else bad "token-over
 if [ ! -e "$FIX/state/token-scope.tsv" ]; then ok "token-override-default-untouched"; else bad "token-override-default-untouched ($FIX/state/token-scope.tsv exists)"; fi
 has "token-override-detail" "$TMP/out" "admin:org"
 
-# 20. Runner URL scheme (F6): unset OPENCODE_RUNNER_URL = no check/noise.
-FIX="$TMP/fix-runner-unset"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_URL PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-unset-exit" "$rc" "0"
-lacks "runner-unset-no-check" "$TMP/out" "runner-url-scheme"
-
-# 21. Loopback http -> PASS line.
-FIX="$TMP/fix-runner-loopback"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://127.0.0.1:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-loopback-exit" "$rc" "0"
-has "runner-loopback-pass" "$TMP/out" "runner-url-scheme"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-loopback-status-pass"; else bad "runner-loopback-status-pass"; fi
-
-# 22. Non-loopback http without opt-in -> WARN naming the opt-in var.
-FIX="$TMP/fix-runner-http"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  OPENCODE_RUNNER_URL="http://runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-http-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-http-warn"; else bad "runner-http-warn"; fi
-has "runner-http-names-optin" "$TMP/out" "OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1"
-
-# 23. Non-loopback https -> PASS.
-FIX="$TMP/fix-runner-https"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="https://runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-https-exit" "$rc" "0"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-https-pass"; else bad "runner-https-pass"; fi
-
-# 24. Non-loopback http with OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 -> PASS.
-FIX="$TMP/fix-runner-optin"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://runner.example:4096" \
-  OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-optin-exit" "$rc" "0"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-optin-pass"; else bad "runner-optin-pass"; fi
-
-# 25. Malformed URL -> WARN malformed.
-FIX="$TMP/fix-runner-malformed"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-malformed-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-malformed-warn"; else bad "runner-malformed-warn"; fi
-has "runner-malformed-detail" "$TMP/out" "malformed OPENCODE_RUNNER_URL"
-
-# 26. 0.0.0.0 is non-loopback (aligned with remote gate) -> WARN on http.
-FIX="$TMP/fix-runner-zero"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  OPENCODE_RUNNER_URL="http://0.0.0.0:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-zero-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-zero-warn"; else bad "runner-zero-warn"; fi
-
 # 27. Placeholders, template state (no slug, no service lines): WARN, file listed.
 FIX="$TMP/fix-ph-template"; make_fixture "$FIX" noslug
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
@@ -517,15 +455,15 @@ PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
 eq "reg-enconly-exit" "$rc" "0"
 if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
 
-# 40. Tiered deps (S3): flock/pgrep/free absent -> FAIL + exit 1 each;
-#     present in the clean shim -> PASS binary-<name> lines.
+# 40. Tiered deps (S3; R2): flock/pgrep absent -> FAIL + exit 1 each
+#     (free removed entirely); present in clean shim -> PASS lines.
 FIX="$TMP/fix-deps-present"; make_fixture "$FIX" match
 run_doctor "$BIN_OK" "$FIX"
 eq "deps-present-exit" "$rc" "0"
-for _db in flock pgrep free supervisorctl setsid gitleaks curl; do
+for _db in flock pgrep supervisorctl setsid gitleaks curl; do
   if grep -qE "^PASS[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-present-pass-$_db"; else bad "deps-present-pass-$_db"; fi
 done
-for _db in flock pgrep free; do
+for _db in flock pgrep; do
   BIN_NODEP="$TMP/bin-no${_db}"; make_bin "$BIN_NODEP" "$_db"
   FIX="$TMP/fix-dep-no${_db}"; make_fixture "$FIX" match
   run_doctor "$BIN_NODEP" "$FIX"
@@ -533,8 +471,8 @@ for _db in flock pgrep free; do
   if grep -qE "^FAIL[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "dep-${_db}-absent-fail"; else bad "dep-${_db}-absent-fail"; fi
 done
 
-# 41. Tiered deps (S3): supervisorctl/setsid/gitleaks/curl absent ->
-#     WARN (optional), exit still 0, no FAIL.
+# 41. Tiered deps (S3; R2): supervisorctl/setsid/gitleaks/curl absent ->
+#     WARN (optional), exit still 0, no FAIL (free no longer checked).
 BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid gitleaks curl
 FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
 run_doctor "$BIN_NOOPT" "$FIX"

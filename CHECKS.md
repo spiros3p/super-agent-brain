@@ -27,7 +27,7 @@
 | U10 | Lane/model dispatch audit | Scan `.opencode-exec/dispatch-log.tsv` with `scripts/audit-lane-dispatch.sh` (zero-token awk): flagship/architect without reason; architect task_class outside architecture/planning/unknown; >2 flagship dispatches/24h. | weekly | ~0 tokens | disabled | - |
 | U11 | Review provenance audit | Zero-token check: PR `## Agents & models` footer reviewer vs builder (reviewer differs from builder family) + `dispatch-log.tsv` shows `review` lane with `--task-class review` per reviewed PR. | weekly | ~0 tokens | disabled | - |
 | U12 | Red CI auto-fix watch | Watch latest dev deploy/CI runs across dev-capable repos. Red run from our merge → auto-dispatch build fix, review, merge, redeploy (max 2 attempts/signature). | every 2h | ~0 tokens | disabled | - |
-| U13 | Per-repo queue pump | Drain `.opencode-exec/repo-queue.tsv` via `scripts/queue-pump.sh` in review-first order with singleton lock + 500MB memory floor. | every 2h | ~0 tokens | disabled | - |
+| U13 | Per-repo queue pump | Drain `.opencode-exec/repo-queue.tsv` via `scripts/queue-pump.sh` in review-first order with singleton pump lock, 1 active task per repo in parallel across repos (no memory floor). | every 2h | ~0 tokens | disabled | - |
 | U14 | State-dir self-audit | zero-token `scripts/state-audit.sh`: unknown dispatch lanes, orphan locks, stale queue rows, rows without resolvable tickets, malformed rows; read-only (exit 1 on findings, park-on-fail per lifecycle). | weekly | ~0 tokens | disabled | - |
 | U15 | Skills drift check | zero-token `scripts/check-skills-drift.sh`: SKILL_SOURCES parity + rows completeness + MANIFEST hashes + orphan scan. | weekly | ~0 tokens | disabled | - |
 

@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# Cron entrypoint that drains scripts/repo-queue.sh in batches of up to
-# LOCAL_MAX_EXECUTORS (audit-p0 B3; default 1 = one ticket at a time,
-# byte-identical to today). Non-goals: this pump itself stays SINGLETON
-# (flock below untouched, never parallelized), no two executors ever run
-# in one checkout (next_queued running-row skip + per-repo locks), and
-# no worktree/clone-per-worker (ADR-009). N>1 is an explicit owner
-# choice via SABO_LOCAL_WORKERS (env wins) or LOCAL_MAX_EXECUTORS in
-# workspace.conf; invalid values fail closed exit 64 here.
+# Cron entrypoint that drains scripts/repo-queue.sh: each batch collects
+# ALL currently-queued repos (1 active task per repo, in parallel across
+# repos; no global parallel cap — local-only-sessions
+# R2, ADR-015), barrier-waits the batch, then finalizes each ticket.
+# Non-goals: this pump itself stays SINGLETON (flock below untouched,
+# never parallelized), no two executors ever run in one checkout
+# (next_queued running-row skip + per-repo locks), and no
+# worktree/clone-per-worker (ADR-009). --max bounds finished tickets
+# per drain (pre-R2 semantics restored): a ticket counts only when
+# run_one_finalize returns 0; rc=2 prepares (blocked/parked/busy) do
+# not consume budget, and a finalize rc=1 stops the drain.
 # Zero-worktree rule (ADR-009): executors run in the repo main checkout on
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
-# safe-attaches before exec. Per ready repo, in order: repo-queue start,
-# dispatch-guard re-run, executor-mode ensure-local, orchestrator-jobs record,
-# the recorded dispatch (opencode-exec.sh with the stored brief), then
-# orchestrator-jobs clear + queue finish + executor-mode stop-local.
-# Fail closed at every step (guard/exec failure blocks the ticket; infra
-# failure requeues and stops the pump). Post-run critics stop exit-0 runs claiming done with no landed work.
+# safe-attaches before exec. ensure-local runs ONCE before the drain loop
+# (failure exits 1 before anything spawns); per ready repo, in order:
+# repo-queue start, dispatch-guard re-run, orchestrator-jobs record
+# (best-effort, record-only: failure warns and the spawn continues), the
+# recorded dispatch (opencode-exec.sh with the stored brief), then
+# orchestrator-jobs clear + queue finish/block. stop-local runs ONCE
+# after the final barrier when >=1 ticket spawned (failure warns).
+# Fail closed at every step (guard/exec failure blocks the ticket;
+# ensure-local failure stops the pump exit 1). Post-run critics stop
+# exit-0 runs claiming done with no landed work.
 # A guard re-run quota (M1c) or token-scope (G4) refusal parks the ticket
 # back to queued instead of blocking it, and this drain skips it thereafter
 # (see run_one).
@@ -22,10 +29,6 @@
 # transitions only, never across exec. Pickup-only: the pump never invents
 # scope, it only runs what enqueue stored.
 # Singleton: a non-blocking flock on queue-pump.lock; a second pump exits 0.
-# Memory floor (ROUTING.md): under 500MB available stops the whole pump;
-# with N>1 and LOCAL_WORKER_RAM_EST_MB set, each spawn additionally
-# requires 500MB + estimate x already-alive spawned workers this batch
-# (below that: stop spawning this drain, never kill running workers).
 # State rule (single rule): the pump's resolved STATE (--state or
 # REPO_QUEUE_STATE or <root>/.opencode-exec) is always exported as
 # OPENCODE_EXEC_STATE, so launched executors, stuck scans, and dispatch
@@ -76,34 +79,9 @@ STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
-# shellcheck disable=SC1091
-. "$ROOT/scripts/conf-lib.sh"
 
-# Local worker cap (audit-p0 B3 / IDEA-069): SABO_LOCAL_WORKERS env wins,
-# else LOCAL_MAX_EXECUTORS (commented conf key), else 1. Invalid
-# (non-integer/<1) fails closed exit 64 before any drain. The resolved
-# value is exported so executors (opencode-exec.sh slot locks) and the
-# jobs ledger resolve the identical N. RAM estimate is conf-only:
-# unset/empty = no scaling (today behavior); set = per-alive-worker MB.
-LOCAL_MAX_EXECUTORS=""
-if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
-  LOCAL_MAX_EXECUTORS="$SABO_LOCAL_WORKERS"
-else
-  LOCAL_MAX_EXECUTORS="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
-fi
-case "${LOCAL_MAX_EXECUTORS:-1}" in
-  ''|*[!0-9]*) fail "invalid LOCAL_MAX_EXECUTORS '${LOCAL_MAX_EXECUTORS:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
-esac
-LOCAL_MAX_EXECUTORS="$((10#${LOCAL_MAX_EXECUTORS:-1}))"
-[ "$LOCAL_MAX_EXECUTORS" -ge 1 ] \
-  || fail "invalid LOCAL_MAX_EXECUTORS '$LOCAL_MAX_EXECUTORS' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
-export SABO_LOCAL_WORKERS="$LOCAL_MAX_EXECUTORS"
-LOCAL_WORKER_RAM_EST_MB="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_WORKER_RAM_EST_MB)"
-case "$LOCAL_WORKER_RAM_EST_MB" in
-  '') ;;
-  *[!0-9]*) fail "invalid LOCAL_WORKER_RAM_EST_MB '$LOCAL_WORKER_RAM_EST_MB' (want integer MB, or unset for no scaling)" ;;
-  *) LOCAL_WORKER_RAM_EST_MB="$((10#$LOCAL_WORKER_RAM_EST_MB))" ;;
-esac
+# Per-spawn job-id uniqueness (R2): queue-pump-<pid>-<epoch>-<counter>-<reposlug>.
+QP_JOB_COUNTER=0
 
 # Batch state (main-owned; run_one_prepare fills PREP_*, main snapshots
 # them into B_* arrays per spawned ticket, run_one_finalize restores).
@@ -118,11 +96,10 @@ PREP_PIDFILE=""; PREP_JOB_ID=""; PREP_EXEC_PID=""; PREP_START_TS=""
 # the next pump process retries them fresh.
 declare -A QP_PARKED_SKIP=()
 
-# Infra-failure latch (sonnet-phase1 S3): ensure-local / jobs-record
-# refusal paths requeue then stop the pump via run_one_prepare rc=1;
-# main records it here so the pump PROCESS exits 1 (header contract:
-# "1 on error"), not the drained-exit 0.
-PUMP_INFRA_FAIL=0
+# Per-batch prepare tries (main resets each batch): keys prepare already
+# consumed without spawning this batch; next_queued excludes them so a
+# busy-skip ticket is never re-picked inside the same collect loop.
+declare -A QP_TRIED_SKIP=()
 
 for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
@@ -136,48 +113,6 @@ if ! flock -n "$PUMP_LOCK_FD"; then
   exit 0
 fi
 
-avail_mem_mb() { # prints available MB from free -m; nonzero when unavailable/invalid
-  local avail
-  avail="$(free -m 2>/dev/null | awk '/^Mem:/ { print $7 }' || true)"
-  case "$avail" in
-    ''|*[!0-9]*) return 1 ;;
-  esac
-  printf '%s' "$avail"
-}
-
-mem_ok() {
-  local avail
-  if ! avail="$(avail_mem_mb)"; then
-    echo "queue-pump: WARN free -m unavailable or invalid" >&2
-    return 1
-  fi
-  if [ "$avail" -lt 500 ]; then
-    echo "queue-pump: WARN low memory (${avail}MB available < 500MB)" >&2
-    return 1
-  fi
-  return 0
-}
-
-# Memory admission before each spawn (audit-p0 B3): require available
-# >= 500MB floor + LOCAL_WORKER_RAM_EST_MB x already-alive spawned
-# workers this batch. Unset estimate = plain 500MB floor (today).
-# Below the bar the caller stops spawning this drain (break); running
-# workers are never killed for admission.
-mem_admission_ok() { # <alive spawned this batch>
-  local alive="${1:-0}" avail need=500
-  [ -n "$LOCAL_WORKER_RAM_EST_MB" ] || { mem_ok; return $?; }
-  need=$((500 + LOCAL_WORKER_RAM_EST_MB * alive))
-  if ! avail="$(avail_mem_mb)"; then
-    echo "queue-pump: WARN free -m unavailable or invalid" >&2
-    return 1
-  fi
-  if [ "$avail" -lt "$need" ]; then
-    echo "queue-pump: WARN low memory for spawn (${avail}MB available < ${need}MB = 500MB floor + ${LOCAL_WORKER_RAM_EST_MB}MB x ${alive} alive); stopping spawns this drain" >&2
-    return 1
-  fi
-  return 0
-}
-
 # Next queued ticket in drain order (reviews first, oldest first), skipping
 # repos that already have a running row and tickets this process parked on
 # a quota refusal (QP_PARKED_SKIP, M1c loop safety). Prints "<repo>\t<ticket>" or empty.
@@ -185,6 +120,9 @@ next_queued() {
   local skip="" _k
   if [ "${#QP_PARKED_SKIP[@]}" -gt 0 ]; then
     for _k in "${!QP_PARKED_SKIP[@]}"; do skip+="${_k}"$'\n'; done
+  fi
+  if [ "${#QP_TRIED_SKIP[@]}" -gt 0 ]; then
+    for _k in "${!QP_TRIED_SKIP[@]}"; do skip+="${_k}"$'\n'; done
   fi
   bash "$QUEUE_BIN" list 2>/dev/null | tail -n +2 | awk -F'\t' -v skip="$skip" '
     BEGIN { nskip = split(skip, sk, "\n"); for (i = 1; i <= nskip; i++) if (sk[i] != "") parked[sk[i]] = 1 }
@@ -251,7 +189,7 @@ write_sidecar_marker() { # <pidfile> <pid> <start> <job> <marker>: atomic (tmp+m
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >"$tmp" && mv "$tmp" "$1"
 }
 
-run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 continue loop
+run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop (consumed without spawn)
   local repo="$1" ticket="$2" brief
   if ! read_args "$repo" "$ticket"; then
     bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: missing/malformed args file" >/dev/null 2>&1 || true; return 2
@@ -338,11 +276,7 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 
     echo "queue-pump: stuck-detect exited $stuck_rc; proceeding" >&2
   fi
 
-  if ! bash "$MODE_BIN" ensure-local; then
-    bash "$QUEUE_BIN" requeue --repo "$repo" --ticket "$ticket" >/dev/null
-    echo "queue-pump: ensure-local failed; requeued $ticket, stopping" >&2
-    return 1
-  fi
+  # ensure-local runs ONCE in main before the drain loop (R2); never here.
 
   # Record the ticket-branch tip BEFORE spawning: the post-run critic must
   # prove THIS run moved it (a reused branch's old commits must not pass a
@@ -356,7 +290,8 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 
   # executor was the audit-#11 double-run window. If the pump dies here, the
   # child still runs and the sidecar + job row keep the ticket un-sweepable.
   local exec_pid start_ts pidfile JOB_ID
-  JOB_ID="queue-pump-$$-$(date +%s)"
+  QP_JOB_COUNTER=$((QP_JOB_COUNTER + 1))
+  JOB_ID="queue-pump-$$-$(date +%s)-$QP_JOB_COUNTER-$(queue_slug "$repo")"
   # Sidecar path computed BEFORE spawn and handed to the supervisor via env:
   # it records itself there before spawning the executor, so even a pump
   # kill in the spawn window leaves sweep-visible evidence (no sidecar yet
@@ -368,8 +303,7 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 
   # liveness is tracked by the sidecar + jobs ledger, not this lock.
   # The direct child is queue-supervisor.sh, which spawns the executor and
   # writes the sidecar outcome itself (see sidecar comment above).
-  # setsid: the supervisor leads its own process group so a record-refusal
-  # kill reaches the whole tree (supervisor + wrapper + opencode).
+  # setsid: the supervisor leads its own process group (whole tree signalable).
   # Pass --owner-confirmation through to the executor when the args file
   # carries it (ARGS already holds it; append only if somehow absent).
   local -a exec_args=("${ARGS[@]}")
@@ -395,15 +329,10 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 1 stop pump, 2 
   # is the sole writer, so initial/marker writes can never clobber each
   # other. start_ts is only the fallback marker identity (below).
 
+  # Record-only ledger (R2): a record failure warns and the spawn continues
+  # (never kill/requeue for a ledger write failure).
   if ! bash "$JOBS_BIN" record --job-id "$JOB_ID" --ticket "$ticket" --lane "${lane:-build}" --pid "$exec_pid" >/dev/null; then
-    # Second local somewhere: kill the executor's whole process group
-    # (negative pid; falls back to the wrapper pid) — never leave it loose.
-    kill -TERM -- "-$exec_pid" 2>/dev/null || kill "$exec_pid" 2>/dev/null || true
-    wait "$exec_pid" 2>/dev/null || true
-    rm -f "$pidfile"
-    bash "$QUEUE_BIN" requeue --repo "$repo" --ticket "$ticket" >/dev/null
-    echo "queue-pump: jobs record refused (local cap); requeued $ticket, stopping" >&2
-    return 1
+    echo "queue-pump: WARN: jobs record failed for $ticket (job_id=$JOB_ID); continuing spawn (record-only ledger)" >&2
   fi
 
   # Spawned + recorded: hand the identity to the batch waiter/finalizer.
@@ -440,7 +369,7 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
   fi
 
   bash "$JOBS_BIN" clear --job-id "$JOB_ID" >/dev/null 2>&1 || true
-  bash "$MODE_BIN" stop-local >/dev/null 2>&1 || true
+  # stop-local runs ONCE in main after the final barrier (R2), not here.
 
   if [ "$exec_code" -ne 0 ]; then
     # Sidecar kept with the recorded failure: crash evidence for stale-sweep.
@@ -615,44 +544,40 @@ refresh_quota_snapshot() {
 
 main() {
   refresh_quota_snapshot || true
-  if ! mem_ok; then
-    echo "queue-pump: parking the queue" >&2
-    exit 0
-  fi
   bash "$QUEUE_BIN" stale-sweep >/dev/null
-  local done_count=0 next repo ticket rc batch_cap remaining
-  local batch_stop mem_stop bi bcode fin_rc
+  # ensure-local ONCE before the drain loop (R2; S3 infra exit retained):
+  # failure exits 1 before anything spawns, queued rows stay queued.
+  if ! bash "$MODE_BIN" ensure-local; then
+    echo "queue-pump: ensure-local failed; stopping before any spawn" >&2
+    exit 1
+  fi
+  local processed=0 spawned_total=0 next repo ticket rc remaining batch_stop
+  local bi bcode fin_rc key
   while true; do
-    if [ "$MAX" != "0" ] && [ "$done_count" -ge "$MAX" ]; then
+    if [ "$MAX" != "0" ] && [ "$processed" -ge "$MAX" ]; then
       break
     fi
-    if ! mem_ok; then
-      echo "queue-pump: stopping mid-drain" >&2
-      break
-    fi
-    # Batch admission (audit-p0 B3): up to LOCAL_MAX_EXECUTORS spawns
-    # (bounded by --max remaining), admission order = next_queued order
-    # (reviews first preserved). Same-repo tickets never parallelize:
-    # run_one_prepare starts the queue row (running) before the next
-    # pick, so next_queued's running-row skip excludes that repo for
-    # the rest of the batch. Default N=1: exactly today's serial loop.
-    batch_cap="$LOCAL_MAX_EXECUTORS"
-    if [ "$MAX" != "0" ]; then
-      remaining=$((MAX - done_count))
-      if [ "$remaining" -lt "$batch_cap" ]; then batch_cap="$remaining"; fi
-    fi
+    batch_stop=0
+    # Collect ALL currently-queued repos for this batch (next_queued order:
+    # reviews first preserved), bounded by --max remaining. Same-repo tickets
+    # never parallelize: run_one_prepare starts the queue row (running)
+    # before the next pick, so next_queued's running-row skip excludes that
+    # repo for the rest of the batch. --max counts finishes only (pre-R2
+    # semantics): rc=2 prepares (blocked/parked/busy) never consume budget
+    # (in-batch spawns count prospectively against remaining), and a
+    # finalize rc=1 stops the drain.
     B_SUP_PIDS=(); B_CODES=(); B_REPOS=(); B_TICKETS=(); B_LANES=()
     B_DIRS=(); B_TIPS=(); B_PIDFILES=(); B_JOB_IDS=(); B_EXEC_PIDS=(); B_STARTS=()
-    batch_stop=0; mem_stop=0
-    while [ "${#B_SUP_PIDS[@]}" -lt "$batch_cap" ]; do
+    QP_TRIED_SKIP=()
+    while true; do
+      if [ "$MAX" != "0" ]; then
+        remaining=$((MAX - processed - ${#B_SUP_PIDS[@]}))
+        [ "$remaining" -gt 0 ] || break
+      fi
       next="$(next_queued || true)"
       [ -n "$next" ] || break
       repo="${next%%$'\t'*}"
       ticket="${next#*$'\t'}"
-      if ! mem_admission_ok "${#B_SUP_PIDS[@]}"; then
-        mem_stop=1
-        break
-      fi
       rc=0
       run_one_prepare "$repo" "$ticket" || rc=$?
       if [ "$rc" -eq 0 ]; then
@@ -661,30 +586,21 @@ main() {
         B_DIRS+=("$PREP_HAVE_DIR"); B_TIPS+=("$PREP_TIP_BEFORE")
         B_PIDFILES+=("$PREP_PIDFILE"); B_JOB_IDS+=("$PREP_JOB_ID")
         B_EXEC_PIDS+=("$PREP_EXEC_PID"); B_STARTS+=("$PREP_START_TS")
-      elif [ "$rc" -eq 1 ]; then
-        # Infra failure (ensure-local / jobs-record refusal): the ticket
-        # was already requeued inside run_one_prepare; stop + exit 1.
-        PUMP_INFRA_FAIL=1
-        batch_stop=1
-        break
+        spawned_total=$((spawned_total + 1))
+      else
+        # rc==2: ticket consumed without spawn (blocked/parked/busy-skip);
+        # does NOT count toward --max (pre-R2 semantics), and is never
+        # re-picked this batch (parked tickets also stay skip-listed
+        # process-wide in QP_PARKED_SKIP).
+        key="$repo"$'\t'"$ticket"
+        QP_TRIED_SKIP["$key"]=1
       fi
-      # rc==2: ticket consumed without spawn (blocked/parked/busy-skip);
-      # keep picking within the batch (parked tickets stay skip-listed).
     done
     if [ "${#B_SUP_PIDS[@]}" -eq 0 ]; then
-      if [ "$mem_stop" = "1" ]; then
-        echo "queue-pump: memory admission stopped spawns; stopping drain" >&2
-        break
-      fi
-      if [ "$batch_stop" = "1" ]; then
-        break
-      fi
-      echo "queue-pump: queue drained (done: $done_count)"
       break
     fi
-    # Wait the whole batch before the next batch (never kill running
-    # workers for admission/stop reasons; prepare-stop above only
-    # stops further spawns, spawned members are waited + finalized).
+    # Barrier: wait the whole batch before finalizing any member, then
+    # finalize each (sibling failures never affect other batch members).
     for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
       bcode=0
       wait "${B_SUP_PIDS[bi]}" || bcode=$?
@@ -699,26 +615,24 @@ main() {
       fin_rc=0
       run_one_finalize "${B_CODES[bi]}" || fin_rc=$?
       if [ "$fin_rc" -eq 0 ]; then
-        done_count=$((done_count + 1))
+        processed=$((processed + 1))
       fi
       if [ "$fin_rc" -eq 1 ]; then
         batch_stop=1
         break
       fi
     done
-    if [ "$mem_stop" = "1" ]; then
-      echo "queue-pump: memory admission stopped spawns; stopping drain" >&2
-      break
-    fi
     if [ "$batch_stop" = "1" ]; then
       break
     fi
   done
-  # Infra-failure exit (S3): requeue already happened in prepare; the
-  # pump process now exits 1 per its header contract.
-  if [ "$PUMP_INFRA_FAIL" = "1" ]; then
-    exit 1
+  # stop-local ONCE after the final barrier, only when >=1 ticket spawned;
+  # failure warns and never changes the drain outcome.
+  if [ "$spawned_total" -ge 1 ]; then
+    bash "$MODE_BIN" stop-local >/dev/null 2>&1 \
+      || echo "queue-pump: WARN: stop-local failed; continuing" >&2
   fi
+  echo "queue-pump: queue drained (done: $processed)"
 }
 
 main

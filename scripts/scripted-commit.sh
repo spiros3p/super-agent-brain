@@ -45,7 +45,7 @@
 # the sha is named on stderr only. Callers map 21 as credential-blocked:
 # staged-block takes the local wrapper's no-stash BLOCKED-CREDENTIAL
 # ledger path, range-block leaves a clean tree + local commit (no ledger
-# row), wrapper exit 1 either way; remote wrapper: blocked-push. An
+# row), wrapper exit 1 either way. An
 # empty range is logged and skipped.
 #
 # Stdout: ONLY the commit sha on success (0), and on push failure (23,

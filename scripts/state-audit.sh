@@ -24,7 +24,7 @@
 #                     repo_slug replaces "/" with "__" (queue-lib.sh);
 #                     .running sidecar: pid TAB starttime TAB job_id [TAB marker]
 #                     (queue-supervisor.sh, sole writer)
-#   *.lock            empty flock marker files (local.lock, repo-<slug>.lock,
+#   *.lock            empty flock marker files (repo-<slug>.lock,
 #                     queue-pump.lock, queue.lock, verdicts.lock, ...);
 #                     presence alone never means held, content is empty.
 # Checks (finding kinds):
@@ -55,7 +55,8 @@
 #                     stale threshold. Direct-dispatch repos and the
 #                     platform repo legitimately hold such locks with
 #                     no queue row, so they never flag by age alone.
-#                     Singleton locks (local, queue-pump, queue, verdicts,
+#                     Per-repo locks (repo-*.lock above) and persistent
+#                     pump/singleton markers (queue-pump, queue, verdicts,
 #                     secrets, digest, jobs, ...) are persistent flock
 #                     markers by design: never orphans by age or freeness.
 set -euo pipefail
@@ -355,7 +356,7 @@ for lf in "${lock_files[@]}"; do
       fi
       ;;
     *)
-      : # singleton flock marker: persistent by design, never orphan by age
+      : # persistent pump/per-repo flock marker: never orphan by age
       ;;
   esac
 done

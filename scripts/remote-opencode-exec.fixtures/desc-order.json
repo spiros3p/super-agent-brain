@@ -1,1 +1,0 @@
-{"messages": [{"role": "assistant", "content": "NEWEST reply: /workspace/acme-new"}, {"role": "user", "content": "fetch it"}, {"role": "assistant", "content": "OLDER reply: /workspace/acme-old"}]}

@@ -13,7 +13,7 @@
 - **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
   - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `opencode-exec.sh` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question + webfetch/websearch allowed, so reviewers navigate via the brief's diff/file list; post-run HEAD/content-digest integrity check (tracked diff + untracked contents) fails a plan run that changed the checkout; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
-  - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
+  - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both local-only.
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
 
@@ -88,8 +88,7 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
 - Preflight every dispatch with `scripts/dispatch-guard.sh`.
 - **Architect** always requires `--architect-reason/--flagship-reason` naming blocker normal build cannot solve (regardless which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — supplied reason never launders routine work into flagship run.
 - **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), needs no reason flag. If resolves to `gemini-4-argon`, gemini reason guard applies.
-- **Remote transport**: `build`/`build-fallback` plus read-only `audits`/`architect` (`plan` agent, never push); `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Push/PR mechanics and dispatch rule: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule. Remote never merges, tags, or targets `production`; `scripts/dispatch-guard.sh` + `scripts/remote-opencode-exec.sh` enforce fail-closed.
-- **Concurrency caps** (audit-p0 B3 / IDEA-069, `DECISIONS/ADR-009-zero-worktree-queued-execution.md` amendment): local executors up to `LOCAL_MAX_EXECUTORS` (`SABO_LOCAL_WORKERS` env wins, default 1 = ADR-009 serial; pump singleton, per-repo serial, zero worktrees unchanged); remote sessions up to `OPENCODE_RUNNER_MAX_CONCURRENT` (unset = uncapped; over-cap refuses, never queues — `.agents/tools/REMOTE_RUNNER.md` §Remote concurrency cap).
+- **Concurrency** (`DECISIONS/ADR-015-local-only-execution.md`): no global cap; max 1 active task per repo, parallel across repos; pump singleton + batch barrier; zero worktrees.
 
 ## Effort notation
 
