@@ -78,7 +78,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="autoclose-info-tickets.py")
     ap.add_argument("--tickets", default=None)
     ap.add_argument("--min-age-hours", type=float, default=DEFAULT_MIN_AGE_HOURS)
-    ap.add_argument("--now", default=None, help='"YYYY-MM-DD HH:MM" Europe/Athens (tests)')
+    ap.add_argument("--now", default=None, help='"YYYY-MM-DD HH:MM" UTC unless TICKET_TZ set (tests)')
     ap.add_argument("--apply", action="store_true",
                     help="close eligible tickets; default is dry-run")
     args = ap.parse_args()
