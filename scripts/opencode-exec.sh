@@ -1091,7 +1091,10 @@ if [ "$AGENT" = "plan" ]; then
     die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
   fi
 fi
-trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# NOTE: the pre-exec EXIT trap stays armed past this point until the
+# approval-consume block below has passed (moved clear site) — consume
+# failures die 64 pre-spawn and must restore like other post-attach
+# pre-exec failures. Nothing between snapshot and consume dies.
 # Token hygiene + permission injection: GH_TOKEN is stripped from the
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
@@ -1176,6 +1179,7 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
   owner_confirm_consume "$_confirm_ledger" "$_confirm_key" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" "${_confirm_repo:-}" \
     || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
 fi
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \

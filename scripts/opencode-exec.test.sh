@@ -990,8 +990,43 @@ if [ "$replay_rc" -eq 64 ] && [ "$_stub_after" = "$_stub_before" ] \
 else
   echo "NOT OK: risk-replay rc=$replay_rc stub_before=$_stub_before stub_after=$_stub_after stderr:"; cat "$TMP/risk-replay.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# Trap-lifetime (S5 fix): the replay die happens at the consume point,
+# AFTER branch attach — the pre-exec EXIT trap must restore the start
+# branch and delete the run-created ticket branch with NO manual
+# checkout first (the checkout below runs only after these asserts).
+if [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet refs/heads/opencode/t-risk-high >/dev/null 2>&1; then
+  echo "ok: risk-replay-restores-start-branch-deletes-created"; PASS=$((PASS+1))
+else
+  echo "NOT OK: risk-replay trap restore wrong branch=[$(cur "$SVC")] ticket-branch-exists=$(git -C "$SVC" rev-parse --verify --quiet refs/heads/opencode/t-risk-high >/dev/null 2>&1 && echo yes || echo no)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-risk-high >/dev/null 2>&1 || true
+# Consume-point failure (S5 fix): ledger path is a directory, so
+# owner_confirm_consume fails unwritable at the consume point (after
+# attach created the ticket branch) -> die 64, trap restores start
+# branch AND deletes the run-created branch, nothing spawned.
+_cf_brief="plain consume fail check"
+_cf_hash="$(printf '%s' "$_cf_brief" | sha256sum | awk '{print $1}')"
+STUB_OC_BODY="owner approval: $(oc_phrase_of t-consume-fail "$_cf_hash" "$(git -C "$SVC" rev-parse HEAD)")"; export STUB_OC_BODY
+rm -f "$TMP/state/approvals.tsv"
+mkdir -p "$TMP/state/approvals.tsv"
+: >"$STUB_LOG"
+cf_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-consume-fail --dir "$SVC" --task-class planning \
+    --owner-confirmation "org/svc-a#45" -- "$_cf_brief" >/dev/null 2>"$TMP/consume-fail.err" || cf_rc=$?
+STUB_OC_BODY=""; export STUB_OC_BODY
+if [ "$cf_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "approval consumption failed" "$TMP/consume-fail.err" \
+    && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet refs/heads/opencode/t-consume-fail >/dev/null 2>&1; then
+  echo "ok: risk-consume-failure-restores-and-deletes-created-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: consume-fail rc=$cf_rc stub=[$(cat "$STUB_LOG")] branch=[$(cur "$SVC")] ticket-branch-exists=$(git -C "$SVC" rev-parse --verify --quiet refs/heads/opencode/t-consume-fail >/dev/null 2>&1 && echo yes || echo no) stderr:"; cat "$TMP/consume-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$TMP/state/approvals.tsv"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-consume-fail >/dev/null 2>&1 || true
 # ADR-017 head-moved: approval bound to H1, repo moves to H2 before
 # dispatch -> verify refuses (phrase binds H2 now) die 64 pre-spawn.
 _head_h1="$(git -C "$SVC" rev-parse HEAD)"
