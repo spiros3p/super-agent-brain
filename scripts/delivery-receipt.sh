@@ -8,8 +8,15 @@
 # machine-proven facts (as-run verdict ok). Deterministic, offline,
 # bash/awk only.
 #
-# Usage: delivery-receipt.sh --ticket <t> --repo <owner/repo> --head <sha>
+# Usage: delivery-receipt.sh --ticket <t> --repo <key> --head <sha>
 #                            [--state-dir <dir>] [--out <file>]
+# Canonical repo key: --repo is the wrapper's REPO_LOG run-dir key
+# verbatim (opencode-exec.sh: 'platform' at the platform root, else
+# the dispatch dir path relative to the platform root, e.g. a child
+# repo dir name) — NOT a GitHub owner/repo slug. Callers holding only
+# owner/repo (pr-notify.sh) derive the same key first: 'platform'
+# when the platform root's own origin remote is that repo, else the
+# repo basename (workspace child dirs live at the root by name).
 # State-dir resolution mirrors pr-merge.sh merge_outcomes_state_dir:
 # --state-dir wins; else $OPENCODE_EXEC_STATE only under
 # ROLE_SCOPE_ALLOW_TESTS=1 (role_state_dir gating, so an alt-state env
@@ -28,11 +35,16 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TICKET=""; REPO=""; HEAD=""; STATE_DIR=""; OUT=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --ticket) TICKET="${2:?--ticket needs a value}"; shift 2 ;;
-    --repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
-    --head) HEAD="${2:?--head needs a value}"; shift 2 ;;
-    --state-dir) STATE_DIR="${2:?--state-dir needs a value}"; shift 2 ;;
-    --out) OUT="${2:?--out needs a value}"; shift 2 ;;
+    --ticket|--repo|--head|--state-dir|--out)
+      [ "$#" -ge 2 ] || { echo "delivery-receipt: $1 needs a value" >&2; exit 2; }
+      case "$1" in
+        --ticket) TICKET="$2" ;;
+        --repo) REPO="$2" ;;
+        --head) HEAD="$2" ;;
+        --state-dir) STATE_DIR="$2" ;;
+        --out) OUT="$2" ;;
+      esac
+      shift 2 ;;
     *) echo "delivery-receipt: unknown argument: $1" >&2; exit 2 ;;
   esac
 done

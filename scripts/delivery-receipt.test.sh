@@ -113,6 +113,15 @@ rc=0; bash "$RECEIPT" --ticket t1 >"$TMP/out" 2>"$TMP/err" || rc=$?
 eq "missing-repo-head-exit-2" "$rc" "2"
 rc=0; bash "$RECEIPT" --bogus x >"$TMP/out" 2>"$TMP/err" || rc=$?
 eq "unknown-arg-exit-2" "$rc" "2"
+# Every value-taking flag with its value missing (last arg) exits 2
+# with a stderr message — never a parameter-expansion abort (rc 1).
+for _flag in --ticket --repo --head --state-dir --out; do
+  rc=0; bash "$RECEIPT" "$_flag" >"$TMP/out" 2>"$TMP/err" || rc=$?
+  eq "missing-value-${_flag#--}-exit-2" "$rc" "2"
+  has "missing-value-${_flag#--}-stderr" "$TMP/err" "$_flag needs a value"
+done
+rc=0; bash "$RECEIPT" --ticket t1 --repo >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "missing-value-trailing-repo-exit-2" "$rc" "2"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

@@ -37,12 +37,30 @@ case "$BRANCH" in
     else
       _receipt_state="$ROOT/.opencode-exec"
     fi
+    # Canonical run-dir repo key (delivery-receipt.sh header rule):
+    # the wrapper keys run dirs by REPO_LOG ('platform' at the
+    # platform root, else the child dir path relative to the root),
+    # not by GitHub owner/repo. Derive the same key here: 'platform'
+    # when the platform root's own origin remote is this repo, else
+    # the repo basename (child dirs live at the root by name).
+    _root_remote="$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)"
+    _root_remote="${_root_remote%.git}"
+    _root_remote="${_root_remote%/}"
+    case "$_root_remote" in
+      *://*) _root_remote="${_root_remote#*://*/}" ;;
+      *@*:*) _root_remote="${_root_remote#*:}" ;;
+    esac
+    if [ -n "$_root_remote" ] && [ "$_root_remote" = "$REPO" ]; then
+      _receipt_key="platform"
+    else
+      _receipt_key="${REPO##*/}"
+    fi
     if [ -r "$ROOT/scripts/queue-lib.sh" ]; then
       # shellcheck disable=SC1091
       . "$ROOT/scripts/queue-lib.sh"
-      _receipt_slug="$(queue_slug "$REPO")"
+      _receipt_slug="$(queue_slug "$_receipt_key")"
     else
-      _receipt_slug="$(printf '%s' "$REPO" | sed 's|/|__|g')"
+      _receipt_slug="$(printf '%s' "$_receipt_key" | sed 's|/|__|g')"
     fi
     _receipt_file="$_receipt_state/runs/${_receipt_slug}__${_receipt_ticket}/receipt.md"
     if [ -n "$HEAD_REF_OID" ] && [ -f "$_receipt_file" ]; then
