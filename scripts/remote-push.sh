@@ -439,16 +439,17 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     log_outcome "$ticket_flag" "$lane" "$repo" 1 "${push_sha:-$clone_head}"
     return 1
   fi
-  # Push verified against the remote ref: success outcome row (rc=0,
-  # head = pushed sha) — the governor evidence point for remote builds.
-  log_outcome "$ticket_flag" "$lane" "$repo" 0 "$push_sha"
+  # Push verified against the remote ref, but no terminal outcome row
+  # yet: rc=0 is appended only after a non-empty PR URL is confirmed
+  # below; every post-push failure exit appends rc=1 (head=push_sha)
+  # first, so exactly one terminal outcome row lands per run.
   pr_base="dev"
-  pr_base_check "$pr_base" || exit 64
+  pr_base_check "$pr_base" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
   pr_head="$branch"
   pr_title="$(close_lock_fds_in_child; push_title_of "$lane" "$ticket_flag" "$summary")"
   pr_body="Remote $lane build for ticket $ticket_flag (session $sid, finish session $LAST_PUSH_SID; scripted push by wrapper). Branch $branch SHA $push_sha."
-  check_prompt_for_secrets "$pr_title $pr_body" || exit 64
-  check_prompt_risk "$pr_title $pr_body" || exit 64
+  check_prompt_for_secrets "$pr_title $pr_body" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
+  check_prompt_risk "$pr_title $pr_body" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
   pr_url="$(close_lock_fds_in_child; pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
   if [ -z "$pr_url" ]; then
     local pr_code=0
@@ -456,14 +457,19 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     if [ "$pr_code" -ne 0 ]; then
       echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"
       return 1
     fi
   fi
   if [ -z "$pr_url" ]; then
     echo "remote-opencode-exec: BLOCKED push (PR creation failed for $pr_head)" >&2
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"
     return 1
   fi
+  # Non-empty PR URL confirmed (reused or just created): the single
+  # terminal rc=0 outcome row (head = pushed sha) — governor evidence.
+  log_outcome "$ticket_flag" "$lane" "$repo" 0 "$push_sha"
   printf 'branch %s sha %s\nPR %s\n' "$branch" "$push_sha" "$pr_url"
   log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "pushed $push_sha $pr_url")"
   write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"
