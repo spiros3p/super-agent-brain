@@ -18,7 +18,14 @@
 # RISK-LOG.md`) before scanning/committing. Exempt files stay dirty,
 # unstaged, in the worktree. Non-root checkouts are unaffected.
 #
-# Credential gate, two scanners in order:
+# Credential gate, path-name refusal then two scanners in order:
+#   0. Path-name refusal (audit-fixes S1): staged paths matching
+#      secret-material names (.env/.env.* except the allowlisted
+#      templates .env.example/.env.sample/.env.template, *.pem/*.key/*.p12/*.pfx,
+#      id_rsa*/id_ed25519*, credentials*, secrets*, .netrc — any path
+#      segment, case-insensitive) refuse BEFORE scanner 1, so a refused
+#      path never reaches commit even when its content matches no
+#      pattern. Singular 'secret-*' names do NOT match.
 #   1. sibling check-brief-secrets.sh fed the staged diff on stdin
 #      (missing or nonzero -> blocked; scanner error fails closed too).
 #   2. gitleaks binary ONLY if on PATH: version-defensive invocation
@@ -54,8 +61,8 @@
 # Return codes:
 #   0  pushed
 #   10 no changes (effective porcelain empty; nothing staged)
-#   21 credential-blocked (staged: unstaged restored, no commit;
-#      range-scan: commit stays local, unpushed)
+#   21 credential-blocked (path-name refusal or staged scan: unstaged
+#      restored, no commit; range-scan: commit stays local, unpushed)
 #   22 wrong branch (not <expected-branch>, or main/dev/production)
 #   23 push failed (local commit exists; sha printed, loud stderr)
 #   24 other failure (bad args, not a git checkout, commit failure;
@@ -69,6 +76,28 @@ SCRIPTED_COMMIT_ROOT="$(cd "$SCRIPTED_COMMIT_DIR/.." 2>/dev/null && pwd -P || tr
 
 scripted_commit_message_of() { # <lane> <ticket>
   printf '%s(%s): sabo dispatch' "${1:-}" "${2:-}"
+}
+
+_scripted_secret_path_match() { # <path>: rc0 when any segment is secret-material by name
+  local _rest="${1:-}" _seg=""
+  while [ -n "$_rest" ]; do
+    case "$_rest" in
+      */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+      *) _seg="$_rest"; _rest="" ;;
+    esac
+    _seg="${_seg,,}"
+    case "$_seg" in
+      .env) return 0 ;;
+      .env.*)
+        case "$_seg" in
+          .env.example|.env.sample|.env.template) ;;
+          *) return 0 ;;
+        esac
+        ;;
+      .netrc|*.pem|*.key|*.p12|*.pfx|id_rsa*|id_ed25519*|credential*|secrets*) return 0 ;;
+    esac
+  done
+  return 1
 }
 
 scripted_commit_push() {
@@ -141,6 +170,28 @@ scripted_commit_push() {
     # clean and push a planted credential. Leave staged as-is.
     echo "scripted-commit: FAIL: git diff --cached --text failed (exit $staged_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
     return 24
+  fi
+  # Path-name refusal (audit-fixes S1, before scanner 1): staged paths
+  # matching secret-material names refuse with staged-block semantics
+  # (unstage, rc 21, no commit) naming paths only, never contents.
+  local staged_names="" names_rc=0 refused_paths="" _pname=""
+  staged_names="$(git -C "$dir" diff --cached --name-only 2>/dev/null)" || names_rc=$?
+  if [ "$names_rc" -ne 0 ]; then
+    echo "scripted-commit: FAIL: git diff --cached --name-only failed (exit $names_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+    return 24
+  fi
+  while IFS= read -r _pname; do
+    [ -n "$_pname" ] || continue
+    if _scripted_secret_path_match "$_pname"; then
+      refused_paths="${refused_paths:+$refused_paths }$_pname"
+    fi
+  done <<EOF
+$staged_names
+EOF
+  if [ -n "$refused_paths" ]; then
+    echo "scripted-commit: BLOCKED credential-blocked path(s) by name: $refused_paths; unstaging, no commit (ticket ${ticket:-?})" >&2
+    git -C "$dir" reset -q >/dev/null 2>&1 || true
+    return 21
   fi
   # Scanner 1: sibling check-brief-secrets.sh on the staged diff (stdin).
   checker="$SCRIPTED_COMMIT_DIR/check-brief-secrets.sh"

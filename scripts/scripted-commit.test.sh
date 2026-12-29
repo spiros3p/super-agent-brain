@@ -375,6 +375,41 @@ grep -qF "git diff --cached --text failed" "$TMP/gfd.err" && ok "gitfail-diff-lo
 if git -C "$R" diff --cached --quiet; then bad "gitfail-diff-staged-left-staged"; else ok "gitfail-diff-staged-left-staged"; fi
 if git --git-dir="$TMP/gitfaildiff.git" rev-parse --verify --quiet refs/heads/opencode/t-gfd >/dev/null 2>&1; then bad "gitfail-diff-nothing-pushed"; else ok "gitfail-diff-nothing-pushed"; fi
 
+# Path-name refusal (audit-fixes S1): secret-material paths refuse by
+# NAME before scanner 1 with staged-block semantics (21, unstaged, no
+# commit, paths named only); templates and singular secret-* names pass.
+spath_case() { # <name> <path> <content> <want-rc>: sets R
+  R="$(mkrepo "$1" "opencode/t-$1")"
+  mkdir -p "$R/$(dirname "$2")"
+  printf '%s' "$3" >"$R/$2"
+  head_before="$(git -C "$R" rev-parse HEAD)"
+  out="$(scripted_commit_push "$R" "opencode/t-$1" "$1" "build($1): sabo dispatch" 2>"$TMP/$1.err")" && rc=0 || rc=$?
+  check "spath-$1-rc$4" "$rc" "$4"
+  if [ "$4" = "21" ]; then
+    check "spath-$1-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+    grep -qF "credential-blocked path" "$TMP/$1.err" && ok "spath-$1-named" || bad "spath-$1-named"
+    grep -qF "$2" "$TMP/$1.err" && ok "spath-$1-path-named" || bad "spath-$1-path-named"
+    if git -C "$R" diff --cached --quiet; then ok "spath-$1-unstaged"; else bad "spath-$1-unstaged"; fi
+    if git --git-dir="$TMP/$1.git" rev-parse --verify --quiet "refs/heads/opencode/t-$1" >/dev/null 2>&1; then bad "spath-$1-nothing-pushed"; else ok "spath-$1-nothing-pushed"; fi
+  else
+    check "spath-$1-pushed" "$(git --git-dir="$TMP/$1.git" rev-parse refs/heads/opencode/t-$1 2>/dev/null)" "$(git -C "$R" rev-parse HEAD)"
+  fi
+}
+spath_case envroot ".env" "PLAIN=innocuous-value
+" 21
+spath_case envnested "sub/dir/.env.local" "PLAIN=innocuous-value
+" 21
+spath_case envtmpl ".env.example" "EXAMPLE=placeholder
+" 0
+spath_case idrsa "id_rsa" "not-a-real-key-body
+" 21
+spath_case innocuous "config/normal.json" '{"setting": true}
+' 0
+spath_case secretsdir "secrets/prod.yaml" "setting: true
+" 21
+spath_case singular "secret-notes.md" "# notes about secret handling
+" 0
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
