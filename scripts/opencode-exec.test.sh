@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -165,6 +165,9 @@ stub-s2-mismatch.sh
 stub-s2-blank.sh
 stub-s2-crlf.sh
 stub-s2-rcnonzero.sh
+quoted.txt
+trust-extracted.txt
+*.bak
 ticket-stub.sh
 ticket-stub.log
 stub-dirty.sh
@@ -2478,6 +2481,85 @@ rm -rf "$TMP/state/sessions/svc-a__build"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 for _r3fix_t in t-r3fix-title t-r3fix-exp1 t-r3fix-gen1 t-r3fix-exp2 t-r3fix-snap t-r3fix-plan t-r3fix-mfail; do git -C "$SVC" branch -D "opencode/$_r3fix_t" >/dev/null 2>&1 || true; done
 git -C "$SVC" checkout -q main 2>/dev/null || true
+
+# (s2-fence) Hash-fenced quoting + trust preamble (deerflow-port S2):
+# a tampered fence in the ORIGINAL brief dies 64 pre-spawn (stub log
+# empty, validator label/class on stderr); a valid fence dispatches;
+# the trust-preamble.txt block lands verbatim BEFORE the sync preamble.
+printf 'quoted secret line\nsecond quoted line\n' >"$TMP/quoted.txt"
+_s2fence_valid="$(bash "$TMP/scripts/brief-fence.sh" quoted "$TMP/quoted.txt")"
+_s2fence_tampered="$(printf '%s' "$_s2fence_valid" | sed 's/second quoted/second tampered/')"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-bad >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+s2fence_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s2fence-bad --dir "$SVC" --task-class build -- "fence check
+$_s2fence_tampered" >/dev/null 2>"$TMP/s2fence-bad.err" || s2fence_rc=$?
+if [ "$s2fence_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] \
+    && grep -qF "brief fence validation failed" "$TMP/s2fence-bad.err" \
+    && grep -qF "label=quoted class=token-mismatch" "$TMP/s2fence-bad.err" \
+    && ! grep -qF "tampered" "$TMP/s2fence-bad.err"; then
+  echo "ok: s2fence-tampered-brief-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence tampered rc=$s2fence_rc (want 64) stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/s2fence-bad.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-bad >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+run_exec "s2fence-valid" --lane build --ticket t-s2fence-ok --dir "$SVC" --task-class build -- "fence valid check
+$_s2fence_valid"
+_trust_first="$(head -n 1 "$TMP/scripts/trust-preamble.txt")"
+_trust_pos="$(grep -boF -- "$_trust_first" "$STUB_LOG" 2>/dev/null | head -n 1 | cut -d: -f1 || true)"
+_sync_pos="$(grep -boF -- "[opencode-exec sync:" "$STUB_LOG" 2>/dev/null | head -n 1 | cut -d: -f1 || true)"
+awk '/Trust order:/{sub(/.*Trust order:/,"Trust order:"); _p=1} _p{print} /wrapper blocks win\./{if(_p) exit}' "$STUB_LOG" >"$TMP/trust-extracted.txt" 2>/dev/null || true
+if grep -qF -- "----- begin quoted " "$STUB_LOG" && grep -qF -- "----- end quoted " "$STUB_LOG" \
+    && cmp -s "$TMP/trust-extracted.txt" "$TMP/scripts/trust-preamble.txt"; then
+  echo "ok: s2fence-valid-fence-passes-trust-verbatim"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence valid/trust-verbatim wrong; extracted vs trust-preamble.txt:"; diff "$TMP/scripts/trust-preamble.txt" "$TMP/trust-extracted.txt" 2>&1 | head -10; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [[ "$_trust_pos" =~ ^[0-9]+$ ]] && [[ "$_sync_pos" =~ ^[0-9]+$ ]] && [ "$_trust_pos" -lt "$_sync_pos" ]; then
+  echo "ok: s2fence-trust-before-sync-preamble"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence trust placement trust_pos=[$_trust_pos] sync_pos=[$_sync_pos]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-ok >/dev/null 2>&1 || true
+
+# (s2-fence) Missing shipped gate files die 64 fail-closed: no
+# brief-fence.sh validator, and no trust-preamble.txt. Fixtures rename
+# the copied files aside and restore them immediately.
+mv "$TMP/scripts/brief-fence.sh" "$TMP/scripts/brief-fence.sh.bak"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-noval >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+noval_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s2fence-noval --dir "$SVC" --task-class build -- "fence missing validator check" >/dev/null 2>"$TMP/s2fence-noval.err" || noval_rc=$?
+mv "$TMP/scripts/brief-fence.sh.bak" "$TMP/scripts/brief-fence.sh"
+if [ "$noval_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "missing brief fence validator" "$TMP/s2fence-noval.err"; then
+  echo "ok: s2fence-missing-validator-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence noval rc=$noval_rc (want 64) stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/s2fence-noval.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-noval >/dev/null 2>&1 || true
+mv "$TMP/scripts/trust-preamble.txt" "$TMP/scripts/trust-preamble.txt.bak"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+notrust_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s2fence-notrust --dir "$SVC" --task-class build -- "fence missing trust check" >/dev/null 2>"$TMP/s2fence-notrust.err" || notrust_rc=$?
+mv "$TMP/scripts/trust-preamble.txt.bak" "$TMP/scripts/trust-preamble.txt"
+if [ "$notrust_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "missing trust preamble" "$TMP/s2fence-notrust.err"; then
+  echo "ok: s2fence-missing-trust-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence notrust rc=$notrust_rc (want 64) stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/s2fence-notrust.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
 
 # (final-fix) Same ticket ID in two repos (pump supported case: shared-1
 # in svc-a + svc-b concurrently) must not collide: per-(repo,ticket) run
