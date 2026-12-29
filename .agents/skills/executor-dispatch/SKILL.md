@@ -89,7 +89,15 @@ description: >
     <ticket-short-name>`), then
     `scripts/opencode-exec.sh --lane build --ticket <ticket-short-name>
     --dir <main-dir> --task-class build -- "<brief>"`. The wrapper isolates
-    opencode state per ticket and runs the built-in `build` agent with `--auto`.
+    per-ticket state (logs/transcripts/capture/last-run) per ticket but runs a
+    persistent opencode session per (repo x role): deterministic
+    `ses_<queue_slug(repo)>_<role>` id (role = lane minus `-fallback`, so
+    `build-fallback` continues the build session), model state under
+    `.opencode-exec/sessions/<queue_slug(repo)>__<role>/` (0700, auth symlink
+    refreshed per dispatch); smoke stays ephemeral; an explicit `--session-id`
+    wins over the generated id; last-run records `session=ses_... created` vs
+    `continued` — delete the role dir to reset (next dispatch recreates it).
+    It runs the built-in `build` agent with `--auto`.
     Track the job id; never block the loop polling it. Do not use `dsh-exec.sh`.
     Do not start `opencode-web`. Never touch `code-server`. Queued tickets
     can also drain via the cron pump (`scripts/queue-pump.sh`); same wrapper,
@@ -104,6 +112,10 @@ description: >
 8. **Reviewer (local only)**: `scripts/opencode-exec.sh --lane review --ticket
    <ticket-short-name> --dir <same main-dir> --task-class review -- "<review brief>"`. The review
    lane uses the read-only `plan` agent: edit and bash are denied, no edits.
+    Like build, review sessions persist per (repo x review) — `review-fallback`
+    shares the review session; continuity across rounds/tickets is intentional
+    (ADR-015, mitigated by the head-bound verdict marker + per-run S1 digest);
+    delete `.opencode-exec/sessions/<repo>__review/` to reset.
    Brief: anchored `Scope:` line + frozen acceptance criteria per
    `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
    read (reviewer cannot run `git diff`; PR pointer alone useless). Output

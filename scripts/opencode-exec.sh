@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # Launch one opencode executor in a repo main checkout. Keys come from the
-# opencode auth file; state is isolated per ticket so concurrent executors do
-# not share a session database.
-# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): the per-ticket state
-# dir ($STATE_ROOT/<ticket>/, incl. data/) is created/chmod 0700 at dispatch
-# (idempotent on existing dirs); after the session completes a post-run sweep
-# redacts text transcripts/logs under it in place (--all, temp+mv per file;
-# sqlite .db excluded — see secret-registry.sh header KNOWN GAPS).
+# opencode auth file. Per-ticket state (logs/transcripts/capture/last-run)
+# stays isolated per ticket so concurrent executors do not share evidence;
+# the opencode model DB is split out (local-only-sessions R3, ADR-015):
+# non-smoke lanes share a persistent per-(repo x role) XDG trio +
+# deterministic session id (ses_<queue_slug(repo)>_<role>, role = lane
+# minus -fallback) under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/,
+# so the session continues across tickets; smoke stays ephemeral
+# (per-ticket trio + --title, no --session). Explicit --session-id wins.
+# Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are
+# created/chmod 0700 at dispatch (idempotent on existing dirs); after the
+# session completes a post-run sweep redacts text transcripts/logs under
+# the per-ticket dir in place (--all, temp+mv per file; the role-dir
+# sqlite .db is outside that dir and excluded in any case — see
+# secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 # S2 verdict + outcomes (sonnet-phase1 S2):
 # - Review lanes (review|review-fallback, local exec only) tee child
@@ -45,6 +52,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/env-lib.sh"
 # shellcheck source=ledger-lib.sh
 . "$SCRIPT_DIR/ledger-lib.sh"
+# shellcheck source=queue-lib.sh
+. "$SCRIPT_DIR/queue-lib.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
@@ -59,6 +68,10 @@ TICKET=""
 DIR=""
 VARIANT_OVERRIDE=""
 SESSION_ID=""
+ROLE=""
+ROLE_DIR=""
+ROLE_SESSION_ID=""
+SESSION_CREATED=0
 TITLE=""
 ARCHITECT_REASON=""
 OWNER_CONFIRMATION=""
@@ -79,7 +92,8 @@ required:
 
 options:
   --variant <name>        override the lane variant
-  --session-id <id>       resume an existing opencode session
+  --session-id <id>       resume an existing opencode session (wins over
+                          the generated per-(repo x role) session id)
   --title <text>          session title
   --architect-reason <text> required for --lane architect or any resolved
                           model matching a flagship pattern in
@@ -392,6 +406,9 @@ build_runtime_facts() {
 # fail-closed evidence surfaces: a per-file failure (nonzero exit OR
 # empty output for nonempty input, same detection as secret_redact_all)
 # warns loudly on stderr and never changes the dispatch outcome/rc.
+# Scans the per-ticket dir only: the persistent role-dir model DB (R3)
+# lives outside it under $STATE_ROOT/sessions/ and is not swept (sqlite
+# excluded in any case; smoke per-ticket data/ transcripts still are).
 # Called immediately after the executor exits (success or failure), before
 # every post-exec restore/exit path below.
 sweep_session_transcripts() {
@@ -783,18 +800,47 @@ else
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
+# Repo key (dispatch-log col 10) derived here, BEFORE state setup, so the
+# log row below and the persistent session dir/id (R3) reuse one value.
+if [ "$REAL_DIR" = "$ROOT" ]; then
+  REPO_LOG="platform"
+else
+  REPO_LOG="${REAL_DIR#"$ROOT"/}"
+fi
 STATE="$STATE_ROOT/$TICKET"
-mkdir -p "$STATE/data/opencode" "$STATE/state" "$STATE/cache"
-# 0700 session storage at rest (audit-p0 A1): tighten the ticket dir, its
-# data/ subdir (XDG_DATA_HOME below, holds the opencode session DB), and the
-# sibling state/cache dirs on every dispatch — idempotent for existing dirs
-# created loose by older runs. (gh dir above is already chmod 700.)
-chmod 700 "$STATE" "$STATE/data" "$STATE/state" "$STATE/cache"
-ln -sfn "$AUTH_FILE" "$STATE/data/opencode/auth.json"
+mkdir -p "$STATE"
+# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-ticket
+# XDG trio; every other lane uses the persistent role dir (role = lane
+# minus -fallback suffix). AUTH_FILE was resolved at the top, before this
+# XDG override — only the trio target changes.
+if [ "$LANE" = "smoke" ]; then
+  MODEL_STATE="$STATE"
+else
+  ROLE="${LANE%-fallback}"
+  ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
+  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
+  MODEL_STATE="$ROLE_DIR"
+  [ -e "$ROLE_DIR/session-created" ] || SESSION_CREATED=1
+fi
+mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+# 0700 session storage at rest (audit-p0 A1): tighten the per-ticket dir,
+# the model-state dir (role dir, or per-ticket dir for smoke), and the
+# data/state/cache trio (XDG_* below; data/ holds the opencode session
+# DB) on every dispatch — idempotent for existing dirs created loose by
+# older runs. (gh dir above is already chmod 700.)
+chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
+# Session-creation marker (R3): a fresh role dir records session-created
+# pre-spawn; the post-run last-run NOTE reads created vs continued from
+# SESSION_CREATED. A marker write failure warns only (outcome unchanged).
+if [ "$SESSION_CREATED" = "1" ]; then
+  : >"$ROLE_DIR/session-created" 2>/dev/null \
+    || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
+fi
 
-export XDG_DATA_HOME="$STATE/data"
-export XDG_STATE_HOME="$STATE/state"
-export XDG_CACHE_HOME="$STATE/cache"
+export XDG_DATA_HOME="$MODEL_STATE/data"
+export XDG_STATE_HOME="$MODEL_STATE/state"
+export XDG_CACHE_HOME="$MODEL_STATE/cache"
 export OPENCODE_DISABLE_AUTOUPDATE=1
 
 TITLE="${TITLE:-$WORKSPACE_SLUG $LANE $TICKET}"
@@ -843,11 +889,7 @@ REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
 # (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
 # dispatch-guard --batch binds its smoke row to col 10 when present
 # (legacy 9-col rows: ticket+recency only).
-if [ "$REAL_DIR" = "$ROOT" ]; then
-  REPO_LOG="platform"
-else
-  REPO_LOG="${REAL_DIR#"$ROOT"/}"
-fi
+# (REPO_LOG derived before state setup above; reused here, not re-derived.)
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
   | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
@@ -861,7 +903,12 @@ else
 fi
 [ "$AUTO" = "1" ] && args+=(--auto)
 if [ -n "$SESSION_ID" ]; then
+  # Explicit --session-id wins over the generated role session (R3).
   args+=(--session "$SESSION_ID")
+elif [ "$LANE" != "smoke" ]; then
+  # Persistent role session (R3): deterministic id, continues across
+  # tickets in the role-dir model DB; --title path is smoke-only now.
+  args+=(--session "$ROLE_SESSION_ID")
 else
   args+=(--title "$TITLE")
 fi
@@ -1038,6 +1085,18 @@ sweep_session_transcripts || true
 if [ -n "${RUNTIME_FACTS:-}" ]; then
   printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append runtime facts to $STATE/last-run.txt; dispatch outcome unchanged" >&2
+fi
+# Session-creation NOTE (R3): append created/continued for the effective
+# session id (explicit --session-id wins, else the generated role id) —
+# same redacted append pattern as runtime facts; failure warns only and
+# never changes the dispatch outcome/rc. Smoke has no persistent session.
+if [ "$LANE" != "smoke" ]; then
+  _session_note_id="${SESSION_ID:-$ROLE_SESSION_ID}"
+  _session_note_word="continued"
+  [ "$SESSION_CREATED" = "1" ] && _session_note_word="created"
+  printf 'session=%s %s\n' "$_session_note_id" "$_session_note_word" \
+    | secret_redact_all >>"$STATE/last-run.txt" \
+    || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
 # Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6; S2 marker):
 # after the S1 integrity check above, a review-lane run
