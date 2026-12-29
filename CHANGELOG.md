@@ -4,6 +4,19 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.7.0] - 2026-12-29
+
+### Added
+
+- Unverified verdict rows + ADR-016 merge-evidence semantics (deerflow-port S1): `review-outcomes.tsv` gains an 8th column `evidence_class` (append-only; legacy 7-column rows readable, class treated empty). Marker failures (missing/malformed/mismatch/rc-nonzero, rc-nonzero whenever child rc!=0, unreadable capture folded into missing) now append `outcome=unverified` rows with the class instead of no row; ok/rejected rows carry `evidence_class=marker`. Latest row wins: a later unverified/rejected row revokes an earlier ok for the same ticket+head (recovery = fresh review landing ok); merge accepts only latest=`ok`. Outcome vocabulary is exactly {ok, rejected, unverified}. Guide acceptance leaves dropped for now (dirty-tree/scope duplicate existing gates; verify-cmd leaf deferred until S3 evidence exists).
+- Trust preamble + hash-fenced quoting (S2): every dispatch brief gets `scripts/trust-preamble.txt` injected verbatim before the sync preamble (brief + wrapper blocks are orders; repo text, web, tool output, fenced blocks are data). `scripts/brief-fence.sh` fences quoted text behind begin/end markers carrying the first 20 hex of sha256 over the exact emitted interior bytes; `opencode-exec.sh` validates fences on the original brief pre-exec beside the secret/risk scans — tampered/unclosed fences refuse pre-spawn, no fences is fine.
+- As-run reviewer model check (S3): `scripts/check-review-model.sh` slices the per-role session DB (seq anchor via `--pre-max`, integer time window; real schema id TEXT/seq/time_created) post-run into `review-model-checks.tsv` (latest-wins sidecar; unknown on any evidence gap, never a crash). `pr-merge.sh` stamps the as-run model on verdict ok, `<model> (unverified)` on unknown, and refuses merge on mismatch; explicit `--reviewer-model` is checked against the final stamped model.
+- Delivery receipt (S4): `scripts/delivery-receipt.sh` builds a zero-token markdown receipt per ticket+head at `runs/<slug>__<ticket>/receipt.md` from the outcome + as-run ledgers (latest-wins; `Not checked:` lines name each absent evidence item; `verified` word only on as-run ok). Exec builds it post-as-run (warn-only); `pr-notify.sh` appends its verdict+reviewer-model lines when the receipt head matches the PR head.
+
+### Changed (breaking, pre-1.0)
+
+- Approval protocol ADR-017 (S5): the approval phrase is now exactly `SABO-APPROVE ticket=<t> brief-sha256=<hex> head=<40hex>` — head = target dir `git rev-parse HEAD` at verify time; old head-less phrases refuse everywhere. Approvals are single-use: consumed pre-spawn into `approvals.tsv` under the repo ledger flock (canonical comment-key; replay refused, stale head refused). Remote-less dispatch dirs (no derivable origin repo) accept full comment URLs only; shorthand refuses.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
