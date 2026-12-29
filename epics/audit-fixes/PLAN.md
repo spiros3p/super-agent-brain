@@ -46,3 +46,5 @@ unmerged for owner merge/tag/release.
 - Nice-to-haves from audit: latest-sidecar awk dedupe, `mktemp` TMPDIR
   consistency, run-tests parallelization, ledger rotation for outcome
   ledgers, `[FILL: platform name]` in AGENTS.md, `gsc.sh` exit-path tests.
+
+Status: S1–S4 landed (PRs #110 secret-paths, #111 ticket-py, #112 state-dir consolidation, #113 doc wording), F1 promoted 0.7.1; epic-to-main PR pending owner merge/tag; IDEA-092/093 (exec/pump seam splits) remain open, briefed at epic close.

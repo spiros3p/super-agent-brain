@@ -4,6 +4,21 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.7.1] - 2026-12-30
+
+### Added
+
+- Secret-material path refusal in scripted-commit (audit-fixes S1): staged paths matching secret names (`.env`/`.envrc`/`.env-*`/`.env.*` except allowlisted `.env.example`/`.env.sample`/`.env.template`, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `id_rsa*`/`id_ed25519*` with exact `.pub` carve-out, `credential*`/`secrets*` segments, `.netrc`) refuse rc21 before the content scanners — NUL-safe `--name-status -z` parsing (non-ASCII/newline names cannot evade), rename/copy destinations gated, pure deletions allowed; closes the fail-open path when the entropy scanner is absent.
+
+### Changed (breaking, pre-1.0)
+
+- Ticket lifecycle guards (S2): reply to closed/unsent tickets now refused (closed never resurrects; open→answered stamps, answered re-stamps ok); close is idempotent keeping the first Closed stamp byte-exact; `cmd_pr` dedupe is atomic under one lock (check+insert), send+mark in a second locked pass via a helper shared with `cmd_new`; PR action text no longer hardcodes merge-to-dev ("merge per the repo base branch").
+- State-dir/slug consolidation (S3 refactor, behavior identical): `record-verdict.sh` + `pr-notify.sh` now source canonical `role_state_dir` from `role-scope.sh`; `state-audit.sh` uses `queue_slug` from `queue-lib.sh` for both slug sites; `delivery-receipt.sh` keeps its standalone inline copy by contract (comment points at the canonical helper).
+
+### Fixed
+
+- Approved-object + Scope wording (S4): HIGH/verify refusal messages now name the approved object per ref form (linked comment for comment URLs; issue body/title for `<owner>/<repo>#<n>` shorthand); REVIEW.md Scope line reads as carried anywhere in the brief, matching enforcement.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
