@@ -2276,6 +2276,28 @@ set -e
 check "prgate-latest-rejected-refuses" "$_oc" "1"
 printf '1700000102\t2026-01-01T00:01:42Z\tlt1\tlatestsha\tok\tmodel/ok2\t\n' >>"$_latest_state/review-outcomes.tsv"
 check "prgate-latest-ok-rereview-passes" "$(prgate_review_outcome "$_latest_state" lt1 latestsha)" "model/ok2"
+# 23b3. ADR-016 revocation: a later unverified row (8th col present)
+# supersedes an earlier ok for the same ticket+head; unverified-only
+# also refuses; a later ok re-review recovers. Legacy 7-col rows above
+# the 8-col append prove mixed-width tolerance.
+printf '1700000103\t2026-01-01T00:01:43Z\tlt1\tlatestsha\tunverified\tmodel/ok2\treview\trc-nonzero\n' >>"$_latest_state/review-outcomes.tsv"
+set +e
+prgate_review_outcome "$_latest_state" lt1 latestsha >/dev/null 2>&1; _oc=$?
+set -e
+check "prgate-latest-unverified-revokes-ok-refuses" "$_oc" "1"
+printf '1700000104\t2026-01-01T00:01:44Z\tlt1\tlatestsha\tok\tmodel/ok3\treview\tmarker\n' >>"$_latest_state/review-outcomes.tsv"
+check "prgate-latest-ok-after-unverified-passes" "$(prgate_review_outcome "$_latest_state" lt1 latestsha)" "model/ok3"
+printf '1700000105\t2026-01-01T00:01:45Z\tlt2\tothersha\tunverified\tmodel/x\treview\tmissing\n' >>"$_latest_state/review-outcomes.tsv"
+set +e
+prgate_review_outcome "$_latest_state" lt2 othersha >/dev/null 2>&1; _oc=$?
+set -e
+check "prgate-unverified-only-refuses" "$_oc" "1"
+# Vocabulary guard (ADR-016): every outcome value in the fixture state
+# files and the shared $Tstate file stays within {ok,rejected,unverified}.
+set +e
+awk -F'\t' 'FNR==1{next} $5!="" && $5!="ok" && $5!="rejected" && $5!="unverified" {bad=1} END{exit bad}' "$_latest_state/review-outcomes.tsv" "$Tstate/review-outcomes.tsv"; _oc=$?
+set -e
+check "prgate-outcome-vocabulary-subset" "$_oc" "0"
 rm -rf "$_latest_state"
 
 # 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).

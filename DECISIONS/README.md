@@ -19,3 +19,4 @@
 | ADR-013 | dsh-superagent lineage: derived prototype, local brain, ports are copies | accepted |
 | ADR-014 | License: AGPL-3.0-only community + commercial by separate agreement | accepted |
 | ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent role sessions | accepted |
+| ADR-016 | Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation | accepted |

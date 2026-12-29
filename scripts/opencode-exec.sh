@@ -22,7 +22,8 @@
 #   stdout+stderr to $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/review-output.txt (chmod 600); the
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
-#   at completion (pre-restore), else no review-outcomes row + FAIL.
+#   at completion (pre-restore), else an 'unverified' review-outcomes
+#   row with evidence_class (ADR-016) + FAIL.
 #   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
 #   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
 # - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
@@ -1172,9 +1173,14 @@ fi
 # (captured BEFORE branch restore, which would move HEAD).
 # approved+match+rc0 -> 'ok' row (col value unchanged for pr-gate
 # back-compat); rejected+match+rc0 -> 'rejected' row, dispatch rc stays
-# 0 with a WARN. Missing/malformed/not-last marker, head mismatch, or
-# rc!=0 -> NO row, FAIL on stderr naming the reason class (capture
-# content is never echoed), and rc 0 becomes 1 (nonzero rc preserved).
+# 0 with a WARN; both carry evidence_class=marker (ADR-016, 8th col).
+# Missing/malformed/not-last marker, head mismatch, or rc!=0 ->
+# 'unverified' row with evidence_class in {missing,malformed,mismatch,
+# rc-nonzero} (rc-nonzero whenever child rc!=0 regardless of marker;
+# unreadable capture folds into missing), FAIL on stderr naming the
+# class (capture content never echoed), rc 0 becomes 1 (nonzero rc
+# preserved). Latest row wins in pr-gate: an unverified row revokes an
+# earlier ok for the same ticket+head (ADR-016).
 # Build/other lanes write nothing here. Append failure only warns: the
 # review already happened, so it must never mask rc.
 case "$LANE" in
@@ -1204,19 +1210,33 @@ case "$LANE" in
     else
       _marker_class="missing"
     fi
+    # ADR-016: nonzero child rc is its own evidence class regardless of
+    # marker content (a crashed reviewer proves nothing about the head).
+    if [ "$rc" -ne 0 ]; then
+      _marker_class="rc-nonzero"
+    fi
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"
       [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
       if ! ledger_append_locked "$_outcome_file" \
-          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane')" \
-          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE"; then
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" "marker"; then
         echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
       fi
       if [ "$_row_outcome" = "rejected" ]; then
         echo "opencode-exec: WARN: review verdict rejected for ticket $TICKET head=$_outcome_sha; recorded rejected outcome in $_outcome_file (dispatch rc 0)" >&2
       fi
     else
-      echo "opencode-exec: FAIL: review verdict marker $_marker_class for ticket $TICKET in $REAL_DIR (child rc=$rc; capture at $_capture_file); no review outcome recorded" >&2
+      # ADR-016: failure classes still record durable evidence — an
+      # 'unverified' row (latest-wins revokes any earlier ok for this
+      # ticket+head in pr-gate) instead of no row. Append failure only
+      # warns; rc behavior unchanged.
+      if ! ledger_append_locked "$_outcome_file" \
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "unverified" "$MODEL" "$LANE" "$_marker_class"; then
+        echo "opencode-exec: WARN: could not append unverified review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
+      fi
+      echo "opencode-exec: FAIL: review verdict marker $_marker_class for ticket $TICKET in $REAL_DIR (child rc=$rc; capture at $_capture_file); unverified review outcome recorded" >&2
       if [ "$rc" -eq 0 ]; then rc=1; fi
     fi
     ;;
