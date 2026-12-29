@@ -72,6 +72,7 @@ has_line "conf-slug-commented" "$CONF" "# WORKSPACE_SLUG=ws"
 # Pin template comments (productize review fix5a): mirrors workspace.conf.
 has_line "conf-pin-template-dsh" "$CONF" "# HARNESS_DSH_PIN="
 has_line "conf-pin-template-opencode" "$CONF" "# HARNESS_OPENCODE_PIN="
+has_line "conf-owner-confirm-template" "$CONF" "# OWNER_CONFIRM_USER="
 has "conf-pin-template-note" "$CONF" "# Harness version pins checked by scripts/doctor.sh: set a pin to the"
 # Contract tests: doctor's workspace-conf cross-check cannot run here
 # (doctor.sh lands via epic S3), so conf_value is the contract proxy:

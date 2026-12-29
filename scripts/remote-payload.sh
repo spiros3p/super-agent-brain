@@ -29,12 +29,19 @@ check_prompt_for_secrets() {
 CHECK_RISK="$SCRIPT_DIR/check-brief-risk.sh"
 REMOTE_OWNER_CONFIRMATION=""
 REMOTE_CONFIRM_REPO=""
+REMOTE_CONFIRM_TICKET=""
+REMOTE_CONFIRM_BRIEF_SHA256=""
 # Risk scan beside the secret scan at every prompt site (audit-p0 G5):
 # run check-brief-risk.sh on the same prompt text. Scanner missing or
 # error -> abort 64 fail-closed. HIGH requires a verified
 # --owner-confirmation GitHub reference for --repo (scripts/
 # owner-confirm.sh); a supplied confirmation is verified at any level.
-# MED proceeds with a WARN note; LOW proceeds.
+# MED proceeds with a WARN note; LOW proceeds. S4 binding: verification
+# passes REMOTE_CONFIRM_TICKET + REMOTE_CONFIRM_BRIEF_SHA256 (set by
+# cmd_run from the raw --prompt/-- brief text before the lane header is
+# prepended -- see scripts/owner-confirm.sh header for the canonical
+# hash); internal fixed prompts re-verify against that same binding,
+# never against their own text.
 check_prompt_risk() {
   local text="${1:-}"
   if [ ! -f "$CHECK_RISK" ]; then
@@ -53,8 +60,8 @@ check_prompt_risk() {
       echo "remote-opencode-exec: cannot determine repo for verification; refusing --owner-confirmation unverified" >&2
       return 64
     fi
-    if ! ( close_lock_fds_in_child; owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO" ); then
-      echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO)" >&2
+    if ! ( close_lock_fds_in_child; owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO" "$REMOTE_CONFIRM_TICKET" "$REMOTE_CONFIRM_BRIEF_SHA256" ); then
+      echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=$REMOTE_CONFIRM_BRIEF_SHA256" >&2
       return 64
     fi
   fi
@@ -63,7 +70,7 @@ check_prompt_risk() {
     MED) echo "remote-opencode-exec: WARN: prompt risk=MED ($out); proceeding" >&2 ;;
     HIGH)
       if [ -z "$REMOTE_OWNER_CONFIRMATION" ]; then
-        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' with a verified GitHub reference (free text refused)" >&2
+        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=${REMOTE_CONFIRM_BRIEF_SHA256:-<sha256-of-raw-brief>} (free text refused)" >&2
         return 64
       fi
       echo "remote-opencode-exec: NOTE: prompt risk=HIGH proceeding with verified owner confirmation ($out)" >&2 ;;

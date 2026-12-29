@@ -206,11 +206,12 @@ printf '#!/usr/bin/env bash\necho "$@" >>"%s/gh-stub.log"\n' "$TMP" >"$TMP/gh-st
 chmod +x "$TMP/gh-stub.sh"
 # shellcheck disable=SC1091
 . "$TMP/scripts/owner-confirm.sh"
+oc_zero_hash="$(printf '%s' 'oc-zero-brief' | sha256sum | awk '{print $1}')"
 oc_zero_rc=0; : >"$TMP/gh-stub.log"
-OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/repo#0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/repo#0" "org/repo" t-oc "$oc_zero_hash" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
 if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-shorthand-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-shorthand rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_zero_rc=0; : >"$TMP/gh-stub.log"
-OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "https://github.com/org/repo/issues/5#issuecomment-0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "https://github.com/org/repo/issues/5#issuecomment-0" "org/repo" t-oc "$oc_zero_hash" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
 if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-comment-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-comment rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_zero_rc=0
 bash "$TMP/scripts/dispatch-guard.sh" --lane build --ticket abc-123 --task-class build --dir "$TMP/svc-a" --owner-confirmation "org/repo#0" >/dev/null 2>"$TMP/oc-zero-guard.err" || oc_zero_rc=$?
