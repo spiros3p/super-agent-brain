@@ -20,12 +20,18 @@
 #
 # Credential gate, path-name refusal then two scanners in order:
 #   0. Path-name refusal (audit-fixes S1): staged paths matching
-#      secret-material names (.env/.env.* except the allowlisted
-#      templates .env.example/.env.sample/.env.template, *.pem/*.key/*.p12/*.pfx,
-#      id_rsa*/id_ed25519*, credentials*, secrets*, .netrc — any path
-#      segment, case-insensitive) refuse BEFORE scanner 1, so a refused
-#      path never reaches commit even when its content matches no
-#      pattern. Singular 'secret-*' names do NOT match.
+#      secret-material names — exact segment set: .env, .envrc,
+#      .env-*, .env.* with ONLY .env.example/.env.sample/.env.template
+#      allowlisted, plus *.pem/*.key/*.p12/*.pfx, id_rsa*/id_ed25519*
+#      (exact id_rsa.pub/id_ed25519.pub carved out), segments starting
+#      credential*/secrets* (prefix rule: 'mycredentials-backup.txt'
+#      allowed, 'secret-notes.md' allowed — singular secret-* never
+#      matches), .netrc — any path segment, case-insensitive; pure
+#      deletions (D status) are NOT gated. Refuse BEFORE scanner 1, so
+#      a refused path never reaches commit even when its content
+#      matches no pattern. Test-fixture keys (e.g. testdata/test.key)
+#      refuse by name by design and need a manual owner commit —
+#      deliberate fail-closed.
 #   1. sibling check-brief-secrets.sh fed the staged diff on stdin
 #      (missing or nonzero -> blocked; scanner error fails closed too).
 #   2. gitleaks binary ONLY if on PATH: version-defensive invocation
@@ -87,8 +93,11 @@ _scripted_secret_path_match() { # <path>: rc0 when any segment is secret-materia
     esac
     _seg="${_seg,,}"
     case "$_seg" in
-      .env) return 0 ;;
-      .env.*)
+      id_rsa.pub|id_ed25519.pub) continue ;; # public-key carve-out (S1 fix)
+    esac
+    case "$_seg" in
+      .env|.envrc) return 0 ;;
+      .env-*|.env.*)
         case "$_seg" in
           .env.example|.env.sample|.env.template) ;;
           *) return 0 ;;
@@ -174,20 +183,43 @@ scripted_commit_push() {
   # Path-name refusal (audit-fixes S1, before scanner 1): staged paths
   # matching secret-material names refuse with staged-block semantics
   # (unstage, rc 21, no commit) naming paths only, never contents.
-  local staged_names="" names_rc=0 refused_paths="" _pname=""
-  staged_names="$(git -C "$dir" diff --cached --name-only 2>/dev/null)" || names_rc=$?
-  if [ "$names_rc" -ne 0 ]; then
-    echo "scripted-commit: FAIL: git diff --cached --name-only failed (exit $names_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+  # -z --name-status parsing (quoted-path bypass fix): plain
+  # --name-only C-quotes non-ASCII/control paths and a quoted segment
+  # would evade matching; NUL tokens never quote. Status token then
+  # path token(s); R/C carry SOURCE then DESTINATION — gate the
+  # destination only. Pure deletions (D) are not gated (removing a
+  # tracked secret file must be committable). Refused paths print
+  # %q-sanitized, never raw control bytes.
+  local names_tmp="" names_rc=0 refused_paths="" _st="" _spath="" _sdisplay=""
+  names_tmp="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-names.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$names_tmp" ] || [ ! -f "$names_tmp" ]; then
+    echo "scripted-commit: FAIL: cannot create staged-names temp file in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
     return 24
   fi
-  while IFS= read -r _pname; do
-    [ -n "$_pname" ] || continue
-    if _scripted_secret_path_match "$_pname"; then
-      refused_paths="${refused_paths:+$refused_paths }$_pname"
+  git -C "$dir" diff --cached --name-status -z >"$names_tmp" 2>/dev/null || names_rc=$?
+  if [ "$names_rc" -ne 0 ]; then
+    echo "scripted-commit: FAIL: git diff --cached --name-status -z failed (exit $names_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+    rm -f "$names_tmp"
+    return 24
+  fi
+  while IFS= read -r -d '' _st; do
+    case "$_st" in
+      [RC]*)
+        IFS= read -r -d '' _spath || _spath=""
+        IFS= read -r -d '' _spath || _spath=""
+        ;;
+      *)
+        IFS= read -r -d '' _spath || _spath=""
+        ;;
+    esac
+    [ -n "$_spath" ] || continue
+    [ "$_st" = "D" ] && continue
+    if _scripted_secret_path_match "$_spath"; then
+      printf -v _sdisplay '%q' "$_spath"
+      refused_paths="${refused_paths:+$refused_paths }$_sdisplay"
     fi
-  done <<EOF
-$staged_names
-EOF
+  done <"$names_tmp"
+  rm -f "$names_tmp"
   if [ -n "$refused_paths" ]; then
     echo "scripted-commit: BLOCKED credential-blocked path(s) by name: $refused_paths; unstaging, no commit (ticket ${ticket:-?})" >&2
     git -C "$dir" reset -q >/dev/null 2>&1 || true

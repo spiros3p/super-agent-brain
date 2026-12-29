@@ -348,6 +348,7 @@ cat >"$GITSHIM/git" <<EOF
 case " \$* " in
   *" status --porcelain "*) [ "\${GITSHIM_FAIL:-}" = "status" ] && exit 128 ;;
   *" diff --cached --text "*) [ "\${GITSHIM_FAIL:-}" = "diff" ] && exit 128 ;;
+  *" diff --cached --name-status "*) [ "\${GITSHIM_FAIL:-}" = "names" ] && exit 128 ;;
 esac
 exec "$REAL_GIT" "\$@"
 EOF
@@ -374,6 +375,20 @@ check "gitfail-diff-stdout-empty" "$out" ""
 grep -qF "git diff --cached --text failed" "$TMP/gfd.err" && ok "gitfail-diff-loud" || bad "gitfail-diff-loud"
 if git -C "$R" diff --cached --quiet; then bad "gitfail-diff-staged-left-staged"; else ok "gitfail-diff-staged-left-staged"; fi
 if git --git-dir="$TMP/gitfaildiff.git" rev-parse --verify --quiet refs/heads/opencode/t-gfd >/dev/null 2>&1; then bad "gitfail-diff-nothing-pushed"; else ok "gitfail-diff-nothing-pushed"; fi
+
+# Name-scan failure (S1 fix): git shim failing only the --name-status
+# invocation -> rc24, staged left staged, no commit (fail-closed,
+# mirrors the staged-diff failure semantics).
+R="$(mkrepo gitfailnames opencode/t-gfn)"
+printf 'work\n' >>"$R/file.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(GITSHIM_FAIL=names PATH="$GITSHIM:$PATH" scripted_commit_push "$R" opencode/t-gfn t-gfn "build(t-gfn): sabo dispatch" 2>"$TMP/gfn.err")" && rc=0 || rc=$?
+check "gitfail-names-rc24" "$rc" "24"
+check "gitfail-names-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+check "gitfail-names-stdout-empty" "$out" ""
+grep -qF "git diff --cached --name-status -z failed" "$TMP/gfn.err" && ok "gitfail-names-loud" || bad "gitfail-names-loud"
+if git -C "$R" diff --cached --quiet; then bad "gitfail-names-staged-left-staged"; else ok "gitfail-names-staged-left-staged"; fi
+if git --git-dir="$TMP/gitfailnames.git" rev-parse --verify --quiet refs/heads/opencode/t-gfn >/dev/null 2>&1; then bad "gitfail-names-nothing-pushed"; else ok "gitfail-names-nothing-pushed"; fi
 
 # Path-name refusal (audit-fixes S1): secret-material paths refuse by
 # NAME before scanner 1 with staged-block semantics (21, unstaged, no
@@ -409,6 +424,44 @@ spath_case secretsdir "secrets/prod.yaml" "setting: true
 " 21
 spath_case singular "secret-notes.md" "# notes about secret handling
 " 0
+# Quoted-path bypass fix (S1 fix): -z NUL parsing sees through
+# C-quoted non-ASCII and newline-bearing names plain --name-only hid.
+spath_case utf8dir "tést/.env" "PLAIN=innocuous-value
+" 21
+spath_case nlname "$(printf 'evil\nname/.env')" "PLAIN=innocuous-value
+" 21
+# .envrc / .env-* coverage; templates still allowed.
+spath_case envrc ".envrc" "PLAIN=innocuous-value
+" 21
+spath_case envprod ".env-prod" "PLAIN=innocuous-value
+" 21
+spath_case envsample ".env.sample" "SAMPLE=placeholder
+" 0
+# Public-key + prefix-rule carve-outs.
+spath_case pubkey "id_rsa.pub" "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0exampleonly
+" 0
+spath_case testkey "testdata/test.key" "not-a-real-key-body
+" 21
+spath_case mycred "mycredentials-backup.txt" "backup notes, innocuous
+" 0
+# Content scanner still covers secret material under innocuous names:
+# PEM header inside a .txt blocks via scanner 1 (not the name gate).
+R="$(mkrepo txtpem opencode/t-txtpem)"
+printf -- '-----BEGIN PRIVATE KEY-----\nZm9v\n-----END PRIVATE KEY-----\n' >"$R/notes.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-txtpem t-txtpem "build(t-txtpem): sabo dispatch" 2>"$TMP/txtpem.err")" && rc=0 || rc=$?
+check "txtpem-scanner1-rc21" "$rc" "21"
+check "txtpem-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED credential scan (check-brief-secrets.sh" "$TMP/txtpem.err" && ok "txtpem-blocked-by-scanner1" || bad "txtpem-blocked-by-scanner1"
+# Deletions are not gated: removing a tracked .env (committed directly,
+# bypassing the wrapper) deletes cleanly through the wrapper.
+R="$(mkrepo delenv opencode/t-delenv)"
+printf 'SEED=direct-commit\n' >"$R/.env"
+git -C "$R" add .env && git -C "$R" commit -qm "seed env directly" >/dev/null 2>&1
+rm -f "$R/.env"
+out="$(scripted_commit_push "$R" opencode/t-delenv t-delenv "build(t-delenv): sabo dispatch" 2>"$TMP/delenv.err")" && rc=0 || rc=$?
+check "delenv-rc0" "$rc" "0"
+if git --git-dir="$TMP/delenv.git" cat-file -e "refs/heads/opencode/t-delenv:.env" 2>/dev/null; then bad "delenv-removed-at-tip"; else ok "delenv-removed-at-tip"; fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
