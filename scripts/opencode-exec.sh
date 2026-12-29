@@ -19,7 +19,7 @@
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
 # S2 verdict + outcomes (sonnet-phase1 S2):
 # - Review lanes (review|review-fallback, local exec only) tee child
-#   stdout+stderr to <ticket-state>/review-output.txt (chmod 600); the
+#   stdout+stderr to $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/review-output.txt (chmod 600); the
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
 #   at completion (pre-restore), else no review-outcomes row + FAIL.
@@ -547,8 +547,9 @@ flock -n "$REPO_LOCK_FD" \
 # Per-(repo,ticket) run state (single source; every $STATE consumer below
 # follows): REPO_LOG is the dispatch-log col-10 repo key, derived here
 # (before the gh dir) from REAL_DIR. $STATE_ROOT/runs/ is the parent of
-# per-run dirs, so a ticket named 'runs' (…__runs) never collides; the
-# 'sessions' ticket reservation above is unchanged.
+# per-run dirs, so a ticket named 'runs' (…__runs) never collides; a
+# ticket named 'sessions' needs no reservation either (run state sits
+# under runs/, role sessions under sessions/ — no collision).
 if [ "$REAL_DIR" = "$ROOT" ]; then
   REPO_LOG="platform"
 else
@@ -863,7 +864,7 @@ chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MOD
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # Session-creation marker (R3): read pre-spawn, written post-spawn
 # only on the generated-id path (SESSION_ID empty) and only when the
-# spawn exits rc==0 (write site below, before the NOTE append), so a
+# raw spawn exits rc==0 (write site below, before the NOTE append), so a
 # failed spawn never leaves a false marker claiming this run created
 # the session, and an explicit --session-id run never touches it (else
 # the next generated run would falsely say 'continued'). The post-run
@@ -1082,8 +1083,9 @@ fi
 # only READ the marker to derive SESSION_CREATED: a regular marker file
 # means the role session was already created by an earlier generated
 # run (continued); anything else is treated as created by this run.
-# The marker WRITE happens post-spawn, only on rc==0 (see below), so a
-# spawn that fails leaves no marker and the next run still says created.
+# The marker WRITE happens post-spawn, only on raw spawn rc==0 (see
+# below), so a spawn that fails leaves no marker and the next run still
+# says created.
 if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
   if [ -f "$ROLE_DIR/session-created" ]; then
     SESSION_CREATED=0
@@ -1104,6 +1106,10 @@ elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
 else
   env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
+# Raw spawn rc, captured before plan integrity below may rewrite rc to
+# 1: the session-created marker gates on this (spawn succeeded), not on
+# the final rc (a plan integrity failure still proves the session ran).
+spawn_rc=$rc
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
 # content digest (tracked diff and/or pre-existing untracked contents)
@@ -1125,11 +1131,12 @@ fi
 # path below, so no exit branch (review-outcome, scripted-commit, restore
 # failure, final rc) can skip it. Best-effort: warns only, rc preserved.
 sweep_session_transcripts || true
-# Session-creation marker write (R3): post-spawn, only when rc==0 and
-# this run derived created (generated-id path, no pre-existing marker).
-# A failed spawn leaves no marker (next run still says created); a
-# write failure warns only and never changes the dispatch outcome.
-if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$rc" -eq 0 ]; then
+# Session-creation marker write (R3): post-spawn, only when the RAW
+# spawn rc==0 (spawn_rc, captured before plan integrity may rewrite rc)
+# and this run derived created (generated-id path, no pre-existing
+# marker). A failed spawn leaves no marker (next run still says
+# created); a write failure warns only and never changes the outcome.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
   : >"$ROLE_DIR/session-created" 2>/dev/null \
     || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
 fi

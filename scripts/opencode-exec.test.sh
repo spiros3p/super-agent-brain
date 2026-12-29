@@ -169,6 +169,7 @@ ticket-stub.log
 stub-dirty.sh
 stub-dirty7.sh
 stub-exit7.sh
+stub-plan-edit.sh
 stub-attention.sh
 stub-platform-dirty.sh
 origin-*.git/
@@ -2336,8 +2337,8 @@ git -C "$SVC" branch -D opencode/t-r3fix-exp2 >/dev/null 2>&1 || true
 
 # (r3-fix) Pre-spawn failure leaves NO creation marker: reuse the w7
 # one-shot git-status shim (2nd status call = plan snapshot fails). The
-# marker write now sits immediately before spawn, after the snapshot, so
-# the failed run writes none and the next good run still says 'created'.
+# marker write now sits post-spawn (raw spawn rc==0 only), so the
+# failed run writes none and the next good run still says 'created'.
 rm -rf "$TMP/state/sessions/svc-a__plan"
 rm -f "$TMP/fakebin-snap/counter"
 git -C "$SVC" checkout -q main 2>/dev/null || true
@@ -2399,6 +2400,41 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-spawnfail-good >/dev/null 2>&1 || true
+
+# (final2) Marker gates on RAW spawn rc, not final rc: a plan-lane stub
+# that edits a tracked file spawns rc=0 but fails post-run integrity
+# (rc rewritten to 1) — the session-created marker is still WRITTEN
+# (the session did run), and the next good run says 'continued'.
+cat >"$TMP/stub-plan-edit.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'plan-edit-change\n' >>file.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-plan-edit.sh"
+rm -rf "$TMP/state/sessions/svc-a__plan"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-final2-planedit >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+planedit_rc=0
+OPENCODE_BIN="$TMP/stub-plan-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-final2-planedit --dir "$SVC" --task-class planning -- "final2 plan edit check" >/dev/null 2>"$TMP/final2-planedit.err" || planedit_rc=$?
+if [ "$planedit_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/final2-planedit.err" \
+    && [ -f "$TMP/state/sessions/svc-a__plan/session-created" ]; then
+  echo "ok: final2-plan-integrity-fail-still-writes-marker-on-raw-spawn-rc0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: final2 planedit rc=$planedit_rc (want 1) marker=[$(ls -ld "$TMP/state/sessions/svc-a__plan/session-created" 2>&1)] stderr:"; cat "$TMP/final2-planedit.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-final2-planedit >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+run_exec "final2-plan-good-after-edit" --lane plan --ticket t-final2-plan --dir "$SVC" --task-class planning -- "final2 plan good"
+if grep -qF "session=ses_svc-a_plan continued" "$TMP/state/runs/svc-a__t-final2-plan/last-run.txt" 2>/dev/null; then
+  echo "ok: final2-next-good-run-after-integrity-fail-says-continued"; PASS=$((PASS+1))
+else
+  echo "NOT OK: final2 next good plan run missing continued note:"; cat "$TMP/state/runs/svc-a__t-final2-plan/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-final2-plan >/dev/null 2>&1 || true
 
 # (r3-fix) Marker-write failure: dispatch continues, WARN printed, note
 # still emitted as 'created'. Fixture: session-created pre-created as a
