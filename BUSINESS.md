@@ -46,7 +46,7 @@ Keep entries 1–3 lines. Add domain terms during `SETUP.md` and when `continuou
 ### Models / harnesses
 - **dsh** - DeepSeek Harness; default orchestrator seat (web/tui/headless).
 - **opencode** - default executor seat; runs `build` agent for implementation and read-only `plan` agent for review, audit, planning, decisions.
-- **opencode-exec** - deterministic wrapper (`scripts/opencode-exec.sh`) isolates state per ticket, verifies clean git base, safe-attaches `opencode/<ticket>`, runs selected lane model.
+- **opencode-exec** - deterministic wrapper (`scripts/opencode-exec.sh`) isolates evidence state per (repo,ticket) (`runs/<queue_slug(repo)>__<ticket>/`), runs persistent per-(repo×role) model sessions, verifies clean git base, safe-attaches `opencode/<ticket>`, runs selected lane model.
 - **queue-on-exhaustion** - lane + fallbacks exhausted → ticket parks in queue; never switch to unauthorized paid route.
 
 ### Infrastructure
