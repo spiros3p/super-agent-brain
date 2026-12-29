@@ -97,8 +97,10 @@ options:
                           the reference must be authored by the configured
                           OWNER_CONFIRM_USER (scripts/workspace.conf) and
                           contain the exact approval phrase binding ticket +
-                          brief sha256 (sha256 of the raw brief text after
-                          --, printf '%s' | sha256sum); free text refused;
+                          brief sha256 (sha256 of the brief text after --
+                          with ALL trailing newlines stripped,
+                          printf '%s' "$(cat brief-file)" | sha256sum);
+                          free text refused;
                           required when the brief classifies HIGH, recorded
                           in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
@@ -468,16 +470,20 @@ _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
   || die "brief too long: $_brief_bytes bytes exceeds BRIEF_MAX_BYTES=$BRIEF_MAX_BYTES (pre-preamble brief byte length); shorten the brief and re-dispatch"
-# Canonical brief hash (sonnet-phase1 S4): sha256 of the raw TASK text
-# exactly as parsed after --, BEFORE the sync preamble / runtime-facts /
-# footer mutation below (queued pump dispatches: TASK is the brief-file-
-# derived argv string at this same parse point -- hash that same string;
-# see scripts/owner-confirm.sh header). Computed lazily only when an
+# Canonical brief hash (sonnet-phase1 S4): sha256 of the brief text
+# with ALL trailing newlines stripped, exactly as parsed after --,
+# BEFORE the sync preamble / runtime-facts / footer mutation below
+# (queued pump dispatches: TASK is the brief-file-derived argv string
+# at this same parse point -- hash that same stripped string; see
+# scripts/owner-confirm.sh header). Computed lazily only when an
 # owner confirmation is supplied; sha256sum absent then dies 64.
 if [ -n "$OWNER_CONFIRMATION" ]; then
   command -v sha256sum >/dev/null 2>&1 \
     || die "cannot compute brief sha256 (sha256sum missing) for --owner-confirmation ticket $TICKET"
-  BRIEF_SHA256="$(printf '%s' "$TASK" | sha256sum | awk '{print $1}')"
+  _h_in="$TASK"
+  while [[ $_h_in == *$'\n' ]]; do _h_in="${_h_in::-1}"; done
+  BRIEF_SHA256="$(printf '%s' "$_h_in" | sha256sum | awk '{print $1}')"
+  unset _h_in
   [[ "$BRIEF_SHA256" =~ ^[0-9a-f]{64}$ ]] \
     || die "cannot compute brief sha256 for --owner-confirmation ticket $TICKET; refusing"
 fi
@@ -700,7 +706,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-raw-brief>} before dispatch (free text refused)"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} before dispatch (free text refused)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;

@@ -8,12 +8,17 @@
 #   Exit 0 iff ALL of (a)(b)(c) hold; refused (nonzero, fail-closed)
 #   otherwise. Callers die 64 on refusal.
 #   Canonical brief hash: <brief-sha256> is the sha256 of the brief text
-#   exactly as passed after -- to the wrapper CLI, computed as
-#   printf '%s' of the raw TASK argv joined with spaces BEFORE any sync
-#   preamble / lane header / footer mutation (local: TASK at exec parse;
-#   queued pump dispatches: the brief-file-derived argv string at exec
-#   parse -- hash that same string; remote: the raw --prompt/-- brief
-#   text before the lane header is prepended).
+#   with ALL trailing newlines stripped, computed as
+#   printf '%s' of the TASK argv joined with spaces with trailing '\n'
+#   characters removed BEFORE any sync preamble / lane header / footer
+#   mutation (local: TASK at exec parse; queued pump dispatches: the
+#   brief-file-derived argv string at exec parse -- hash that same
+#   string; remote: the raw --prompt/-- brief text before the lane
+#   header is prepended). Orchestrators derive it from a brief file as
+#   printf '%s' "$(cat brief-file)" | sha256sum (command substitution
+#   strips trailing newlines), so a newline-terminated brief file hashes
+#   identically however it reaches the wrapper; the raw file bytes
+#   (trailing newline included) are NOT the canonical input.
 #     (a) <reference> is an accepted GitHub reference AND the gh API
 #         lookup below succeeds (HTTP 200):
 #           full comment URL
@@ -33,7 +38,10 @@
 #         NOT approval, and an agent/bot-posted comment never satisfies
 #         this unless its author login is the configured owner. Unset/
 #         empty OWNER_CONFIRM_USER refuses before any gh call.
-#     (c) The object's text (.body // .title // "") contains the EXACT
+#     (c) The object's text (.body when it is a non-empty string, else
+#         .title when it is a string, else ""; body null/missing/
+#         empty-string counts as absent and falls back to title; a
+#         present non-empty body always wins) contains the EXACT
 #         approval-phrase substring binding ticket + brief hash:
 #         SABO-APPROVE ticket=<ticket> brief-sha256=<hex>
 #         (<ticket> kebab shape and <hex> ^[0-9a-f]{64}$ are validated
@@ -116,7 +124,7 @@ owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-s
   if command -v jq >/dev/null 2>&1; then
     _login="$(printf '%s' "$_out" | jq -r '(.user.login // "") | if type == "string" then . else "" end' 2>/dev/null)" || _parse_rc=$?
     if [ "$_parse_rc" -eq 0 ]; then
-      _body="$(printf '%s' "$_out" | jq -r '(.body // .title // "") | if type == "string" then . else "" end' 2>/dev/null)" || _parse_rc=$?
+      _body="$(printf '%s' "$_out" | jq -r 'if (.body | type) == "string" and .body != "" then .body elif (.title | type) == "string" then .title else "" end' 2>/dev/null)" || _parse_rc=$?
     fi
   elif command -v python3 >/dev/null 2>&1; then
     _login="$(printf '%s' "$_out" | python3 -c '
@@ -137,9 +145,9 @@ try:
 except Exception:
     sys.exit(1)
 b = d.get("body") if isinstance(d, dict) else None
-if b is None:
+if not isinstance(b, str) or b == "":
     b = d.get("title") if isinstance(d, dict) else None
-if b is None:
+if not isinstance(b, str):
     b = ""
 print(b if isinstance(b, str) else "")
 ' 2>/dev/null)" || _parse_rc=$?

