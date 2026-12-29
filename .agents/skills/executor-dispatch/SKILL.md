@@ -78,7 +78,7 @@ description: >
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,
      leave changes uncommitted (wrapper stages/scans/commits/pushes post-session; model never commits/pushes/tags).
-   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/<ticket>/context.md` for the next dispatch to read.
+   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/context.md` for the next dispatch to read.
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local)** as a DSH background job:
     pump path: `scripts/executor-mode.sh ensure-local` runs once per drain
@@ -146,7 +146,7 @@ description: >
 11. **Cleanup**: pump path: `scripts/executor-mode.sh stop-local` runs
     once after the final barrier (pump-owned, not per-ticket); direct
     launch: after terminal state/merge run it once (refuses when an
-    `opencode run` is active; no force kill). Then remove `.opencode-exec/<ticket>/` and finish
+    `opencode run` is active; no force kill). Then remove `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/` and finish
     the queue row (`scripts/repo-queue.sh finish`). Keep the branch for
     record. No worktrees exist to delete.
 

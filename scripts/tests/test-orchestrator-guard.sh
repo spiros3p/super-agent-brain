@@ -347,7 +347,7 @@ fail_assert "prune-temp-fail-warn-intact" "$rc" "$out"
 #      (header-only fixture, so the prune loop itself writes no rows), and
 #      the record append >> then fails. WARN + exit 0, header intact.
 fail_setup header-only
-out="$((umask 0777; ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-append --ticket fail-4 --lane build) 2>&1)" && rc=0 || rc=$?
+out="$( (umask 0777; ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-append --ticket fail-4 --lane build) 2>&1)" && rc=0 || rc=$?
 chmod 644 "$FAIL_FILE" 2>/dev/null || true
 fail_assert "append-fail-warn-intact" "$rc" "$out"
 rm -rf "$FAIL_DIR"

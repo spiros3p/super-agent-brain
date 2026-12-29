@@ -84,19 +84,19 @@ else
   not_ok "same-repo-second-launch-refused wanted exit 64 + repo busy, got rc=$rc: $out"
 fi
 
-# 2. refused launch touches no state: no dispatch log row, no ticket dir.
-if [ ! -f "$OPENCODE_EXEC_STATE/dispatch-log.tsv" ] && [ ! -d "$OPENCODE_EXEC_STATE/lock-test-1" ]; then
+# 2. refused launch touches no state: no dispatch log row, no run dir.
+if [ ! -f "$OPENCODE_EXEC_STATE/dispatch-log.tsv" ] && [ ! -d "$OPENCODE_EXEC_STATE/runs/platform__lock-test-1" ]; then
   ok "refused-launch-clean (no log, no state)"
 else
   not_ok "refused-launch-clean (refused run wrote state or logs)"
 fi
 
-# 2b. GH config setup (which creates $STATE_ROOT/<ticket>/gh) runs only
-#     AFTER repo-lock acquisition: with a GH_AGENT_ENV token fixture set, a
-#     refused same-repo launch creates NO ticket state dir.
+# 2b. GH config setup (which creates $STATE_ROOT/runs/platform__lock-test-1/gh)
+#     runs only AFTER repo-lock acquisition: with a GH_AGENT_ENV token
+#     fixture set, a refused same-repo launch creates NO run dir.
 printf 'GH_TOKEN=test-token-for-lock-suite\n' >"$TMP/gh-agent.env"
 out="$(GH_AGENT_ENV="$TMP/gh-agent.env" bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" 2>&1)" && rc=0 || rc=$?
-if [ "$rc" -eq 64 ] && grep -qF "repo busy" <<<"$out" && [ ! -d "$OPENCODE_EXEC_STATE/lock-test-1" ]; then
+if [ "$rc" -eq 64 ] && grep -qF "repo busy" <<<"$out" && [ ! -d "$OPENCODE_EXEC_STATE/runs/platform__lock-test-1" ]; then
   ok "refused-launch-gh-creates-no-ticket-dir (exit 64, no state)"
 else
   not_ok "refused-launch-gh-creates-no-ticket-dir wanted exit 64 + repo busy + no ticket dir, got rc=$rc: $out"

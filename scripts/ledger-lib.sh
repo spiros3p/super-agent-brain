@@ -62,11 +62,9 @@ ledger_close_lock_fds() { # close known lock fds in the CURRENT (sub)shell only;
 }
 
 ledger_close_other_lock_fds() { # like ledger_close_lock_fds, but keep LEDGER_LOCK_FD (flock child locks via it)
-  local _fd
-  for _fd in "${REPO_LOCK_FD:-}"; do
-    case "$_fd" in ''|0|1|2|*[!0-9]*) continue ;; esac
-    eval "exec ${_fd}>&-" 2>/dev/null || true
-  done
+  local _fd="${REPO_LOCK_FD:-}"
+  case "$_fd" in ''|0|1|2|*[!0-9]*) return 0 ;; esac
+  eval "exec ${_fd}>&-" 2>/dev/null || true
   return 0
 }
 

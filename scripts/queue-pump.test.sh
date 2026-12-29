@@ -787,6 +787,20 @@ expect_pass "pump-max1-bounds-drain" env PUMP_EXEC_SLEEP=1 bash "$PUMP" --root "
 [ "$(row_status svc-b max-b)" = "queued" ] || { echo "NOT OK: max-b should stay queued under --max 1 (got [$(row_status svc-b max-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 expect_pass "pump-max-leftover-drains" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-b max-b)" = "done" ] || { echo "NOT OK: max-b leftover not drained (got [$(row_status svc-b max-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 15c2. rc=2 prepares do not consume --max budget (pre-R2 semantics
+#       restored): under a crit quota snapshot the build-lane ticket is
+#       guard-parked (rc=2, no spawn) while the build-fallback ticket in
+#       the SAME drain still finishes done under --max 1. Under the old
+#       finishes+consumed counting the park ate the budget and the
+#       fallback ticket stayed queued.
+bash "$Q" enqueue --repo svc-a --ticket maxpark-a --lane build --task-class build --dir "$TMP/svc-a" --brief "max park A" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket maxpark-b --lane build-fallback --task-class build --dir "$TMP/svc-b" --brief "max park B fallback" >/dev/null
+expect_pass "pump-max1-rc2-does-not-consume" env QUOTA_SNAPSHOT_FILE="$TMP/quota-crit.tsv" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a maxpark-a)" = "queued" ] || { echo "NOT OK: maxpark-a should be parked queued under crit quota (got [$(row_status svc-a maxpark-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+[ "$(row_status svc-b maxpark-b)" = "done" ] || { echo "NOT OK: maxpark-b should finish done same drain under --max 1 despite rc2 park (got [$(row_status svc-b maxpark-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -q -- "--ticket maxpark-b" "$PUMP_EXEC_LOG"; then echo "ok: pump-max1-rc2-does-not-consume-outcome"; PASS=$((PASS+1)); else echo "NOT OK: exec stub never ran maxpark-b under --max 1 + crit quota"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+expect_pass "pump-maxpark-leftover-drains" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a maxpark-a)" = "done" ] || { echo "NOT OK: maxpark-a leftover not drained (got [$(row_status svc-a maxpark-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 # 15d. sibling failure isolation: svc-a exec fails (blocked), svc-b finishes.
 bash "$Q" enqueue --repo svc-a --ticket sib-fail --lane build --task-class build --dir "$TMP/svc-a" --brief "sibling fail" >/dev/null
 bash "$Q" enqueue --repo svc-b --ticket sib-ok --lane build --task-class build --dir "$TMP/svc-b" --brief "sibling ok" >/dev/null

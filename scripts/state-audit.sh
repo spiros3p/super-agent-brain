@@ -24,7 +24,7 @@
 #                     repo_slug replaces "/" with "__" (queue-lib.sh);
 #                     .running sidecar: pid TAB starttime TAB job_id [TAB marker]
 #                     (queue-supervisor.sh, sole writer)
-#   *.lock            empty flock marker files (local.lock, repo-<slug>.lock,
+#   *.lock            empty flock marker files (repo-<slug>.lock,
 #                     queue-pump.lock, queue.lock, verdicts.lock, ...);
 #                     presence alone never means held, content is empty.
 # Checks (finding kinds):

@@ -71,7 +71,7 @@ Named points only. No config file, no runner v1 — document existing seams; opt
 7. **Record** - log authoritative actions in `RISK-LOG.md`, update `CHECKS.md` evidence, run `.agents/skills/continuous-improvement/SKILL.md` at session end.
 
 **Evidence bundle (on demand)** - postmortem only, no script in v1:
-- Collect ticket rows from `<state>/dispatch-log.tsv` + `<state>/verdicts.tsv`; queue artifacts `<state>/queue/<repo-slug>__<ticket>.{brief,args,running,blocked}` (repo-slug = `owner/repo` with `/` -> `__`; verified: `scripts/queue-lib.sh` `queue_slug`, `scripts/repo-queue.sh` header + `finish`/`block`, `scripts/queue-pump.sh` `.running` sidecar); `<state>/<ticket>/last-run.txt`; `git log --stat origin/main...opencode/<ticket>` (base = PR base if not `main`).
+- Collect ticket rows from `<state>/dispatch-log.tsv` + `<state>/verdicts.tsv`; queue artifacts `<state>/queue/<repo-slug>__<ticket>.{brief,args,running,blocked,parked}` (repo-slug = `owner/repo` with `/` -> `__`; verified: `scripts/queue-lib.sh` `queue_slug`, `scripts/repo-queue.sh` header + `finish`/`block`, `scripts/queue-pump.sh` `.running` sidecar); `<state>/runs/<queue_slug(repo)>__<ticket>/last-run.txt`; `git log --stat origin/main...opencode/<ticket>` (base = PR base if not `main`).
 - If `<state>/secrets.tsv` exists, run bundle text files through `scripts/secret-registry.sh redact --all` (IDEA-047) before packaging — never bundle raw registered secrets.
 - Package as `<ticket>-evidence.tar.gz`.
 - Build script/schema only on trigger (first multi-PR postmortem needing it); this recipe is v1.

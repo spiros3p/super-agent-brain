@@ -97,7 +97,7 @@ payload "$ST" "alpha__beta__t2-run"
 printf '%s\t%s\t%s\n' "$$" "$(awk '{print $22}' "/proc/$$/stat")" job1 >"$ST/queue/alpha__beta__t2-run.running"
 payload "$ST" "alpha__beta__t3-blocked"
 payload "$ST" "gamma__t5-legacy8"
-: >"$ST/local.lock"; touch -d "@$OLD30" "$ST/local.lock"
+: >"$ST/queue.lock"; touch -d "@$OLD30" "$ST/queue.lock" # generic non-repo lock: never orphan by age (legacy local.lock tolerated the same way)
 : >"$ST/queue-pump.lock"; touch -d "@$OLD30" "$ST/queue-pump.lock"
 : >"$ST/repo-alpha_beta.lock"; touch -d "@$OLD30" "$ST/repo-alpha_beta.lock"
 run_audit "$FIX" "$ST"
