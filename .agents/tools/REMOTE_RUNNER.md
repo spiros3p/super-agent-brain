@@ -16,7 +16,7 @@ network or behind a TLS/reverse-proxy tunnel.
 ```sh
 scripts/remote-opencode-exec.sh health
 scripts/remote-opencode-exec.sh fetch <owner/repo> [ref] --model opencode-go/muse-ember-1.1 [--variant high]
-scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 [--variant high] [--task-class <class>] [--no-push] --prompt "<task>"
+scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 [--variant high] [--task-class <class>] [--no-push] [--owner-confirmation <reference>] --prompt "<task>"
 scripts/remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model opencode-go/muse-ember-1.1 -- "<task>"
 scripts/remote-opencode-exec.sh review-handoff <session-id> /workspace/<dir>
 ```
@@ -52,7 +52,8 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   `/workspace`, sets model+variant, sets agent `build`, prompts `Run fetch-repo
   <owner/repo> [ref]`, waits, returns `/workspace/...` path on stdout. Holds
   the per-repo `flock -n` lock (fails fast when busy). Logs one TSV line plus
-  per-ticket last-run. No local clone.
+  per-ticket last-run. No local clone. `--owner-confirmation` refused on
+  `fetch` (exit 64: no ticket/brief to bind; flag is `run`-only).
 - `run`: `build`/`build-fallback` plus the read-only `audits`/`architect`
   lanes (allowed: `build`, `build-fallback`, `audits`, `audits-fallback`,
   `architect`, `architect-fallback`; rejected with exit 64: `review`,
@@ -94,9 +95,18 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   --head opencode/<ticket>` (never `production`; never merge; never tag) with
   the `## Agents & models` footer; an existing PR for the head is reused and
   its URL reported. Stdout and the dispatch log carry the branch SHA + PR URL.
-  Audits/architect never push (read-only `plan` agent). `--no-push` suppresses
+  Outcomes rows: `dispatch-outcomes.tsv` rows are written at this push
+  flow's terminal points only (rc=0 head=pushed sha after a non-empty PR
+  URL; post-push failures rc=1) — read-only lanes, `--no-push`, and
+  no-changes skip. Audits/architect never push (read-only `plan` agent). `--no-push` suppresses
   finish+push+PR for any lane (diagnostic runs). Remote build output still uses the branch/PR
   handoff (remote never merges).
+- `run` owner confirmation: `--owner-confirmation <reference>` is accepted
+  on `run` only. Contract pointer (single home): configured
+  `OWNER_CONFIRM_USER` login must author the reference, containing the
+  exact `SABO-APPROVE ticket=<t> brief-sha256=<hex>` phrase (canonical
+  hash = brief minus trailing newlines) — see `scripts/owner-confirm.sh`
+  header.
 - `review-handoff`: prints final assistant text + raw diff for a session id,
   then local `git apply` + local review commands. Never applies or merges.
   Fail-closed on diff failure (nonzero, no local-apply hints) — unlike the

@@ -1028,7 +1028,9 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # S3: every opencode spawn closes LOCAL_LOCK_FD + REPO_LOCK_FD in the
 # child via redirection (the wrapper keeps its own copies and holds both
 # locks for the whole run; the model child must not inherit — and so
-# cannot release or leak — the lock FDs).
+# cannot release or leak — the lock FDs). Capture pipelines close them
+# on the whole `( opencode | tee )` subshell, so tee cannot inherit
+# them either (an orphaned tee must not wedge the locks).
 rc=0
 # S2 capture (review lanes only, local exec): tee child output to the
 # per-ticket capture file (0600; the state dir is already 0700) so the
@@ -1050,14 +1052,14 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
 fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
-    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
+    ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
       env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
+  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
 else
   env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
 fi
