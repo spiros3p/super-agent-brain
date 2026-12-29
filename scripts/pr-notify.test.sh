@@ -11,6 +11,7 @@ trap cleanup EXIT INT TERM
 mkdir -p "$TMP/scripts" "$TMP/bin"
 cp "$HERE/pr-notify.sh" "$TMP/scripts/pr-notify.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
+cp "$HERE/role-scope.sh" "$TMP/scripts/role-scope.sh"
 # Fixture platform root: origin remote owner/repo marks $TMP as the
 # platform repo itself (pr-notify canonical key rule -> 'platform').
 git init -q "$TMP"
@@ -140,6 +141,19 @@ if grep -qF -- "'--context', 'child ctx; verdict: ok;" "$PN_TICKET_LOG"; then
   ok "receipt-child-context-gains-verdict"
 else
   bad "receipt-child-context-gains-verdict: $(cat "$PN_TICKET_LOG")"
+fi
+
+# 7. Parity (S3): OPENCODE_EXEC_STATE without ROLE_SCOPE_ALLOW_TESTS=1
+# is IGNORED — receipt in the env state dir must not be consumed.
+export PN_GH_JSON='{"url":"https://example.invalid/pr/48","title":"Env ignored","headRefName":"opencode/t9","state":"OPEN","headRefOid":"childhead9"}'
+: >"$PN_GH_LOG"; : >"$PN_TICKET_LOG"
+rc=0
+( unset ROLE_SCOPE_ALLOW_TESTS; OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/pr-notify.sh" owner/svc-a 48 "child ctx" ) >"$TMP/receipt4.out" 2>"$TMP/receipt4.err" || rc=$?
+eq "receipt-env-ignored-exit" "$rc" "0"
+if grep -qF -- "'--context', 'child ctx'" "$PN_TICKET_LOG" && ! grep -qF "verdict: ok" "$PN_TICKET_LOG"; then
+  ok "receipt-env-ignored-without-flag"
+else
+  bad "receipt-env-ignored-without-flag: $(cat "$PN_TICKET_LOG")"
 fi
 
 echo "---"

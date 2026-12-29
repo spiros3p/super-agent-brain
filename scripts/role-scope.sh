@@ -40,6 +40,10 @@ role_scope_test_overrides_ok() { # env overrides honored only in the offline tes
   [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]
 }
 
+# NOTE: orchestrator-governor.sh honors OPENCODE_EXEC_STATE only under
+# GOVERNOR_ALLOW_TESTS=1 — a deliberate separate policy (the governor's
+# own test seam, mirroring this gate under a second flag); do not merge
+# the two flags into role_state_dir.
 role_state_dir() { # <default>: OPENCODE_EXEC_STATE only under test overrides, else default
   if role_scope_test_overrides_ok && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
     printf '%s' "$OPENCODE_EXEC_STATE"

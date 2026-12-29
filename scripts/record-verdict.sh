@@ -13,11 +13,9 @@ trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=ledger-lib.sh
 . "$ROOT/scripts/ledger-lib.sh"
-if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
-  STATE="$OPENCODE_EXEC_STATE"
-else
-  STATE="$ROOT/.opencode-exec"
-fi
+# shellcheck disable=SC1091
+. "$ROOT/scripts/role-scope.sh"
+STATE="$(role_state_dir "$ROOT/.opencode-exec")"
 TICKET=""; AUDIT_REF=""; NOTE=""
 PATHS_TMP=""
 cleanup() { [ -z "${PATHS_TMP:-}" ] || rm -f "$PATHS_TMP"; }
