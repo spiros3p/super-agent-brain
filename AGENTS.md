@@ -17,7 +17,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Act alone? Recurring work? | `AUTONOMY.md`, `CHECKS.md` |
 | Service map | `PLATFORM.md` (§Service index, §Current state and orchestration topology), `BUSINESS.md` (§Vocabulary) |
 | Access, deploy, message owner | `OPERATIONS.md` (§Access & token custody, §Deploy rules, §Comms & ticket index) |
-| Optional integrations | `.agents/tools/INTEGRATIONS.md`, `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule |
+| Optional integrations | `.agents/tools/INTEGRATIONS.md` |
 | Website forks | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md`, `docs/OPS_PACK.md`, `templates/` |
 | Lessons | `LESSONS.md` (evidence-backed, skill-owned; not boot-critical) |
 | Why decided? | `DECISIONS/README.md`, then locked ADRs |

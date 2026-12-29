@@ -81,10 +81,10 @@ Repos without live dev deploy stay `L1` (propose PRs only; human merges).
 4. Open `dev` -> `production` PR with changelog, release SHA, tag, risk, rollback plan.
 5. Owner reviews and merges. Agent never merges to production. Validate only with agent prod read-only scoped credentials (orchestrator-only custody); build/designer/tester have zero prod credentials.
 
-### Zero worktrees & local execution cap
+### Zero worktrees & local execution
 
 - Zero worktrees: run executors in repo main checkout on branch `opencode/<ticket>`.
-- Default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when configured (`SABO_LOCAL_WORKERS` env wins), 1 active task per repo; queue extra tickets in `scripts/repo-queue.sh` (reviews first), drain via `scripts/queue-pump.sh`.
+- No global cap: 1 active task per repo, parallel across repos (`DECISIONS/ADR-015-local-only-execution.md`); queue extra tickets for a busy repo in `scripts/repo-queue.sh` (reviews first), drain via `scripts/queue-pump.sh`.
 - Return repo main checkout to base branch after every task; keep `opencode/<ticket>` branch for history.
 
 ### Rollback

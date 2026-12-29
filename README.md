@@ -48,7 +48,7 @@ Once setup commits tailored brain, run: **`Read FIRST_BOOT.md and execute it. Go
 
 ## Default Harnesses & Model Routing (Customizable in `SETUP.md`)
 
-Single home: `ROUTING.md` §Routing table (parity-checked vs `opencode/models/*.json` by `scripts/check-model-routing.sh`). Setup Phase 2: accept defaults or define own harnesses/providers/lane models; minimal profile `opencode-go/deepseek-v4.1-flash` probe-verified, richer slugs opt-in. Remote lanes: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule.
+Single home: `ROUTING.md` §Routing table (parity-checked vs `opencode/models/*.json` by `scripts/check-model-routing.sh`). Setup Phase 2: accept defaults or define own harnesses/providers/lane models; minimal profile `opencode-go/deepseek-v4.1-flash` probe-verified, richer slugs opt-in.
 
 ## Bundled Agent Skills (`.agents/skills/`)
 
@@ -56,7 +56,7 @@ All skills ship in `.agents/skills/`; purpose = frontmatter `description`/`Use w
 
 ## Directory Map
 
-Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, `docs/` (`OPS_PACK.md` fork ops; governor loop in `ORCHESTRATOR.md` §Governor loop), `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`REMOTE_RUNNER.md`, `INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
+Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, `docs/` (`OPS_PACK.md` fork ops; governor loop in `ORCHESTRATOR.md` §Governor loop), `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
 
 ## Verifying the Workspace (Offline Test Suite)
 
