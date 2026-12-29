@@ -125,6 +125,11 @@ expect_fail "unknown-lane" "unknown lane" --lane nope --ticket abc-123 --task-cl
 expect_fail "model-override" "--model override" --lane build --ticket abc-123 --task-class build --dir "$REPO" --model opencode-go/muse-spark-1.3-contributor
 # 4. lane-derived agent: --agent override rejected
 expect_fail "agent-override" "--agent override" --lane build --ticket abc-123 --task-class build --dir "$REPO" --agent build
+# remote dispatch mode deleted (ADR-015 R1): its flags are unknown now
+# (spelled via printf so the deleted-mode grep proof stays clean)
+GONE1="$(printf -- '--%s' remote)"; GONE2="$(printf -- '--%s' repo)"
+expect_fail "remote-flag-removed" "unknown flag $GONE1" --lane build --ticket abc-123 --task-class build --dir "$REPO" "$GONE1"
+expect_fail "repo-flag-removed" "unknown flag $GONE2" --lane build --ticket abc-123 --task-class build --dir "$REPO" "$GONE2" org/repo
 # 5. review lane without review class fails
 expect_fail "review-lane-class" "without --task-class review" --lane review --ticket abc-123 --task-class build --dir "$REPO"
 # 6. review class on build lane fails
@@ -138,9 +143,6 @@ expect_fail "design-class-needs-designer-lane" "non-designer lane" --lane build 
 expect_pass "tester-ok" --lane tester --ticket abc-123 --task-class test --dir "$REPO"
 expect_fail "tester-needs-test-class" "tester lane without --task-class test" --lane tester --ticket abc-123 --task-class build --dir "$REPO"
 expect_fail "test-class-needs-tester-lane" "non-tester lane" --lane build --ticket abc-123 --task-class test --dir "$REPO"
-expect_fail "remote-designer-local-only" "refusing remote designer" --lane designer --ticket abc-123 --task-class design --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
-expect_fail "remote-tester-local-only" "refusing remote tester" --lane tester --ticket abc-123 --task-class test --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
-expect_fail "remote-seo-local-only" "refusing remote seo" --lane seo --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/deepseek-v4.1-flash
 # 8. architect without reason fails
 expect_fail "architect-no-reason" "without --architect-reason" --lane architect --ticket abc-123 --task-class architecture --dir "$REPO"
 # 9. architect with reason passes
@@ -152,16 +154,6 @@ expect_fail "architect-fallback-no-reason" "without --architect-reason" --lane a
 expect_pass "architect-fallback-ok" --lane architect-fallback --ticket abc-123 --task-class architecture --dir "$REPO" --architect-reason "build blocked on X"
 # 11. planning (gemini) without reason fails
 expect_fail "planning-no-reason" "without --architect-reason" --lane planning --ticket abc-123 --task-class planning --dir "$REPO"
-# 12. remote review forbidden
-expect_fail "remote-review" "refusing remote review dispatch" --lane review --ticket abc-123 --task-class review --remote --repo acme/app --model opencode-go/claude-haiku-5-5
-# 13. remote with --worktree fails (flag removed by ADR-009)
-expect_fail "remote-worktree-removed" "removed by ADR-009" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --worktree --model opencode-go/muse-spark-1.3-contributor
-# 14. remote without repo fails
-expect_fail "remote-no-repo" "--repo" --lane build --ticket abc-123 --task-class build --remote --model opencode-go/muse-spark-1.3-contributor
-# 15. remote with dir fails
-expect_fail "remote-with-dir" "no local dir" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor --dir "$REPO"
-# 16. remote build with exact lane model passes (narrow exception, no worktree flag)
-expect_pass "remote-ok" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
 # 17. batch without smoke outcome row fails (message says rerun smoke)
 expect_fail "batch-no-smoke" "rerun smoke" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
 grep -qF "no recent (24h) smoke row" "$TMP/batch-no-smoke.err" || { echo "NOT OK: batch-no-smoke message misses smoke-row phrase:"; cat "$TMP/batch-no-smoke.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
@@ -186,20 +178,6 @@ expect_fail "batch-crossrepo-smoke-refused" "no recent (24h) smoke row" --lane b
 expect_pass "batch-crossrepo-own-repo-ok" --lane build --ticket crossrepo-ticket --task-class build --dir "$TMP/svc" --batch
 printf '%s\t2026-11-20T00:00:00Z\tlegacy9-ticket\tsmoke\t\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_pass "batch-legacy-emptyrepo-outcome-ok" --lane build --ticket legacy9-ticket --task-class build --dir "$REPO" --batch
-# 19d. Remote --batch: owner/repo resolves to the workspace dir slug stamped
-# by local smoke outcomes (conf: repo|...:org/repo.git). Matching slug
-# admits, another repo's slug refuses.
-printf '%s\t2026-11-20T00:00:00Z\trsmoke1\tsmoke\trepo\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
-expect_pass "batch-remote-smoke-ok" --lane build --ticket rsmoke1 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
-printf '%s\t2026-11-20T00:00:00Z\trsmoke2\tsmoke\tsvc\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
-expect_fail "batch-remote-crossrepo-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke2 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
-# 19e. Unresolvable remote repo (not in workspace.conf): another repo's
-# stamped outcome must NOT admit it (fail closed); an unstamped outcome
-# (empty repo) does.
-printf '%s\t2026-11-20T00:00:00Z\trsmoke3\tsmoke\tsvc\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
-expect_fail "batch-remote-unresolved-stamped-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke3 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
-printf '%s\t2026-11-20T00:00:00Z\trsmoke4\tsmoke\t\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
-expect_pass "batch-remote-unresolved-legacy-ok" --lane build --ticket rsmoke4 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
 # 19f. OPENCODE_EXEC_STATE state-dir rule: --batch reads the smoke
 # outcomes from the alt state (ticket exists only there).
 # Alt state lives under the gitignored .opencode-exec/ so the platform-root
@@ -233,12 +211,6 @@ expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-c
 expect_pass "dir-platform-root" --lane build --ticket abc-123 --task-class platform --dir "$TMP"
 # 22. inside-root dir not in workspace.conf fails
 expect_fail "dir-not-a-main" "main checkout" --lane build --ticket abc-123 --task-class build --dir "$OTHER"
-# 23. remote with exact lane model passes (narrow exception)
-expect_pass "remote-model-equal" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
-# 24. remote with mismatched model fails
-expect_fail "remote-model-mismatch" "mismatch" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/deepseek-v4.1-flash
-# 25. remote without model fails
-expect_fail "remote-model-missing" "needs --model" --lane build --ticket abc-123 --task-class build --remote --repo acme/app
 # 26. release ticket with dots passes (release-guard mandates release-<slug>-vX.Y.Z)
 expect_pass "ticket-release-dots" --lane build --ticket release-app-admin-v0.16.0 --task-class config --dir "$REPO"
 # 27. leading dot ticket fails

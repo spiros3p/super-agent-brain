@@ -322,68 +322,6 @@ if [ -f "$CUSTOM_SNAP" ]; then ok "token-override-written"; else bad "token-over
 if [ ! -e "$FIX/state/token-scope.tsv" ]; then ok "token-override-default-untouched"; else bad "token-override-default-untouched ($FIX/state/token-scope.tsv exists)"; fi
 has "token-override-detail" "$TMP/out" "admin:org"
 
-# 20. Runner URL scheme (F6): unset OPENCODE_RUNNER_URL = no check/noise.
-FIX="$TMP/fix-runner-unset"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_URL PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-unset-exit" "$rc" "0"
-lacks "runner-unset-no-check" "$TMP/out" "runner-url-scheme"
-
-# 21. Loopback http -> PASS line.
-FIX="$TMP/fix-runner-loopback"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://127.0.0.1:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-loopback-exit" "$rc" "0"
-has "runner-loopback-pass" "$TMP/out" "runner-url-scheme"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-loopback-status-pass"; else bad "runner-loopback-status-pass"; fi
-
-# 22. Non-loopback http without opt-in -> WARN naming the opt-in var.
-FIX="$TMP/fix-runner-http"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  OPENCODE_RUNNER_URL="http://runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-http-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-http-warn"; else bad "runner-http-warn"; fi
-has "runner-http-names-optin" "$TMP/out" "OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1"
-
-# 23. Non-loopback https -> PASS.
-FIX="$TMP/fix-runner-https"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="https://runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-https-exit" "$rc" "0"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-https-pass"; else bad "runner-https-pass"; fi
-
-# 24. Non-loopback http with OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 -> PASS.
-FIX="$TMP/fix-runner-optin"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="http://runner.example:4096" \
-  OPENCODE_RUNNER_ALLOW_INSECURE_HTTP=1 \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-optin-exit" "$rc" "0"
-if grep -qE '^PASS[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-optin-pass"; else bad "runner-optin-pass"; fi
-
-# 25. Malformed URL -> WARN malformed.
-FIX="$TMP/fix-runner-malformed"; make_fixture "$FIX" match
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_RUNNER_URL="runner.example:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-malformed-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-malformed-warn"; else bad "runner-malformed-warn"; fi
-has "runner-malformed-detail" "$TMP/out" "malformed OPENCODE_RUNNER_URL"
-
-# 26. 0.0.0.0 is non-loopback (aligned with remote gate) -> WARN on http.
-FIX="$TMP/fix-runner-zero"; make_fixture "$FIX" match
-rc=0
-env -u OPENCODE_RUNNER_ALLOW_INSECURE_HTTP PATH="$BIN_OK" DOCTOR_ROOT="$FIX" \
-  OPENCODE_RUNNER_URL="http://0.0.0.0:4096" \
-  "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "runner-zero-exit" "$rc" "0"
-if grep -qE '^WARN[[:space:]]+runner-url-scheme' "$TMP/out"; then ok "runner-zero-warn"; else bad "runner-zero-warn"; fi
-
 # 27. Placeholders, template state (no slug, no service lines): WARN, file listed.
 FIX="$TMP/fix-ph-template"; make_fixture "$FIX" noslug
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"

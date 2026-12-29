@@ -5,18 +5,15 @@
 # tickets), never in a persistent worktree.
 # Usage:
 #   dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>
-#     [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>]
+#     [--dir <main-dir>]
 #     [--architect-reason <text> | --flagship-reason <text>] [--batch]
 #     [--agent <a>] [--owner-confirmation <reference>]
 # Rules enforced (see ROUTING.md lane resolution):
 #   * lane file must exist in <root>/opencode/models/<lane>.json
-#   * model/agent are lane-derived: --agent always rejected; --model rejected
-#     locally, required remotely and must equal the lane file .model
+#   * model/agent are lane-derived: --agent and --model always rejected
 #   * task-class allowlist + flagship reason on resolved flagship model
 #   * review protocol both directions (review lane <-> review class)
-#   * remote review forbidden: review/planning/decisions stay local (remote allows build plus read-only audits/architect)
-#   * remote needs --repo + --model, forbids --dir (remote has no local dir)
-#   * local --dir must be a repo main checkout (scripts/workspace.conf) or
+#   * --dir must be a repo main checkout (scripts/workspace.conf) or
 #     the platform root for brain tickets, and the tree must be clean
 #   * smoke then batch: --batch requires a prior successful smoke outcome
 #     row (rc=0, <24h) for the ticket in
@@ -42,8 +39,6 @@ LANE=""
 TICKET=""
 TASK_CLASS="unknown"
 DIR=""
-REMOTE=0
-REPO=""
 BATCH=0
 ARCHITECT_REASON=""
 OWNER_CONFIRMATION=""
@@ -55,7 +50,7 @@ PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
 
 usage() {
   cat <<EOF >&2
-usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--remote --repo <owner/repo> --model <lane-model>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <reference>]
+usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <reference>]
   --owner-confirmation <reference> verified GitHub reference for a HIGH-risk brief (scripts/check-brief-risk.sh): https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#...) or <owner>/<repo>#<n>; this guard checks the shape offline only (no network call, existence unverified), the executors verify it exists
   --preflight runs scripts/executor-preflight.sh --dir <main-dir> (local only, opt-in; same as OPENCODE_EXEC_PREFLIGHT=1)
   --allow-large-diff permits a ticket branch that differs from refs/remotes/origin/<base> by more than the sanity threshold (3000 changed lines, counting only the branch's own changes against the merge base; not a wrong-base guard - the recorded-base check catches a wrong base)
@@ -68,9 +63,7 @@ while [ "$#" -gt 0 ]; do
     --ticket) TICKET="${2:?--ticket needs a value}"; shift 2 ;;
     --task-class) TASK_CLASS="${2:?--task-class needs a value}"; shift 2 ;;
     --dir) DIR="${2:?--dir needs a value}"; shift 2 ;;
-    --remote) REMOTE=1; shift ;;
-    --repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
-    --worktree) fail "refusing --worktree: removed by ADR-009; local uses --dir <main-dir>, remote needs only --repo + --model" ;;
+    --worktree) fail "refusing --worktree: removed by ADR-009; local uses --dir <main-dir>" ;;
     --batch) BATCH=1; shift ;;
     --architect-reason) ARCHITECT_REASON="${2:?--architect-reason needs a value}"; shift 2 ;;
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
@@ -101,11 +94,8 @@ if [ "$OWNER_CONFIRMATION_SET" = "1" ]; then
 fi
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
-# Lane-derived model/agent: lane file is the source. --agent always rejected.
-# --model rejected locally; required remotely and must equal the lane file.
-if [ "$REMOTE" = "0" ]; then
-  [ -z "$MODEL_OVERRIDE" ] || fail "refusing --model override ($MODEL_OVERRIDE): model is lane-derived from opencode/models/$LANE.json; local never passes --model"
-fi
+# Lane-derived model/agent: lane file is the source. --agent/--model rejected.
+[ -z "$MODEL_OVERRIDE" ] || fail "refusing --model override ($MODEL_OVERRIDE): model is lane-derived from opencode/models/$LANE.json; lane-derived dispatch never passes --model"
 [ -z "$AGENT_OVERRIDE" ] || fail "refusing --agent override ($AGENT_OVERRIDE): agent is lane-derived from opencode/models/$LANE.json"
 
 LANE_FILE="$ROOT/opencode/models/$LANE.json"
@@ -132,14 +122,7 @@ MODEL="$(lane_get "$LANE_FILE" '.model')"
 dr_model_shape_ok "dispatch-guard: FAIL:" guard "$LANE" "$MODEL" || exit 64
 dr_agent_ok "dispatch-guard: FAIL:" guard "$LANE" "$AGENT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-dr_model_provider_ok "dispatch-guard: FAIL:" guard "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
-
-# Remote transport passes the exact lane-file model; local never passes --model.
-# Missing or mismatched remote --model is a policy violation (exit 64).
-if [ "$REMOTE" = "1" ]; then
-  [ -n "$MODEL_OVERRIDE" ] || fail "remote dispatch needs --model $MODEL (lane=$LANE): remote transport passes the exact lane-file .model"
-  [ "$MODEL_OVERRIDE" = "$MODEL" ] || fail "refusing --model mismatch ($MODEL_OVERRIDE != $MODEL): remote --model must equal opencode/models/$LANE.json .model"
-fi
+dr_model_provider_ok "dispatch-guard: FAIL:" "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
 
 # Task-class/lane pairing + flagship guard come from dispatch-rules.sh;
 # call order preserves this guard's historical check sequence.
@@ -150,78 +133,55 @@ dr_designer_tester_ok "dispatch-guard: FAIL:" "$LANE" "$TASK_CLASS" || exit 64
 dr_reason_cntrl_ok "dispatch-guard: FAIL:" "$ARCHITECT_REASON" || exit 64
 NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
 dr_flagship_class_ok "dispatch-guard: FAIL:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
-dr_reason_presence_ok "dispatch-guard: FAIL:" guard "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
+dr_reason_presence_ok "dispatch-guard: FAIL:" "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
-# Remote review forbidden: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local. Fail-closed parity with remote-opencode-exec.sh.
-if [ "$REMOTE" = "1" ]; then
-  case "$LANE" in
-    review|review-*|planning|planning-*|decisions|decisions-*|designer|designer-*|tester|tester-*|seo|seo-*|smoke)
-      fail "refusing remote $LANE dispatch: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local (scripts/opencode-exec.sh --lane review)" ;;
-  esac
-  case "$LANE" in
-    build|build-fallback|audits|audits-fallback|architect|architect-fallback) ;;
-    *) fail "refusing remote lane $LANE: remote allows build/build-fallback plus the read-only audits/architect lanes; review/planning/decisions/designer/tester/seo/smoke stay local" ;;
-  esac
+[ -n "$DIR" ] || fail "--dir is required for local dispatch (use a repo main checkout, or the platform root for brain tickets)"
+REAL_DIR="$("$ROOT/scripts/main-dir.sh" --root "$ROOT" --dir "$DIR")" || exit 64
+git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  || fail "not a git checkout: $REAL_DIR"
+# Dirty-tree gate: at the platform root, live orchestrator state
+# (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
+# checks stay strict. Fail closed (E1): a failed git status is never
+# treated as a clean tree; the exemption applies only to successful
+# porcelain output.
+_dirty_rc=0
+_dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)" || _dirty_rc=$?
+[ "$_dirty_rc" -eq 0 ] \
+  || fail "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
+if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+  _dirty_tree="$(printf '%s\n' "$_dirty_tree" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
 fi
-
-# Remote main-dir flow: --remote needs --repo + --model, forbids --dir.
-if [ "$REMOTE" = "1" ]; then
-  [ -n "$REPO" ] || fail "remote dispatch needs --repo <owner/repo>"
-  case "$REPO" in
-    */*) ;;
-    *) fail "remote --repo must be <owner/repo> (got: $REPO)" ;;
-  esac
-  [ -z "$DIR" ] || fail "refusing --dir with --remote: remote has no local dir; use --repo"
+if [ -n "$_dirty_tree" ]; then
+  fail "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
+fi
+# Large-diff sanity at a hard-coded 3000 changed lines. The three-dot
+# diff counts only the branch's own changes against the merge base, so
+# it cannot see the wrong-base incident (branch cut from main while dev was
+# 63 ahead reported 1 insertion vs 630 deletions full-tree); the
+# recorded-base check catches a wrong base. An unrelated history (no merge
+# base) is never normal: refuse fail-closed. Refuse unless --allow-large-diff.
+_guard_branch="opencode/$TICKET"
+git -C "$REAL_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
+_guard_base_ref="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+if [ -n "$_guard_base_ref" ]; then
+  _guard_base="${_guard_base_ref#refs/remotes/origin/}"
+elif git -C "$REAL_DIR" rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null; then
+  _guard_base="dev"
 else
-  [ -z "$REPO" ] || fail "refusing --repo without --remote: local dispatch uses --dir <main-dir>"
-  [ -n "$DIR" ] || fail "--dir is required for local dispatch (use a repo main checkout, or the platform root for brain tickets)"
-  REAL_DIR="$("$ROOT/scripts/main-dir.sh" --root "$ROOT" --dir "$DIR")" || exit 64
-  git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || fail "not a git checkout: $REAL_DIR"
-  # Dirty-tree gate: at the platform root, live orchestrator state
-  # (ATTENTION.md, RISK-LOG.md) never blocks a platform dispatch; child repo
-  # checks stay strict. Fail closed (E1): a failed git status is never
-  # treated as a clean tree; the exemption applies only to successful
-  # porcelain output.
-  _dirty_rc=0
-  _dirty_tree="$(git -C "$REAL_DIR" status --porcelain 2>/dev/null)" || _dirty_rc=$?
-  [ "$_dirty_rc" -eq 0 ] \
-    || fail "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
-  if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
-    _dirty_tree="$(printf '%s\n' "$_dirty_tree" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
+  _guard_base="main"
+fi
+if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_guard_branch" >/dev/null \
+  && git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$_guard_base" >/dev/null; then
+  if ! git -C "$REAL_DIR" merge-base "refs/remotes/origin/$_guard_base" "refs/heads/$_guard_branch" >/dev/null 2>&1; then
+    fail "refusing dispatch: branch $_guard_branch has no merge base with origin/$_guard_base (unrelated history is never a normal dispatch); delete the branch or re-cut it from origin/$_guard_base"
   fi
-  if [ -n "$_dirty_tree" ]; then
-    fail "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
-  fi
-  # Large-diff sanity at a hard-coded 3000 changed lines. The three-dot
-  # diff counts only the branch's own changes against the merge base, so
-  # it cannot see the wrong-base incident (branch cut from main while dev was
-  # 63 ahead reported 1 insertion vs 630 deletions full-tree); the
-  # recorded-base check catches a wrong base. An unrelated history (no merge
-  # base) is never normal: refuse fail-closed. Refuse unless --allow-large-diff.
-  _guard_branch="opencode/$TICKET"
-  git -C "$REAL_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
-  _guard_base_ref="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
-  if [ -n "$_guard_base_ref" ]; then
-    _guard_base="${_guard_base_ref#refs/remotes/origin/}"
-  elif git -C "$REAL_DIR" rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null; then
-    _guard_base="dev"
-  else
-    _guard_base="main"
-  fi
-  if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_guard_branch" >/dev/null \
-    && git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$_guard_base" >/dev/null; then
-    if ! git -C "$REAL_DIR" merge-base "refs/remotes/origin/$_guard_base" "refs/heads/$_guard_branch" >/dev/null 2>&1; then
-      fail "refusing dispatch: branch $_guard_branch has no merge base with origin/$_guard_base (unrelated history is never a normal dispatch); delete the branch or re-cut it from origin/$_guard_base"
-    fi
-    _guard_shortstat="$(git -C "$REAL_DIR" diff --shortstat "refs/remotes/origin/$_guard_base...$_guard_branch" 2>/dev/null || true)"
-    _guard_changed="$(git -C "$REAL_DIR" diff --numstat "refs/remotes/origin/$_guard_base...$_guard_branch" 2>/dev/null | awk 'BEGIN{t=0} {a=$1; d=$2; if (a ~ /^[0-9]+$/) t+=a; if (d ~ /^[0-9]+$/) t+=d} END{printf "%.0f", t}')"
-    _guard_max=3000
-    case "$_guard_changed" in ''|*[!0-9]*) _guard_changed=0 ;; esac
-    if [ "$_guard_changed" -gt "$_guard_max" ] && [ "$ALLOW_LARGE_DIFF" = "0" ]; then
-      [ -n "$_guard_shortstat" ] || _guard_shortstat="(no shortstat available)"
-      fail "refusing dispatch: branch $_guard_branch differs from origin/$_guard_base by $_guard_changed changed lines (max $_guard_max): $_guard_shortstat; pass --allow-large-diff to permit a large diff"
-    fi
+  _guard_shortstat="$(git -C "$REAL_DIR" diff --shortstat "refs/remotes/origin/$_guard_base...$_guard_branch" 2>/dev/null || true)"
+  _guard_changed="$(git -C "$REAL_DIR" diff --numstat "refs/remotes/origin/$_guard_base...$_guard_branch" 2>/dev/null | awk 'BEGIN{t=0} {a=$1; d=$2; if (a ~ /^[0-9]+$/) t+=a; if (d ~ /^[0-9]+$/) t+=d} END{printf "%.0f", t}')"
+  _guard_max=3000
+  case "$_guard_changed" in ''|*[!0-9]*) _guard_changed=0 ;; esac
+  if [ "$_guard_changed" -gt "$_guard_max" ] && [ "$ALLOW_LARGE_DIFF" = "0" ]; then
+    [ -n "$_guard_shortstat" ] || _guard_shortstat="(no shortstat available)"
+    fail "refusing dispatch: branch $_guard_branch differs from origin/$_guard_base by $_guard_changed changed lines (max $_guard_max): $_guard_shortstat; pass --allow-large-diff to permit a large diff"
   fi
 fi
 
@@ -242,22 +202,7 @@ if [ "$BATCH" = "1" ]; then
     fail "refusing --batch: no recent (24h) smoke row with successful outcome for ticket $TICKET in $OUTCOMES_FILE; rerun smoke first (lane=smoke ticket=$TICKET)"
   fi
   _smoke_repo=""
-  if [ "$REMOTE" = "1" ]; then
-    # Smoke runs are local-only and stamp the outcome repo (col 5) with
-    # the workspace-relative main dir. Resolve owner/repo to that dir
-    # slug via workspace.conf (dir|url rows; url ends /owner/repo[.git]).
-    # Unresolvable remote-only repos resolve to empty and admit only
-    # unstamped outcome rows.
-    if [ -r "$ROOT/scripts/workspace.conf" ]; then
-      _smoke_repo="$(awk -F'|' -v want="$REPO" '
-        NF >= 2 {
-          url=$2; sub(/\.git$/, "", url)
-          if (url ~ ("/" want "$") || url ~ (":" want "$")) {
-            d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); print d; exit
-          }
-        }' "$ROOT/scripts/workspace.conf" 2>/dev/null || true)"
-    fi
-  elif [ "$REAL_DIR" = "$ROOT" ]; then
+  if [ "$REAL_DIR" = "$ROOT" ]; then
     _smoke_repo="platform"
   else
     _smoke_repo="${REAL_DIR#"$ROOT"/}"
@@ -265,8 +210,6 @@ if [ "$BATCH" = "1" ]; then
   _smoke_min=$(( $(date +%s) - 86400 ))
   # Binding: an outcome row stamped with a repo (col 5) must match the
   # resolved repo slug; rows with an empty repo admit by ticket+recency.
-  # An UNRESOLVED remote repo (repo="") therefore admits only unstamped
-  # rows — never another repo's stamped smoke row (fail closed, #18).
   # Only rc=0 rows count: a failed smoke (rc!=0 outcome) never unlocks.
   if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
     $4 == "smoke" && $3 == t && $6 == "0" && ($1+0) >= min && (NF < 5 || $5 == "" || $5 == repo) { found=1 }
@@ -279,7 +222,6 @@ fi
 # OPENCODE_EXEC_PREFLIGHT=1 runs scripts/executor-preflight.sh --dir <main-dir>.
 # Default off so existing flows are unaffected; fail-closed when enabled.
 if [ "$PREFLIGHT" = "1" ]; then
-  [ "$REMOTE" = "0" ] || fail "refusing --preflight with --remote: preflight checks the local main-dir host only"
   PREFLIGHT_BIN="$ROOT/scripts/executor-preflight.sh"
   [ -x "$PREFLIGHT_BIN" ] || fail "missing preflight checker: $PREFLIGHT_BIN"
   bash "$PREFLIGHT_BIN" --dir "$REAL_DIR" \
@@ -417,8 +359,4 @@ elif [ "$_token_verdict" = "WARN" ]; then
   echo "dispatch-guard: WARN: token-scope verdict=WARN kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
 fi
 
-if [ "$REMOTE" = "1" ]; then
-  echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=remote repo=$REPO batch=$BATCH"
-else
-  echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=local dir=$DIR batch=$BATCH"
-fi
+echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=local dir=$DIR batch=$BATCH"

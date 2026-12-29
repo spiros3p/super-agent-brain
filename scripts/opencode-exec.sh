@@ -173,9 +173,8 @@ secret_redact_all() {
 # Sanitized endpoint origin + lowercase host (audit-p0 A4 review): prints
 # "<scheme://host[:port]>\t<host>" with userinfo, path, query and fragment
 # stripped, so endpoint facts never echo embedded URL credentials or query
-# tokens. Host parse mirrors scripts/remote-opencode-exec.sh
-# validate_runner_url() (strip userinfo/path/query/fragment, bracketed IPv6,
-# lowercase host); a non-numeric port is dropped, never printed.
+# tokens. Host parse: strip userinfo/path/query/fragment, bracketed IPv6,
+# lowercase host; a non-numeric port is dropped, never printed.
 endpoint_origin_host() {
   local _url="$1" _scheme="" _rest="" _authority="" _hostport="" _host="" _port="" _after="" _disp_host="" _scheme_lc="" _host_lc=""
   case "$_url" in
@@ -257,7 +256,7 @@ yaml_value_clean() {
 #   queue: no queue file | queue: unparsed | queue.repos=0 (header only)
 #   quota.max_percent=<n|-> quota.age_sec=<sec|-> quota.stale=true|false
 #   quota: no snapshot | quota: unparsed
-#   endpoint.runner=<scheme://host[:port]> endpoint.runner_loopback=true|false endpoint.usage=<scheme://host[:port]>
+#   endpoint.usage=<scheme://host[:port]>
 #   lane.name=<lane> lane.model=<model> lane.variant=<v|-> lane.agent=<agent>
 #   orchestrator.model=<provider/model|unknown>
 # Sources (local reads only, no network, no quota-meter call): queue
@@ -266,8 +265,7 @@ yaml_value_clean() {
 # queued|running|blocked|done); quota ${QUOTA_SNAPSHOT_FILE:-$STATE_ROOT/
 # quota-snapshot.tsv} per quota-meter.sh TSV (col1 ts_epoch, col4 percent),
 # stale vs QUOTA_SNAPSHOT_MAX_AGE_SEC (default 3600) as in dispatch-guard.sh;
-# endpoints OPENCODE_RUNNER_URL (default http://127.0.0.1:4096) and
-# OPENCODE_GO_USAGE_URL (default https://opencode.ai/zen/go/v1/usage);
+# endpoint OPENCODE_GO_USAGE_URL (default https://opencode.ai/zen/go/v1/usage);
 # lane vars already resolved; orchestrator from dsh/models/orchestrator.yml
 # provider/model lines. Advisory only: missing/malformed inputs degrade to
 # absent/unparsed lines and never fail dispatch (guard stays enforcement).
@@ -361,24 +359,12 @@ build_runtime_facts() {
       printf '%s\n' 'quota: unparsed' 'quota.max_percent=-' 'quota.age_sec=-' 'quota.stale=true'
     fi
   fi
-  # Endpoints (env or defaults): display is the sanitized origin only
-  # (scheme://host[:port]; userinfo/path/query/fragment stripped), and
-  # loopback compares the parsed lowercase host exactly (127.0.0.1,
-  # localhost, ::1) — a path containing a loopback string never matches.
-  local _runner _usage _loopback _runner_disp _usage_disp _runner_host _parts
-  _runner="${OPENCODE_RUNNER_URL:-http://127.0.0.1:4096}"
+  # Endpoint (env or default): display is the sanitized origin only
+  # (scheme://host[:port]; userinfo/path/query/fragment stripped).
+  local _usage _usage_disp _parts
   _usage="${OPENCODE_GO_USAGE_URL:-https://opencode.ai/zen/go/v1/usage}"
-  _loopback=false
-  _parts="$(endpoint_origin_host "$_runner")"
-  _runner_disp="${_parts%%$'\t'*}"
-  _runner_host="${_parts#*$'\t'}"
-  case "$_runner_host" in
-    127.0.0.1|localhost|::1) _loopback=true ;;
-  esac
   _parts="$(endpoint_origin_host "$_usage")"
   _usage_disp="${_parts%%$'\t'*}"
-  printf 'endpoint.runner=%s\n' "$_runner_disp"
-  printf 'endpoint.runner_loopback=%s\n' "$_loopback"
   printf 'endpoint.usage=%s\n' "$_usage_disp"
   # Resolved lane + orchestrator model.
   printf 'lane.name=%s\n' "${LANE:-unknown}"
@@ -597,7 +583,7 @@ dr_agent_ok "opencode-exec:" exec "$LANE" "$AGENT" || exit 64
 dr_model_shape_ok "opencode-exec:" exec "$LANE" "$MODEL" || exit 64
 dr_variant_hash_ok "opencode-exec:" "$VARIANT" || exit 64
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$ROOT")}"
-dr_model_provider_ok "opencode-exec:" exec "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
+dr_model_provider_ok "opencode-exec:" "$MODEL" "$CUSTOM_PROVIDERS" || exit 64
 # Incident 2026-11-19: the flagship/architect model was used for routine
 # build, config, research, and review-fix work. Guard the RESOLVED model,
 # not just the lane: --lane architect OR any resolved model matching a
@@ -623,7 +609,7 @@ dr_reason_cntrl_ok "opencode-exec:" "$ARCHITECT_REASON" || exit 64
 dr_tsv_safe_ok "opencode-exec:" "$LANE" "$MODEL" "$VARIANT" || exit 64
 NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
 dr_flagship_class_ok "opencode-exec:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
-dr_reason_presence_ok "opencode-exec:" exec "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
+dr_reason_presence_ok "opencode-exec:" "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
 # Shared dirty-lines helper (Must-fix 1): at the platform root, live
 # orchestrator state (ATTENTION.md, RISK-LOG.md) never blocks a dispatch
@@ -660,8 +646,7 @@ fi
 
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
 # scan; HIGH requires a verified --owner-confirmation GitHub reference
-# (recorded in last-run only). The remote path (remote-opencode-exec.sh)
-# runs the same classification beside its secret scan (audit-p0 G5).
+# (recorded in last-run only).
 CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
 [ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
 if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
