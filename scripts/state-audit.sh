@@ -251,7 +251,7 @@ while IFS=$'\t' read -r prefix repo ticket status enq pid pstart || [ -n "${pref
   [ -n "${prefix:-}" ] || continue
   REPO_SLUGS["$(exec_slug_of "$repo")"]=1
   REPO_SLUGS["$repo"]=1
-  qslug="$(printf '%s' "$repo" | sed 's|/|__|g')"
+  qslug="$(queue_slug "$repo")"
   REPO_SLUGS["$qslug"]=1
   case "$status" in
     queued|running|blocked) LIVE_PREFIX["$prefix"]=1 ;;
@@ -323,7 +323,7 @@ if [ -r "$CONF_FILE" ]; then
     [ -n "$sdir" ] || continue
     REPO_SLUGS["$sdir"]=1
     REPO_SLUGS["$(exec_slug_of "$sdir")"]=1
-    REPO_SLUGS["$(printf '%s' "$sdir" | sed 's|/|__|g')"]=1
+    REPO_SLUGS["$(queue_slug "$sdir")"]=1
   done < <(awk -F'|' 'NF >= 2 && $1 !~ /^[[:space:]]*#/ { d=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); if (d != "") print d }' "$CONF_FILE")
 fi
 

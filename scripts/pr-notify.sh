@@ -23,20 +23,17 @@ SHORT="${REPO##*/}"
 # receipt for this PR's branch ticket exists and its head line matches
 # the PR headRefOid, append its verdict + reviewer-model lines to the
 # context. Absent/mismatched receipt -> context unchanged. State-dir
-# resolution mirrors pr-merge.sh merge_outcomes_state_dir
-# (OPENCODE_EXEC_STATE only under ROLE_SCOPE_ALLOW_TESTS=1, else the
-# default <root>/.opencode-exec); the run-dir slug comes from
+# resolution via role-scope.sh role_state_dir (the same helper
+# pr-merge.sh merge_outcomes_state_dir wraps); the run-dir slug comes from
 # queue-lib.sh queue_slug beside this script when present (the same
 # home opencode-exec.sh uses), else the identical sed rule.
 HEAD_REF_OID="$(printf '%s' "$JSON" | jq -r '.headRefOid // empty')"
 case "$BRANCH" in
   opencode/*)
     _receipt_ticket="${BRANCH#opencode/}"
-    if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
-      _receipt_state="$OPENCODE_EXEC_STATE"
-    else
-      _receipt_state="$ROOT/.opencode-exec"
-    fi
+    # shellcheck disable=SC1091
+    . "$ROOT/scripts/role-scope.sh"
+    _receipt_state="$(role_state_dir "$ROOT/.opencode-exec")"
     # Canonical run-dir repo key (delivery-receipt.sh header rule):
     # the wrapper keys run dirs by REPO_LOG ('platform' at the
     # platform root, else the child dir path relative to the root),
