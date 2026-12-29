@@ -484,30 +484,6 @@ mkdir -p "$STATE_ROOT" || die "cannot create state root $STATE_ROOT"
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
 
-# Agent git identity + credentials: commits and pushes are the bot, never the
-# owner. Parse the 0600 bot token file as data; use an isolated gh config per ticket.
-if [ -f "$GH_AGENT_ENV" ]; then
-  load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
-  if [ -n "${GH_TOKEN:-}" ]; then
-    export GH_TOKEN
-    GH_DIR="$STATE_ROOT/$TICKET/gh"
-    mkdir -p "$GH_DIR"
-    chmod 700 "$GH_DIR"
-    export GH_CONFIG_DIR="$GH_DIR"
-    AGENT_GIT_USER="${AGENT_GIT_NAME:-${WORKSPACE_SLUG}-agent}"
-    AGENT_GIT_MAIL="${AGENT_GIT_EMAIL:-${AGENT_GIT_USER}@users.noreply.github.com}"
-    export GIT_AUTHOR_NAME="$AGENT_GIT_USER"
-    export GIT_AUTHOR_EMAIL="$AGENT_GIT_MAIL"
-    export GIT_COMMITTER_NAME="$AGENT_GIT_USER"
-    export GIT_COMMITTER_EMAIL="$AGENT_GIT_MAIL"
-    export GIT_CONFIG_COUNT=2
-    export GIT_CONFIG_KEY_0="credential.helper"
-    export GIT_CONFIG_VALUE_0="!gh auth git-credential"
-    export GIT_CONFIG_KEY_1="url.https://github.com/.insteadOf"
-    export GIT_CONFIG_VALUE_1="git@github.com:"
-  fi
-fi
-
 LANE_FILE="$ROOT/opencode/models/$LANE.json"
 [ -f "$LANE_FILE" ] || die "unknown lane: $LANE (missing $LANE_FILE)"
 
@@ -533,6 +509,32 @@ REPO_LOCK_FILE="$STATE_ROOT/repo-$(repo_slug "$REAL_DIR").lock"
 exec {REPO_LOCK_FD}>"$REPO_LOCK_FILE" || die "cannot open lock file $REPO_LOCK_FILE"
 flock -n "$REPO_LOCK_FD" \
   || die "repo busy: $REPO_LOCK_FILE is held; one executor per repo (queue via repo-queue.sh)"
+
+# Agent git identity + credentials: commits and pushes are the bot, never the
+# owner. Parse the 0600 bot token file as data; use an isolated gh config per
+# ticket. Runs only AFTER the repo lock is held, so a refused (repo-busy)
+# launch mutates no ticket state (this block creates $STATE_ROOT/<ticket>/gh).
+if [ -f "$GH_AGENT_ENV" ]; then
+  load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    export GH_TOKEN
+    GH_DIR="$STATE_ROOT/$TICKET/gh"
+    mkdir -p "$GH_DIR"
+    chmod 700 "$GH_DIR"
+    export GH_CONFIG_DIR="$GH_DIR"
+    AGENT_GIT_USER="${AGENT_GIT_NAME:-${WORKSPACE_SLUG}-agent}"
+    AGENT_GIT_MAIL="${AGENT_GIT_EMAIL:-${AGENT_GIT_USER}@users.noreply.github.com}"
+    export GIT_AUTHOR_NAME="$AGENT_GIT_USER"
+    export GIT_AUTHOR_EMAIL="$AGENT_GIT_MAIL"
+    export GIT_COMMITTER_NAME="$AGENT_GIT_USER"
+    export GIT_COMMITTER_EMAIL="$AGENT_GIT_MAIL"
+    export GIT_CONFIG_COUNT=2
+    export GIT_CONFIG_KEY_0="credential.helper"
+    export GIT_CONFIG_VALUE_0="!gh auth git-credential"
+    export GIT_CONFIG_KEY_1="url.https://github.com/.insteadOf"
+    export GIT_CONFIG_VALUE_1="git@github.com:"
+  fi
+fi
 
 AGENT="$(jq -r '.agent // "build"' "$LANE_FILE")"
 MODEL="$(jq -r '.model // empty' "$LANE_FILE")"

@@ -90,6 +90,17 @@ else
   not_ok "refused-launch-clean (refused run wrote state or logs)"
 fi
 
+# 2b. GH config setup (which creates $STATE_ROOT/<ticket>/gh) runs only
+#     AFTER repo-lock acquisition: with a GH_AGENT_ENV token fixture set, a
+#     refused same-repo launch creates NO ticket state dir.
+printf 'GH_TOKEN=test-token-for-lock-suite\n' >"$TMP/gh-agent.env"
+out="$(GH_AGENT_ENV="$TMP/gh-agent.env" bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 64 ] && grep -qF "repo busy" <<<"$out" && [ ! -d "$OPENCODE_EXEC_STATE/lock-test-1" ]; then
+  ok "refused-launch-gh-creates-no-ticket-dir (exit 64, no state)"
+else
+  not_ok "refused-launch-gh-creates-no-ticket-dir wanted exit 64 + repo busy + no ticket dir, got rc=$rc: $out"
+fi
+
 # 3. a DIFFERENT repo launches while the platform lock is held (no global cap).
 git init -q --bare "$TMP/origin-other.git"
 git init -q "$ROOT/other-repo"
@@ -125,6 +136,14 @@ if bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" >/dev/null 2>&1; then
   ok "sequential-launch (lock freed on exit)"
 else
   not_ok "sequential-launch (lock still held after exit)"
+fi
+
+# 5b. legacy cap env vars are ignored (R2): zero workers/executors still
+#     launches normally.
+if SABO_LOCAL_WORKERS=0 LOCAL_MAX_EXECUTORS=0 bash "$ROOT/scripts/opencode-exec.sh" "${ARGS[@]}" >/dev/null 2>&1; then
+  ok "legacy-cap-env-ignored (SABO_LOCAL_WORKERS=0 LOCAL_MAX_EXECUTORS=0 launches)"
+else
+  not_ok "legacy-cap-env-ignored (zero legacy cap env refused a normal launch)"
 fi
 
 # 6. no global slot lock files are ever created anymore (pattern assembled

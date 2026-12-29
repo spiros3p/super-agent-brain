@@ -83,27 +83,36 @@ acquire_lock() { # nonzero on failure; callers decide (record: WARN+0, list/clea
 prune_stale() {
   local tmp="$JOBS_FILE.prune.$$"
   local header_line
-  header_line="$(head -n 1 "$JOBS_FILE")"
+  local -a pipe_status
+  # Explicit status checks (record calls this via `|| record_warn_fail`,
+  # which suppresses set -e inside this function): on ANY failure below,
+  # rm the temp and return nonzero with the existing ledger untouched —
+  # never mv a partial/header-only temp over it.
+  header_line="$(head -n 1 "$JOBS_FILE")" || { rm -f "$tmp"; return 1; }
   # Normalize a legacy 6-column (or blank bootstrap) header to the current
   # schema under the lock; rows below may carry the trailing starttime.
   case "$header_line" in
     "$HEADER") ;;
     *) header_line="$HEADER" ;;
   esac
-  printf '%s\n' "$header_line" >"$tmp"
+  printf '%s\n' "$header_line" >"$tmp" || { rm -f "$tmp"; return 1; }
   tail -n +2 "$JOBS_FILE" | while IFS=$'\t' read -r jid ticket lane pid epoch iso pstart; do
     [ -n "${jid:-}" ] || continue
     if [ -n "${pid:-}" ] && [ "$pid" != "-" ]; then
       if job_pid_alive "$pid" "${pstart:-}"; then
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp" || exit 1
       else
         echo "orchestrator-jobs: pruned stale job_id=$jid ticket=$ticket pid=$pid" >&2
       fi
     else
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp" || exit 1
     fi
   done
-  mv "$tmp" "$JOBS_FILE" || return 1
+  pipe_status=("${PIPESTATUS[@]}")
+  if [ "${pipe_status[0]:-1}" -ne 0 ] || [ "${pipe_status[1]:-1}" -ne 0 ]; then
+    rm -f "$tmp"; return 1
+  fi
+  mv "$tmp" "$JOBS_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 active_row() {

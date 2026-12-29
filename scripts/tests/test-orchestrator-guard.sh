@@ -303,6 +303,55 @@ expect_exit "recordonly-list-still-j3" 0 pat:j3 \
 expect_exit "recordonly-clear-all-final" 0 pat:"cleared all" \
   bash "$JOBS" clear --all
 
+# 24. Ledger WRITE failures (R2 record-only): each warns on stderr, exits 0,
+#     and leaves the existing ledger byte-identical (prune_stale never mv's
+#     a partial/header-only temp over it — every check is explicit, since
+#     `prune_stale || record_warn_fail` suppresses set -e inside the fn).
+FAIL_DIR="$(mktemp -d /tmp/orchestrator-jobs-fail.XXXXXX)"
+fail_setup() { # <with-row|header-only>
+  rm -rf "$FAIL_DIR"; mkdir -p "$FAIL_DIR"
+  FAIL_FILE="$FAIL_DIR/jobs.tsv"
+  printf 'job_id\tticket\tlane\tpid\tstarted_epoch\tstarted_iso\tpid_starttime\n' >"$FAIL_FILE"
+  [ "$1" = "header-only" ] || printf 'old-1\told-1\tbuild\t-\t1\t2026-01-01T00:00:00Z\t\n' >>"$FAIL_FILE"
+  FAIL_EXPECTED="$FAIL_DIR/expected.tsv"
+  cp "$FAIL_FILE" "$FAIL_EXPECTED"
+}
+fail_assert() { # <name> <rc> <out>
+  if [ "$2" -eq 0 ] && grep -qF "WARN" <<<"$3" && diff -q "$FAIL_EXPECTED" "$FAIL_FILE" >/dev/null 2>&1; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $1 rc=$2 out=$3"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+# 24a. Unreadable ledger (chmod 000): the prune header read fails.
+fail_setup with-row
+chmod 000 "$FAIL_FILE"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-read --ticket fail-1 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 644 "$FAIL_FILE"
+fail_assert "unreadable-ledger-warn-intact" "$rc" "$out"
+# 24b. Lock-acquire failure: unwritable ledger dir, no pre-existing lock file.
+fail_setup with-row
+chmod 555 "$FAIL_DIR"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-lock --ticket fail-2 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 755 "$FAIL_DIR"
+fail_assert "lock-acquire-fail-warn-intact" "$rc" "$out"
+# 24c. Prune temp-write failure: lock file pre-exists (lock opens fine) but
+#      the read-only dir refuses the prune temp printf.
+fail_setup with-row
+: >"$FAIL_FILE.lock"; chmod 644 "$FAIL_FILE.lock"
+chmod 555 "$FAIL_DIR"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-temp --ticket fail-3 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 755 "$FAIL_DIR"
+fail_assert "prune-temp-fail-warn-intact" "$rc" "$out"
+# 24d. Append failure: umask 0777 makes prune's mv install a mode-000 ledger
+#      (header-only fixture, so the prune loop itself writes no rows), and
+#      the record append >> then fails. WARN + exit 0, header intact.
+fail_setup header-only
+out="$((umask 0777; ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-append --ticket fail-4 --lane build) 2>&1)" && rc=0 || rc=$?
+chmod 644 "$FAIL_FILE" 2>/dev/null || true
+fail_assert "append-fail-warn-intact" "$rc" "$out"
+rm -rf "$FAIL_DIR"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
