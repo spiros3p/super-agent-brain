@@ -16,7 +16,7 @@ One home for review policy. Reviewer procedure/output format: `.agents/skills/po
 
 ## Scoped review
 
-- Every review-lane task reviews against frozen mandate scope. Brief opens with anchored `Scope: <service> <file>` line + acceptance criteria (orchestrator-authored, frozen at build dispatch; builder may only propose change). `scripts/opencode-exec.sh` refuses review-lane briefs without anchored line.
+- Every review-lane task reviews against frozen mandate scope. Brief carries an anchored `Scope: <service> <file>` line anywhere + acceptance criteria (orchestrator-authored, frozen at build dispatch; builder may only propose change). `scripts/opencode-exec.sh` refuses review-lane briefs without anchored line.
 - Reviewer output contract (`Spec:` lead, finding groups, always carry `Out of scope:`/`Regressions:`, `Scope:` trailer): `.agents/skills/ponytail-review/SKILL.md` §4. Out-of-scope changes/uncaught regressions = Must fix by default.
 - Orchestrator = rollback authority: revert offending hunks only; revert whole PR only when core purpose out of scope. Post reviewer's `Scope:`/`Out of scope:`/`Regressions:` lines verbatim as one PR comment; add `Scope override: <reason>` when overriding.
 
