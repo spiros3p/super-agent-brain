@@ -18,3 +18,4 @@
 | ADR-012 | License: keep MITNC-1.0 for v0.1.0, revisit before public/hosted launch | superseded |
 | ADR-013 | dsh-superagent lineage: derived prototype, local brain, ports are copies | accepted |
 | ADR-014 | License: AGPL-3.0-only community + commercial by separate agreement | accepted |
+| ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent role sessions | accepted |
