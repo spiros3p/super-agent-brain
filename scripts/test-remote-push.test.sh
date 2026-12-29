@@ -9,7 +9,7 @@ HERE="$(dirname "$0")"
 source "$HERE/tests/remote-harness.sh"
 # Isolate dispatch-outcomes.tsv (log_outcome) from the real state dir;
 # suites that assert on state files export their own temp dir locally.
-export OPENCODE_EXEC_STATE="$(mktemp -d)"
+OPENCODE_EXEC_STATE="$(mktemp -d)"; export OPENCODE_EXEC_STATE
 
 # 31. Remote build main-dir flow: branch naming, ref default, fixed prompt,
 # path parse + verify. All offline (no runner contact).

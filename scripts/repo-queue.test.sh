@@ -242,10 +242,10 @@ _nl_raw_hash="$(sha256sum "$TMP/brief-nl.txt" | awk '{print $1}')"
 expect_pass "enqueue-brief-file-trailing-newlines" enqueue --repo svc-a --ticket hc-4 --lane build --task-class build --dir "$TMP/svc-a" --brief-file "$TMP/brief-nl.txt" --owner-confirmation "org/svc-a#1"
 if cmp -s "$TMP/brief-nl.norm" "$TMP/state/queue/svc-a__hc-4.brief" && grep -qxF -- "--owner-confirmation" "$TMP/state/queue/svc-a__hc-4.args" && grep -qxF -- "org/svc-a#1" "$TMP/state/queue/svc-a__hc-4.args"; then echo "ok: queued-brief-stored-normalized-args-round-trip"; PASS=$((PASS+1)); else echo "NOT OK: queued brief/args normalization wrong"; cat "$TMP/state/queue/svc-a__hc-4.args" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_nl_rc=0; export STUB_OC_LOGIN="test-owner" STUB_OC_TITLE=""
-export STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_norm_hash")"
+STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_norm_hash")"; export STUB_OC_BODY
 ROOT="$TMP" OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/svc-a#1" "org/svc-a" hc-4 "$_nl_norm_hash" >/dev/null 2>"$TMP/oc-nl.err" || oc_nl_rc=$?
 if [ "$oc_nl_rc" -eq 0 ] && [ "$_nl_norm_hash" != "$_nl_raw_hash" ]; then echo "ok: queued-canonical-hash-accepted"; PASS=$((PASS+1)); else echo "NOT OK: queued-canonical-hash rc=$oc_nl_rc err:"; cat "$TMP/oc-nl.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-oc_nl_rc=0; export STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_raw_hash")"
+oc_nl_rc=0; STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_raw_hash")"; export STUB_OC_BODY
 ROOT="$TMP" OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/svc-a#1" "org/svc-a" hc-4 "$_nl_norm_hash" >/dev/null 2>"$TMP/oc-nl-raw.err" || oc_nl_rc=$?
 export STUB_OC_BODY=""
 if [ "$oc_nl_rc" -ne 0 ] && grep -qF "missing required approval phrase" "$TMP/oc-nl-raw.err"; then echo "ok: queued-raw-bytes-hash-refused"; PASS=$((PASS+1)); else echo "NOT OK: queued-raw-bytes-hash rc=$oc_nl_rc err:"; cat "$TMP/oc-nl-raw.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
