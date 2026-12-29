@@ -222,7 +222,7 @@ rc=0; out="$(bash "$HERE/audit-lane-dispatch.sh" "$TMP/scan/dispatch-log.tsv" 2>
 
 # --- local writer integration (minimal exec harness, stub opencode) ----------
 ROOT="$TMP/lroot"; mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"
-for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh conf-lib.sh dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh; do
+for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh conf-lib.sh dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh; do
   cp "$HERE/$f" "$ROOT/scripts/$f"
 done
 chmod +x "$ROOT/scripts/"*.sh

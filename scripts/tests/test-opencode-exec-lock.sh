@@ -28,6 +28,7 @@ cp "$HERE/owner-confirm.sh" "$ROOT/scripts/owner-confirm.sh"
 cp "$HERE/scripted-commit.sh" "$ROOT/scripts/scripted-commit.sh"
 cp "$HERE/env-lib.sh" "$ROOT/scripts/env-lib.sh"
 cp "$HERE/ledger-lib.sh" "$ROOT/scripts/ledger-lib.sh"
+cp "$HERE/queue-lib.sh" "$ROOT/scripts/queue-lib.sh"
 chmod +x "$ROOT/scripts/"*.sh
 cp "$REAL_ROOT/opencode/models/build.json" "$ROOT/opencode/models/build.json"
 printf '# WORKSPACE_SLUG=test-workspace\nother-repo|git@example.com:org/other-repo.git\n' >"$ROOT/scripts/workspace.conf"
