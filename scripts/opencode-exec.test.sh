@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/delivery-receipt.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -2623,6 +2623,23 @@ if awk -F'\t' -v t="t-s3-asrun-unk" '$2==t && $7=="unknown" {found=1} END {exit 
   echo "ok: s3-asrun-nodb-sidecar-unknown-row"; PASS=$((PASS+1))
 else
   echo "NOT OK: s3 asrun unknown sidecar row missing:"; cat "$TMP/state/review-model-checks.tsv" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# S4 receipt: built post-as-run into the run dir, head-bound. The ok
+# run's receipt carries state verified; the nodb run's receipt names
+# the model state not checked (outcome ok, no DB evidence).
+if [ -f "$TMP/state/runs/svc-a__t-s3-asrun/receipt.md" ] \
+    && grep -qF "head: $_s3_fixture_head" "$TMP/state/runs/svc-a__t-s3-asrun/receipt.md" \
+    && grep -qF "verdict: ok" "$TMP/state/runs/svc-a__t-s3-asrun/receipt.md" \
+    && grep -qF "state verified" "$TMP/state/runs/svc-a__t-s3-asrun/receipt.md"; then
+  echo "ok: s4-receipt-built-in-run-dir-verified"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s4 receipt for t-s3-asrun missing/wrong:"; cat "$TMP/state/runs/svc-a__t-s3-asrun/receipt.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -f "$TMP/state/runs/svc-a__t-s3-asrun-unk/receipt.md" ] \
+    && grep -qF "state not checked" "$TMP/state/runs/svc-a__t-s3-asrun-unk/receipt.md"; then
+  echo "ok: s4-receipt-nodb-model-not-checked"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s4 receipt for t-s3-asrun-unk missing/wrong:"; cat "$TMP/state/runs/svc-a__t-s3-asrun-unk/receipt.md" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s3-asrun-unk >/dev/null 2>&1 || true

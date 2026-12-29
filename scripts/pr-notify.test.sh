@@ -10,6 +10,7 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/bin"
 cp "$HERE/pr-notify.sh" "$TMP/scripts/pr-notify.sh"
+cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
 cat >"$TMP/scripts/ticket.py" <<'EOF'
 import os, sys
 with open(os.environ["PN_TICKET_LOG"], "a", encoding="utf-8") as f:
@@ -44,7 +45,7 @@ bash "$TMP/scripts/pr-notify.sh" owner/repo 42 "what changed" >"$TMP/open.out" 2
 eq "open-exit" "$rc" "0"
 eq "open-gh-agent-calls" "$(wc -l <"$PN_GH_LOG" | tr -d ' ')" "1"
 case "$(cat "$PN_GH_LOG")" in
-  *"pr view 42 --repo owner/repo --json url,title,headRefName,state"*) ok "open-gh-agent-args" ;;
+  *"pr view 42 --repo owner/repo --json url,title,headRefName,state,headRefOid"*) ok "open-gh-agent-args" ;;
   *) bad "open-gh-agent-args: $(cat "$PN_GH_LOG")" ;;
 esac
 if grep -qF -- "['pr', '--repo', 'repo', '--number', '42', '--title', 'Fix stuff', '--url', 'https://example.invalid/pr/42', '--branch', 'opencode/t1', '--context', 'what changed']" "$PN_TICKET_LOG"; then
@@ -77,10 +78,42 @@ rc=0
 eq "default-exit" "$rc" "0"
 eq "default-gh-agent-calls" "$(wc -l <"$PN_GH_LOG" | tr -d ' ')" "1"
 case "$(cat "$PN_GH_LOG")" in
-  *"pr view 44 --repo owner/repo --json url,title,headRefName,state"*) ok "default-gh-agent-args" ;;
+  *"pr view 44 --repo owner/repo --json url,title,headRefName,state,headRefOid"*) ok "default-gh-agent-args" ;;
   *) bad "default-gh-agent-args: $(cat "$PN_GH_LOG")" ;;
 esac
 if grep -qF -- "'--number', '44'" "$PN_TICKET_LOG"; then ok "default-ticket-call"; else bad "default-ticket-call"; fi
+
+# 4. S4 receipt consumption: matching head -> verdict+reviewer lines
+# appended to context; mismatched head -> context unchanged.
+mkdir -p "$TMP/state/runs/owner__repo__t1"
+{
+  printf '# Delivery receipt — t1\n'
+  printf 'repo: owner/repo\n'
+  printf 'head: abc123head\n'
+  printf 'ticket: t1\n'
+  printf 'verdict: ok\n'
+  printf 'reviewer model: prov/mod (as-run prov/mod, state verified)\n'
+} >"$TMP/state/runs/owner__repo__t1/receipt.md"
+export PN_GH_JSON='{"url":"https://example.invalid/pr/45","title":"Receipt match","headRefName":"opencode/t1","state":"OPEN","headRefOid":"abc123head"}'
+: >"$PN_GH_LOG"; : >"$PN_TICKET_LOG"
+rc=0
+ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/pr-notify.sh" owner/repo 45 "receipt ctx" >"$TMP/receipt.out" 2>"$TMP/receipt.err" || rc=$?
+eq "receipt-match-exit" "$rc" "0"
+if grep -qF -- "'--context', 'receipt ctx; verdict: ok; reviewer model: prov/mod (as-run prov/mod, state verified)'" "$PN_TICKET_LOG"; then
+  ok "receipt-match-context-gains-verdict"
+else
+  bad "receipt-match-context-gains-verdict: $(cat "$PN_TICKET_LOG")"
+fi
+export PN_GH_JSON='{"url":"https://example.invalid/pr/46","title":"Receipt mismatch","headRefName":"opencode/t1","state":"OPEN","headRefOid":"different999"}'
+: >"$PN_GH_LOG"; : >"$PN_TICKET_LOG"
+rc=0
+ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/pr-notify.sh" owner/repo 46 "receipt ctx" >"$TMP/receipt2.out" 2>"$TMP/receipt2.err" || rc=$?
+eq "receipt-mismatch-exit" "$rc" "0"
+if grep -qF -- "'--context', 'receipt ctx'" "$PN_TICKET_LOG" && ! grep -qF "verdict: ok" "$PN_TICKET_LOG"; then
+  ok "receipt-mismatch-context-unchanged"
+else
+  bad "receipt-mismatch-context-unchanged: $(cat "$PN_TICKET_LOG")"
+fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
