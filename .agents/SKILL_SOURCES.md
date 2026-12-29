@@ -25,7 +25,7 @@ Every skill under `.agents/skills/` has a row here: upstream repo + pulled commi
 
 ## Selection notes
 
-- Repo license now AGPL-3.0-only (`LICENSE`, `DECISIONS/ADR-014-license-agpl-commercial.md`): vendored MIT/Apache-2.0 skills below remain compatible downstream (permissive → AGPL one-way); upstream license notices retained in skill dirs where vendored.
+- Repo license now AGPL-3.0-only (`LICENSE`, `DECISIONS/ADR-014-license-agpl-commercial.md`): vendored MIT/Apache-2.0 skills below remain compatible downstream (permissive → AGPL one-way); upstream license notices are in skill dirs where a license copy is vendored, and in root `NOTICE` attribution for the rest.
 - Never vendor license-incompatible skills: verify permissive license at pull time or drop, re-pick. Drop `accessibility-engineering` in selection; not vendored.
 - Deferred, not vendored yet:
   - SEO skills: after lifecycle SEO checklist lands.
