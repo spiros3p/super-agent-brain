@@ -4,6 +4,19 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- Reviewer lockdown + verdict gate + owner-confirmation binding (sonnet-phase1 S1–S5, responses to the Sonnet 5.6 audit at v0.3.0, adversarially challenged): plan lanes are now technically read-only in local exec — injected deny config (shell/edit/grep denied, env-file reads denied, read/glob/skill/question + webfetch/websearch allowed), `--standalone` private server per spawn so a reused background service cannot skip the lockdown, `GH_TOKEN` stripped from all model children, and a content-digest integrity check (HEAD + tracked diff + untracked contents incl. symlinks) that fails any plan run modifying the checkout. Review verdicts are machine-read: final line must be exactly `SABO_RESULT status=approved|rejected head=<sha>` bound to completion HEAD (latest verdict wins at merge; rejected/missing/mismatched refuses). Every local and remote run appends a `dispatch-outcomes.tsv` row with the final wrapper rc; smoke `--batch` and governor merge/transport now consume rc=0 outcome rows instead of pre-run log lines (pre-S2 smoke log rows no longer unlock `--batch` — rerun smoke). Named required CI contexts via `PR_MERGE_REQUIRED_CHECKS` (non-empty env wins, empty env falls back to `workspace.conf`; unset+empty conf = legacy any-green). HIGH-risk owner confirmation now binds the configured `OWNER_CONFIRM_USER` login + exact `SABO-APPROVE ticket=<t> brief-sha256=<hex>` phrase (canonical hash = brief minus trailing newlines; unset owner refuses fail-closed — set `OWNER_CONFIRM_USER` in `scripts/workspace.conf` before high-risk dispatches).
+- Cheap-batch hardening: brief byte guard (100000) + Scope herestring (SIGPIPE fix); secret scanner bearer-prose false-positive tightened + `db_dsn_password` DSN pattern (incl. mongodb+srv / username-less forms); risk HIGH patterns for `DROP DATABASE|SCHEMA` and `terraform|tofu destroy`; `doctor` tiered deps (FAIL flock/pgrep/free, WARN supervisorctl/setsid/gitleaks/curl); pump infra failures exit 1 and quota snapshot auto-refresh (fail-open); lock FDs closed in model children; `pr-merge` state-env honored only under test flag; `init` scaffolds `.opencode-scope.json` per child repo and its ruleset template protects `main`+`dev`.
+- License recognition groundwork: `LICENSE` is now pure verbatim AGPL-3.0 text with copyright/SPDX moved to new root `NOTICE` (incl. vendored-skill attribution); ADR-014 clean-room gap corrected (landed pre-v0.4.0; eval #3 + lawyer review residuals noted); ROUTING verified-minimal profile honesty note (endpoint-verification only, not diversity-compliant).
+
+### Changed (breaking, pre-1.0)
+
+- Owner confirmation requires `OWNER_CONFIRM_USER` configured + owner-authored bound phrase; old existence-only references refuse.
+- `--batch` smoke evidence and governor merge/target evidence now require post-run outcome rows (see Added).
+
 ## [0.4.1] - 2026-12-28
 
 ### Changed
