@@ -51,21 +51,24 @@ printf 'env lane=%s role=%s agent=%s\n' "${OPENCODE_LANE:-}" "${OPENCODE_ROLE:-}
 if [ -n "${GH_TOKEN:-}" ]; then printf 'env_gh_token=present\n' >>"${STUB_LOG:?missing STUB_LOG}"; else printf 'env_gh_token=absent\n' >>"${STUB_LOG:?missing STUB_LOG}"; fi
 printf 'env_config=%s\n' "${OPENCODE_CONFIG_CONTENT:-ABSENT}" >>"${STUB_LOG:?missing STUB_LOG}"
 # S3 fd-close probe: the model child must inherit NO wrapper lock fd
-# (LOCAL_LOCK_FD/REPO_LOCK_FD closed at spawn), while the wrapper keeps
-# holding the slot lock (flock -n new-open probe stays held by wrapper).
+# (REPO_LOCK_FD closed at spawn), while the wrapper keeps holding the
+# per-repo lock (flock -n new-open probe on repo-*.lock stays held).
 for _lfd in /proc/self/fd/*; do
   _ltgt="$(readlink "$_lfd" 2>/dev/null || true)"
   case "$_ltgt" in
-    *local-slot-*.lock|*repo-*.lock) printf 'lockfd-inherited=%s\n' "$_ltgt" >>"${STUB_LOG:?missing STUB_LOG}" ;;
+    *repo-*.lock) printf 'lockfd-inherited=%s\n' "$_ltgt" >>"${STUB_LOG:?missing STUB_LOG}" ;;
   esac
 done
 printf 'lockfd-probe-done\n' >>"${STUB_LOG:?missing STUB_LOG}"
-if [ -n "${OPENCODE_EXEC_STATE:-}" ] && [ -f "$OPENCODE_EXEC_STATE/local-slot-1.lock" ]; then
-  if flock -n "$OPENCODE_EXEC_STATE/local-slot-1.lock" true 2>/dev/null; then
-    printf 'lockprobe slot=free\n' >>"${STUB_LOG:?missing STUB_LOG}"
-  else
-    printf 'lockprobe slot=held\n' >>"${STUB_LOG:?missing STUB_LOG}"
-  fi
+_repo_probe=""
+if [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
+  for _rl in "$OPENCODE_EXEC_STATE"/repo-*.lock; do
+    [ -e "$_rl" ] || continue
+    if flock -n "$_rl" true 2>/dev/null; then [ "$_repo_probe" = "held" ] || _repo_probe="free"; else _repo_probe="held"; fi
+  done
+fi
+if [ -n "$_repo_probe" ]; then
+  printf 'lockprobe repo=%s\n' "$_repo_probe" >>"${STUB_LOG:?missing STUB_LOG}"
 fi
 # S2: review lanes must end output with the verdict marker (last
 # non-empty line, head = current HEAD); other lanes print no marker.
@@ -458,15 +461,15 @@ unset _LONG_PAD _EXACT_PAD _PAY_PREFIX
 
 # (k4) S3 FD close at spawn: the opencode child inherits no wrapper lock
 # fd (stub /proc/self/fd probe finds none), while the wrapper keeps the
-# slot lock for the whole run (flock -n new-open probe = held by
+# repo lock for the whole run (flock -n new-open probe = held by
 # wrapper). A flock-free probe from the child cannot succeed while the
 # wrapper holds its fd, so child-freedom is asserted as fd absence.
 : >"$STUB_LOG"
 run_exec "fd-close-child" --lane build --ticket t-fdclose --dir "$SVC" --task-class build -- "fd close check"
 grep -qF "lockfd-probe-done" "$STUB_LOG" || { echo "NOT OK: fd probe never ran"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -qF "lockfd-inherited=" "$STUB_LOG"; then echo "NOT OK: child inherited wrapper lock fd:"; grep -F "lockfd-inherited=" "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: child-fd-close-no-lockfd"; PASS=$((PASS+1)); fi
-grep -qF "lockprobe slot=held" "$STUB_LOG" || { echo "NOT OK: wrapper slot lock not held during run (want held):"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if grep -qF "lockprobe slot=held" "$STUB_LOG"; then echo "ok: wrapper-keeps-slot-lock"; PASS=$((PASS+1)); fi
+grep -qF "lockprobe repo=held" "$STUB_LOG" || { echo "NOT OK: wrapper repo lock not held during run (want held):"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "lockprobe repo=held" "$STUB_LOG"; then echo "ok: wrapper-keeps-repo-lock"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-fdclose >/dev/null 2>&1 || true
 
@@ -2063,7 +2066,7 @@ fi
 git -C "$SVC" branch -D opencode/t-s2-crlf >/dev/null 2>&1 || true
 # Capture pipeline closes lock FDs for BOTH stages: PATH-shimmed tee and
 # stub opencode each record /proc/self/fd symlink targets; neither may
-# point at a local-slot/repo lockfile (orphaned tee must not wedge locks).
+# point at a repo lockfile (orphaned tee must not wedge locks).
 cat >"$TMP/stub-s2-fdprobe.sh" <<'EOF'
 #!/usr/bin/env bash
 for _ofd in /proc/self/fd/*; do printf '%s\n' "$(readlink "$_ofd" 2>/dev/null || true)" >>"${OPENCODE_FD_LOG:?missing OPENCODE_FD_LOG}"; done
@@ -2084,8 +2087,8 @@ s2_run stub-s2-fdprobe.sh t-s2-fdprobe
 export PATH="$_open_path"; unset TEE_FD_LOG OPENCODE_FD_LOG REAL_TEE
 if [ "$s2_rc" -eq 0 ] && [ "$(s2_outcome t-s2-fdprobe)" = "ok" ] \
     && [ -s "$TMP/opencode-fd.log" ] && [ -s "$TMP/tee-fd.log" ] \
-    && ! grep -qE 'local-slot-[^/]*\.lock|repo-[^/]*\.lock' "$TMP/opencode-fd.log" \
-    && ! grep -qE 'local-slot-[^/]*\.lock|repo-[^/]*\.lock' "$TMP/tee-fd.log"; then
+    && ! grep -qE 'repo-[^/]*\.lock' "$TMP/opencode-fd.log" \
+    && ! grep -qE 'repo-[^/]*\.lock' "$TMP/tee-fd.log"; then
   echo "ok: s2-capture-lock-fds-closed-both-stages"; PASS=$((PASS+1))
 else
   echo "NOT OK: s2-fdprobe rc=$s2_rc outcome=[$(s2_outcome t-s2-fdprobe)] opencode-fd:"; cat "$TMP/opencode-fd.log" 2>/dev/null; echo "tee-fd:"; cat "$TMP/tee-fd.log" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))

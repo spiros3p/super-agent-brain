@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/orchestrator-governor.sh and scripts/orchestrator-jobs.sh.
-# Covers: task denied, merge allowed, second local denied, owner-only denied.
+# Covers: task denied, merge allowed, record-only ledger (no cap), owner-only denied.
 # No network, no runner. Job state isolated via ORCHESTRATOR_JOBS_FILE.
 set -euo pipefail
 
@@ -164,24 +164,24 @@ expect_exit "ticket-newline" 64 pat:kebab-case \
 # 10. first local records.
 expect_exit "first-record" 0 pat:recorded \
   bash "$JOBS" record --job-id job-1 --ticket alpha-1 --lane build
-# 11. second local denied while first active (exit 64).
-expect_exit "second-local-denied" 64 pat:"second local denied" \
+# 11. record-only (R2): a second concurrent record is OK (no cap refusal).
+expect_exit "second-record-ok" 0 pat:recorded \
   bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
 # 12. list shows the first job.
 expect_exit "list-shows-first" 0 pat:job-1 \
   bash "$JOBS" list
-# 13. watchdog clears, slot frees, second records.
+# 13. watchdog clears one job; the other stays recorded.
 expect_exit "clear-first" 0 pat:cleared \
   bash "$JOBS" clear --job-id job-1
-expect_exit "second-records-after-clear" 0 pat:recorded \
-  bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
+expect_exit "list-shows-second" 0 pat:job-2 \
+  bash "$JOBS" list
 # 14. same job-id re-record is idempotent.
 expect_exit "idempotent-rerecord" 0 \
   bash "$JOBS" record --job-id job-2 --ticket beta-2 --lane build
 # 15. clear unknown job fails.
 expect_exit "clear-unknown" 1 pat:"no such job_id" \
   bash "$JOBS" clear --job-id nope
-# 16. release ticket with dots records (clear slot first).
+# 16. release ticket with dots records (clear job first).
 expect_exit "clear-job2" 0 pat:cleared \
   bash "$JOBS" clear --job-id job-2
 expect_exit "release-ticket-record" 0 pat:recorded \
@@ -212,15 +212,16 @@ expect_exit "clear-live-by-id" 0 pat:cleared \
 expect_exit "clear-all-empty-ok" 0 pat:"cleared all" \
   bash "$JOBS" clear --all
 
-# 19. concurrent records: exactly one wins under the ledger lock.
+# 19. concurrent records (record-only, R2): BOTH win under the ledger lock,
+#     both rows land exactly once (no cap refusal, no lost/duplicated row).
 bash "$JOBS" record --job-id race-a --ticket race-a --lane build >/dev/null 2>&1 & ra=$!
 bash "$JOBS" record --job-id race-b --ticket race-b --lane build >/dev/null 2>&1 & rb=$!
 ca=0; cb=0; wait "$ra" || ca=$?; wait "$rb" || cb=$?
-race_wins=0; [ "$ca" -eq 0 ] && race_wins=$((race_wins+1)); [ "$cb" -eq 0 ] && race_wins=$((race_wins+1))
-if [ "$race_wins" -eq 1 ]; then
-  echo "ok: concurrent-record-one-wins"; PASS=$((PASS+1))
+race_rows="$(bash "$JOBS" list 2>/dev/null | awk -F'\t' '$1=="race-a" || $1=="race-b" { n++ } END { print n+0 }')"
+if [ "$ca" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$race_rows" = "2" ]; then
+  echo "ok: concurrent-records-both-recorded"; PASS=$((PASS+1))
 else
-  echo "NOT OK: concurrent records ca=$ca cb=$cb want exactly one win"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: concurrent records ca=$ca cb=$cb rows=$race_rows want both win + 2 rows"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 bash "$JOBS" clear --job-id race-a >/dev/null 2>&1 || true
 bash "$JOBS" clear --job-id race-b >/dev/null 2>&1 || true
@@ -261,46 +262,95 @@ else
   echo "skip: zombie pruned (no python3)"
 fi
 
-# 22. missing ledger: concurrent first records leave header + exactly one
-#     row (audit3 #6: header written under the lock, never truncating).
+# 22. missing ledger: concurrent first records leave exactly one header +
+#     both rows (audit3 #6: header written under the lock, never truncating;
+#     record-only R2: neither record is refused).
 miss_file="$(mktemp -u /tmp/orchestrator-jobs-missing.XXXXXX.tsv)"
 rm -f "$miss_file"
 ( ORCHESTRATOR_JOBS_FILE="$miss_file" bash "$JOBS" record --job-id conc-a --ticket conc-1 --lane build >/dev/null 2>&1 ) & ma=$!
 ( ORCHESTRATOR_JOBS_FILE="$miss_file" bash "$JOBS" record --job-id conc-b --ticket conc-2 --lane build >/dev/null 2>&1 ) & mb=$!
 wait "$ma" || true; wait "$mb" || true
 if [ -f "$miss_file" ] \
-  && [ "$(wc -l <"$miss_file")" = "2" ] \
+  && [ "$(wc -l <"$miss_file")" = "3" ] \
   && head -n 1 "$miss_file" | grep -q '^job_id' \
-  && [ "$(awk -F'\t' '$1=="conc-a" || $1=="conc-b" { n++ } END { print n+0 }' "$miss_file")" = "1" ]; then
+  && [ "$(awk -F'\t' '$1=="conc-a" || $1=="conc-b" { n++ } END { print n+0 }' "$miss_file")" = "2" ]; then
   echo "ok: concurrent-first-record-header-safe"; PASS=$((PASS+1))
 else
   echo "NOT OK: concurrent first records corrupted missing ledger:"; cat "$miss_file" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 rm -f "$miss_file"
 
-# 23. Cap N=2 idempotent re-record (audit-p0 B3 review Should-fix): with
-# j1+j2 active at cap 2, re-recording j2 (not the first row) is idempotent
-# exit 0, while a new j3 hits the cap refusal.
-expect_exit "cap2-clear-all" 0 pat:"cleared all" \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
-expect_exit "cap2-record-j1" 0 pat:recorded \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j1 --ticket cap2-1 --lane build
-expect_exit "cap2-record-j2" 0 pat:recorded \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
-expect_exit "cap2-rerecord-j2-idempotent" 0 pat:idempotent \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j2 --ticket cap2-2 --lane build
-expect_exit "cap2-record-j3-refused" 64 pat:"cap reached" \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
-expect_exit "cap2-list-shows-j1" 0 pat:j1 \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
-expect_exit "cap2-list-shows-j2" 0 pat:j2 \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" list
-expect_exit "cap2-clear-j2" 0 pat:cleared \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --job-id j2
-expect_exit "cap2-record-j3-after-clear" 0 pat:recorded \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" record --job-id j3 --ticket cap2-3 --lane build
-expect_exit "cap2-clear-all-final" 0 pat:"cleared all" \
-  env SABO_LOCAL_WORKERS=2 bash "$JOBS" clear --all
+# 23. Record-only beyond any former cap (R2): j1+j2+j3 all record ok,
+#     re-recording j2 is idempotent, list shows all, clear frees by id/all.
+expect_exit "recordonly-clear-all" 0 pat:"cleared all" \
+  bash "$JOBS" clear --all
+expect_exit "recordonly-record-j1" 0 pat:recorded \
+  bash "$JOBS" record --job-id j1 --ticket ro-1 --lane build
+expect_exit "recordonly-record-j2" 0 pat:recorded \
+  bash "$JOBS" record --job-id j2 --ticket ro-2 --lane build
+expect_exit "recordonly-rerecord-j2-idempotent" 0 pat:idempotent \
+  bash "$JOBS" record --job-id j2 --ticket ro-2 --lane build
+expect_exit "recordonly-record-j3-ok" 0 pat:recorded \
+  bash "$JOBS" record --job-id j3 --ticket ro-3 --lane build
+expect_exit "recordonly-list-shows-j1" 0 pat:j1 \
+  bash "$JOBS" list
+expect_exit "recordonly-list-shows-j3" 0 pat:j3 \
+  bash "$JOBS" list
+expect_exit "recordonly-clear-j2" 0 pat:cleared \
+  bash "$JOBS" clear --job-id j2
+expect_exit "recordonly-list-still-j3" 0 pat:j3 \
+  bash "$JOBS" list
+expect_exit "recordonly-clear-all-final" 0 pat:"cleared all" \
+  bash "$JOBS" clear --all
+
+# 24. Ledger WRITE failures (R2 record-only): each warns on stderr, exits 0,
+#     and leaves the existing ledger byte-identical (prune_stale never mv's
+#     a partial/header-only temp over it — every check is explicit, since
+#     `prune_stale || record_warn_fail` suppresses set -e inside the fn).
+FAIL_DIR="$(mktemp -d /tmp/orchestrator-jobs-fail.XXXXXX)"
+fail_setup() { # <with-row|header-only>
+  rm -rf "$FAIL_DIR"; mkdir -p "$FAIL_DIR"
+  FAIL_FILE="$FAIL_DIR/jobs.tsv"
+  printf 'job_id\tticket\tlane\tpid\tstarted_epoch\tstarted_iso\tpid_starttime\n' >"$FAIL_FILE"
+  [ "$1" = "header-only" ] || printf 'old-1\told-1\tbuild\t-\t1\t2026-01-01T00:00:00Z\t\n' >>"$FAIL_FILE"
+  FAIL_EXPECTED="$FAIL_DIR/expected.tsv"
+  cp "$FAIL_FILE" "$FAIL_EXPECTED"
+}
+fail_assert() { # <name> <rc> <out>
+  if [ "$2" -eq 0 ] && grep -qF "WARN" <<<"$3" && diff -q "$FAIL_EXPECTED" "$FAIL_FILE" >/dev/null 2>&1; then
+    echo "ok: $1"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: $1 rc=$2 out=$3"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+}
+# 24a. Unreadable ledger (chmod 000): the prune header read fails.
+fail_setup with-row
+chmod 000 "$FAIL_FILE"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-read --ticket fail-1 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 644 "$FAIL_FILE"
+fail_assert "unreadable-ledger-warn-intact" "$rc" "$out"
+# 24b. Lock-acquire failure: unwritable ledger dir, no pre-existing lock file.
+fail_setup with-row
+chmod 555 "$FAIL_DIR"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-lock --ticket fail-2 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 755 "$FAIL_DIR"
+fail_assert "lock-acquire-fail-warn-intact" "$rc" "$out"
+# 24c. Prune temp-write failure: lock file pre-exists (lock opens fine) but
+#      the read-only dir refuses the prune temp printf.
+fail_setup with-row
+: >"$FAIL_FILE.lock"; chmod 644 "$FAIL_FILE.lock"
+chmod 555 "$FAIL_DIR"
+out="$(ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-temp --ticket fail-3 --lane build 2>&1)" && rc=0 || rc=$?
+chmod 755 "$FAIL_DIR"
+fail_assert "prune-temp-fail-warn-intact" "$rc" "$out"
+# 24d. Append failure: umask 0777 makes prune's mv install a mode-000 ledger
+#      (header-only fixture, so the prune loop itself writes no rows), and
+#      the record append >> then fails. WARN + exit 0, header intact.
+fail_setup header-only
+out="$((umask 0777; ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --job-id fail-append --ticket fail-4 --lane build) 2>&1)" && rc=0 || rc=$?
+chmod 644 "$FAIL_FILE" 2>/dev/null || true
+fail_assert "append-fail-warn-intact" "$rc" "$out"
+rm -rf "$FAIL_DIR"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

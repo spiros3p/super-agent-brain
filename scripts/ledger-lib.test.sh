@@ -286,8 +286,46 @@ else
   not_ok "absent-sqlite-simulation-available"
 fi
 
+# --- ledger_append_locked concurrent-append test (R2) --------------------------
+# Parallel appenders racing on a FRESH file: exactly one header, exact row
+# count, every row intact (3 tab fields, no interleave).
+mkdir -p "$TMP/concappend"
+CONC_FILE="$TMP/concappend/outcomes.tsv"
+cat >"$TMP/concappend/worker.sh" <<'EOF'
+#!/usr/bin/env bash
+# $1=lib $2=file $3=worker-id $4=rows-per-worker
+. "$1" || exit 1
+_w="$3"; _n="$4"; _i=0
+while [ "$_i" -lt "$_n" ]; do
+  ledger_append_locked "$2" "$(printf 'ts_epoch\tticket\trow')" \
+    "1700000000" "ticket-$_w-$_i" "w${_w}r${_i}" || exit 1
+  _i=$((_i + 1))
+done
+EOF
+CONC_WORKERS=6; CONC_ROWS=5
+_conc_pids=""
+_wi=0
+while [ "$_wi" -lt "$CONC_WORKERS" ]; do
+  bash "$TMP/concappend/worker.sh" "$HERE/ledger-lib.sh" "$CONC_FILE" "$_wi" "$CONC_ROWS" &
+  _conc_pids="$_conc_pids $!"
+  _wi=$((_wi + 1))
+done
+_conc_rc=0
+for _p in $_conc_pids; do wait "$_p" || _conc_rc=1; done
+check_rc "concappend-workers-exit0" "$_conc_rc" "0"
+_conc_hdr="$(grep -cF "$(printf 'ts_epoch\tticket\trow')" "$CONC_FILE" 2>/dev/null || true)"
+_conc_lines="$(wc -l <"$CONC_FILE" 2>/dev/null || true)"
+_conc_want=$((1 + CONC_WORKERS * CONC_ROWS))
+if [ "$_conc_hdr" = "1" ] && [ "$_conc_lines" = "$_conc_want" ] \
+  && awk -F'\t' 'NR > 1 { if (NF != 3 || $2 !~ /^ticket-[0-9]+-[0-9]+$/) bad = 1; seen[$2]++ } END { for (k in seen) if (seen[k] != 1) bad = 1; exit bad }' "$CONC_FILE"; then
+  ok "concappend-one-header-exact-rows-no-interleave"
+else
+  not_ok "concappend-one-header-exact-rows-no-interleave (hdr=$_conc_hdr lines=$_conc_lines want=$_conc_want)"
+  cat "$CONC_FILE" 2>/dev/null
+fi
+
 # --- lock-FD inheritance kill tests -------------------------------------------
-# Parent holds every lock (repo/local + ledger) and spawns
+# Parent holds every lock (repo + ledger) and spawns
 # a slow external child (gzip during rotation, sqlite3 during
 # indexing, sed via the sql-escape substitution, dirname via the db
 # path substitution). SIGKILL the parent while the child sleeps: every
@@ -300,7 +338,6 @@ cat >"$TMP/killtest/parent.sh" <<'EOF'
 # $1 = gzip|sqlite3|sed|dirname, $2 = logfile, $3 = other-locks dir
 . "$KILL_LIB"
 exec {REPO_LOCK_FD}>"$3/repo.lock"; ( flock "$REPO_LOCK_FD" ) || exit 1
-exec {LOCAL_LOCK_FD}>"$3/local.lock"; ( flock "$LOCAL_LOCK_FD" ) || exit 1
 ledger_lock_acquire "$2" || exit 1
 if [ "$1" = "gzip" ]; then
   _hdr="$( ledger_close_lock_fds; printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk')"
