@@ -187,10 +187,11 @@ print(b if isinstance(b, str) else "")
   return 0
 }
 
-# Consumption ledger (ADR-017): one approval comment authorizes exactly
-# one dispatch. The key is the canonical GitHub API path of the
-# approved object, so the same comment reached via URL or shorthand
-# is one key.
+# Consumption ledger (ADR-017): one approval authorizes exactly one
+# dispatch. The key is the canonical GitHub API path of the approved
+# OBJECT — comment-URL form keys repos/<o>/<r>/issues/comments/<cid>,
+# shorthand keys repos/<o>/<r>/issues/<n>: different objects, different
+# keys, consumption is per-key.
 owner_confirm_key() { # <reference>: print canonical API-path key; rc1 bad format (no network)
   local _ref="${1:-}" _o="" _r=""
   if [[ "$_ref" =~ ^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)$ ]]; then

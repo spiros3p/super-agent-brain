@@ -15,9 +15,9 @@ steps keep exec edits small.
 - 1.2 splits: unverified rows (S1) before acceptance leaves; leaves only if redesigned
   (post-scripted-commit/pre-restore, tip-before plumbed) — default: drop leaves that
   duplicate pump critics / pr-merge scope authority, decide in S1 ADR.
-- 1.5 approval: head = existing branch tip or base commit for new branches; reference
-  key = immutable comment ID/URL; consume on successful dispatch (flock ledger);
-  ADR before code (S5).
+- 1.5 approval (as landed, ADR-017): head = dispatch-dir HEAD at verify time;
+  reference key = canonical API path of the approved object (comment vs issue
+  are distinct keys); consume pre-spawn under flock (replay refuses).
 - 1.1 trust text names wrapper-injected blocks (sync preamble/footer) as trusted orders;
   repo/third-party text fenced as data; validation pre-preamble; BRIEF_SHA256 unchanged.
 - 2.2/3.x/4.x items deferred; P3.1 merges brief-format work with 1.1 learnings later.
