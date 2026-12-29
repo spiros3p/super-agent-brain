@@ -115,10 +115,17 @@ options:
                           the reference must be authored by the configured
                           OWNER_CONFIRM_USER (scripts/workspace.conf) and
                           contain the exact approval phrase binding ticket +
-                          brief sha256 (sha256 of the brief text after --
-                          with ALL trailing newlines stripped,
-                          printf '%s' "$(cat brief-file)" | sha256sum);
-                          free text refused;
+                          brief sha256 + head (sha256 of the brief text
+                          after -- with ALL trailing newlines stripped,
+                          printf '%s' "$(cat brief-file)" | sha256sum;
+                          head = git -C <main-dir> rev-parse HEAD at
+                          dispatch time — derive it the same way before
+                          commenting; a moved head stales the approval);
+                          one comment authorizes exactly one dispatch
+                          (approvals.tsv consumption ledger, ADR-017);
+                          remote-less dirs (no derivable origin repo)
+                          accept full comment URLs only, shorthand
+                          refused; free text refused;
                           required when the brief classifies HIGH, recorded
                           in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
@@ -713,12 +720,32 @@ dispatch_repo_of() { # <dir>
 }
 # Verify-always: a supplied --owner-confirmation (any risk level) must be
 # a verified GitHub reference for the dispatch-dir repo before launch;
-# free text and unverifiable references die 64 here.
+# free text and unverifiable references die 64 here. ADR-017: the
+# approval binds the dispatch-dir HEAD at verify time (pre-attach,
+# pre-fetch — local HEAD before any fetch moves refs); the orchestrator
+# derives the same head before commenting. Remote-less dirs (no
+# derivable origin repo) accept full comment URLs only (expected-repo
+# check waived: the URL self-describes its repo, the head binds local
+# state); shorthand refs refuse here.
+_confirm_head=""; _confirm_repo=""; _confirm_key=""
 if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$_confirm_head" =~ ^[0-9a-f]{40}$ ]] \
+    || die "cannot bind --owner-confirmation for ticket $TICKET: cannot resolve dispatch-dir HEAD in $REAL_DIR (git rev-parse HEAD); refusing fail-closed"
   _confirm_repo="$(dispatch_repo_of "$REAL_DIR")"
-  [ -n "$_confirm_repo" ] || die "cannot determine repo for verification in $REAL_DIR (git remote get-url origin); refusing --owner-confirmation unverified for ticket $TICKET"
-  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_repo" "$TICKET" "$BRIEF_SHA256" \
-    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $_confirm_repo) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256"
+  if [ -z "$_confirm_repo" ]; then
+    case "$OWNER_CONFIRMATION" in
+      https://github.com/*) ;;
+      *) die "refusing shorthand --owner-confirmation for ticket $TICKET: dispatch dir $REAL_DIR has no derivable origin repo (remote-less); a full comment URL is required (ADR-017)" ;;
+    esac
+    _confirm_expected=""
+  else
+    _confirm_expected="$_confirm_repo"
+  fi
+  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_expected" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" \
+    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for ${_confirm_expected:-<derived-from-URL>}) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256 head=$_confirm_head"
+  _confirm_key="$(owner_confirm_key "$OWNER_CONFIRMATION")" \
+    || die "refusing --owner-confirmation for ticket $TICKET: verified reference yields no approval ledger key (internal mismatch); refusing fail-closed"
 fi
 RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
 RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
@@ -727,7 +754,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} before dispatch (free text refused)"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing exactly: SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} head=<40hex of git -C $REAL_DIR rev-parse HEAD> before dispatch (free text refused; one comment authorizes one dispatch)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
@@ -930,6 +957,7 @@ printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_cl
 printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
 if [ -n "$OWNER_CONFIRMATION" ]; then
   printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" | secret_redact_all >>"$STATE/last-run.txt"
+  printf 'owner_confirmation_key=%s\n' "$_confirm_key" | secret_redact_all >>"$STATE/last-run.txt"
 fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
@@ -1063,7 +1091,10 @@ if [ "$AGENT" = "plan" ]; then
     die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
   fi
 fi
-trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# NOTE: the pre-exec EXIT trap stays armed past this point until the
+# approval-consume block below has passed (moved clear site) — consume
+# failures die 64 pre-spawn and must restore like other post-attach
+# pre-exec failures. Nothing between snapshot and consume dies.
 # Token hygiene + permission injection: GH_TOKEN is stripped from the
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
@@ -1134,6 +1165,21 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   fi
   case "$REVIEW_PRE_MAX" in ''|*[!0-9-]*) REVIEW_PRE_MAX=0 ;; esac
 fi
+# Approval consumption (ADR-017): immediately before spawn, after every
+# gate (secret/risk/fence/verify/preflight/snapshot all passed above).
+# The key was derived + verified at the pre-exec gate; consume checks
+# the ledger under lock (replay race loses here) and appends atomically.
+# Any supplied confirmation consumes uniformly, HIGH-required or not.
+# Die here restores via the attach EXIT trap; nothing spawns unapproved.
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_ledger="$STATE_ROOT/approvals.tsv"
+  if owner_confirm_consumed "$_confirm_ledger" "$_confirm_key"; then
+    die "refusing --owner-confirmation replay for ticket $TICKET: approval key $_confirm_key already consumed in $_confirm_ledger; one comment authorizes one dispatch — get a fresh owner comment"
+  fi
+  owner_confirm_consume "$_confirm_ledger" "$_confirm_key" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" "${_confirm_repo:-}" \
+    || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
+fi
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \

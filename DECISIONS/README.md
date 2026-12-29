@@ -20,3 +20,4 @@
 | ADR-014 | License: AGPL-3.0-only community + commercial by separate agreement | accepted |
 | ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent role sessions | accepted |
 | ADR-016 | Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation | accepted |
+| ADR-017 | Approval protocol: head-bound phrase, comment-key consumption ledger, replay refusal | accepted |
