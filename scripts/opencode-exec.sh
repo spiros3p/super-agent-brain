@@ -1304,6 +1304,21 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   else
     echo "opencode-exec: WARN: check-review-model.sh missing at $_review_checker; as-run review evidence not recorded for ticket $TICKET" >&2
   fi
+  # Delivery receipt (deerflow-port S4): after the as-run record (so
+  # the receipt sees the freshest sidecar), build the zero-token
+  # receipt for this ticket+head into the run dir. Evidence, not a
+  # gate: missing builder or build failure warns only, rc preserved.
+  _receipt_bin="$ROOT/scripts/delivery-receipt.sh"
+  if [ -x "$_receipt_bin" ] && [ -n "${_outcome_sha:-}" ]; then
+    _receipt_rc=0
+    bash "$_receipt_bin" --ticket "$TICKET" --repo "$REPO_LOG" --head "$_outcome_sha" \
+      --state-dir "$STATE_ROOT" || _receipt_rc=$?
+    if [ "$_receipt_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: delivery receipt build failed (exit $_receipt_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
+    fi
+  elif [ ! -x "$_receipt_bin" ]; then
+    echo "opencode-exec: WARN: delivery-receipt.sh missing at $_receipt_bin; receipt not built for ticket $TICKET" >&2
+  fi
 fi
 # Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
 # with exec rc==0 leave changes uncommitted; the wrapper now stages,
