@@ -18,8 +18,10 @@
 #   * remote needs --repo + --model, forbids --dir (remote has no local dir)
 #   * local --dir must be a repo main checkout (scripts/workspace.conf) or
 #     the platform root for brain tickets, and the tree must be clean
-#   * smoke then batch: --batch requires a prior smoke row for the ticket
-#     in ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/dispatch-log.tsv
+#   * smoke then batch: --batch requires a prior successful smoke outcome
+#     row (rc=0, <24h) for the ticket in
+#     ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/dispatch-outcomes.tsv
+#     (S2; legacy dispatch-log-only smoke rows no longer unlock --batch)
 # Exit 64 on policy violation (matches opencode-exec.sh), 1 on internal error.
 set -euo pipefail
 
@@ -223,24 +225,29 @@ else
   fi
 fi
 
-# Smoke then batch: --batch requires a recent smoke row for the ticket
-# (within 24h), bound to the target repo when the log row carries the
-# optional repo column (col 10; writers since audit #11 stamp it). Legacy
-# 9-col rows fall back to ticket+recency only.
+# Smoke then batch: --batch requires a recent (within 24h) SUCCESSFUL
+# smoke outcome row for the ticket in dispatch-outcomes.tsv (S2 —
+# written post-run by opencode-exec.sh for every lane; columns
+# ts_epoch ts_iso ticket lane repo rc head_sha), bound to the target
+# repo when the outcome row carries a repo (col 5). Legacy
+# dispatch-log-only smoke rows no longer unlock --batch (fail-closed;
+# pre-S2 smoke runs must rerun smoke). An outcome row with an empty repo
+# admits by ticket+recency only (analogous to the old legacy log rule).
 if [ "$BATCH" = "1" ]; then
   case "$LANE" in
     smoke) fail "refusing --batch on smoke lane: smoke runs alone first, then batch" ;;
   esac
-  LOG_FILE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-log.tsv"
-  if [ ! -f "$LOG_FILE" ] && [ ! -f "$LOG_FILE.1.gz" ] && [ ! -f "$LOG_FILE.2.gz" ] && [ ! -f "$LOG_FILE.3.gz" ]; then
-    fail "refusing --batch: no dispatch log at $LOG_FILE, run smoke first (lane=smoke ticket=$TICKET)"
+  OUTCOMES_FILE="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/dispatch-outcomes.tsv"
+  if [ ! -f "$OUTCOMES_FILE" ]; then
+    fail "refusing --batch: no recent (24h) smoke row with successful outcome for ticket $TICKET in $OUTCOMES_FILE; rerun smoke first (lane=smoke ticket=$TICKET)"
   fi
   _smoke_repo=""
   if [ "$REMOTE" = "1" ]; then
-    # Smoke runs are local-only and stamp col 10 with the workspace-relative
-    # main dir. Resolve owner/repo to that dir slug via workspace.conf
-    # (dir|url rows; url ends /owner/repo[.git]). Unresolvable remote-only
-    # repos resolve to empty and admit only legacy unstamped smoke rows.
+    # Smoke runs are local-only and stamp the outcome repo (col 5) with
+    # the workspace-relative main dir. Resolve owner/repo to that dir
+    # slug via workspace.conf (dir|url rows; url ends /owner/repo[.git]).
+    # Unresolvable remote-only repos resolve to empty and admit only
+    # unstamped outcome rows.
     if [ -r "$ROOT/scripts/workspace.conf" ]; then
       _smoke_repo="$(awk -F'|' -v want="$REPO" '
         NF >= 2 {
@@ -256,17 +263,15 @@ if [ "$BATCH" = "1" ]; then
     _smoke_repo="${REAL_DIR#"$ROOT"/}"
   fi
   _smoke_min=$(( $(date +%s) - 86400 ))
-  # Binding: a row stamped with a repo (col 10) must match the resolved
-  # repo slug; legacy rows (no col 10 / empty) admit by ticket+recency.
-  # An UNRESOLVED remote repo (repo="") therefore admits only legacy rows —
-  # never another repo's stamped smoke row (fail closed, review #18).
-  # Scan across rotated generations via ledger_rows (ledger-lib.sh, B8):
-  # current + .1.gz..3.gz, so a smoke row that rotated out of the
-  # current file still satisfies smoke-then-batch.
-  if ! ledger_rows "$LOG_FILE" | awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
-    $3 == "smoke" && $7 == t && ($1+0) >= min && (NF < 10 || $10 == "" || $10 == repo) { found=1 }
-    END { exit(found ? 0 : 1) }'; then
-    fail "refusing --batch: no recent (24h) smoke row for ticket $TICKET repo $_smoke_repo in $LOG_FILE; run smoke first for this repo"
+  # Binding: an outcome row stamped with a repo (col 5) must match the
+  # resolved repo slug; rows with an empty repo admit by ticket+recency.
+  # An UNRESOLVED remote repo (repo="") therefore admits only unstamped
+  # rows — never another repo's stamped smoke row (fail closed, #18).
+  # Only rc=0 rows count: a failed smoke (rc!=0 outcome) never unlocks.
+  if ! awk -F'\t' -v t="$TICKET" -v min="$_smoke_min" -v repo="$_smoke_repo" '
+    $4 == "smoke" && $3 == t && $6 == "0" && ($1+0) >= min && (NF < 5 || $5 == "" || $5 == repo) { found=1 }
+    END { exit(found ? 0 : 1) }' "$OUTCOMES_FILE"; then
+    fail "refusing --batch: no recent (24h) smoke row with successful outcome for ticket $TICKET repo $_smoke_repo in $OUTCOMES_FILE; rerun smoke first for this repo"
   fi
 fi
 

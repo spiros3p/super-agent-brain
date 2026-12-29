@@ -8,6 +8,24 @@
 # redacts text transcripts/logs under it in place (--all, temp+mv per file;
 # sqlite .db excluded — see secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
+# S2 verdict + outcomes (sonnet-phase1 S2):
+# - Review lanes (review|review-fallback, local exec only) tee child
+#   stdout+stderr to <ticket-state>/review-output.txt (chmod 600); the
+#   LAST non-empty line must be exactly
+#   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
+#   at completion (pre-restore), else no review-outcomes row + FAIL.
+#   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
+#   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
+# - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
+#   point to $STATE_ROOT/dispatch-outcomes.tsv
+#   (ts_epoch ts_iso ticket lane repo rc head_sha; repo = dispatch-log
+#   col10 derivation). rc is the FINAL wrapper rc: after S1 integrity +
+#   marker logic, after the scripted-commit wrapper mapping
+#   (_scripted_exit 21/22/23/24 becomes the outcome rc when exec rc==0),
+#   and after any restore-failure exit mapping. Head is captured into a
+#   var after the scripted-commit block but BEFORE the restore checkout,
+#   because the restore moves HEAD to the base branch and would lose the
+#   build commit; review heads are likewise captured pre-restore.
 set -euo pipefail
 
 # SEARXNG_URL is env-only: unset stays unset (no host-local default baked
@@ -101,6 +119,13 @@ Notes:
     spawn) so the injected config + stripped env actually reach the model
     process instead of a background service reusing first-start config/env.
   * --auto only approves asks; it never overrides an explicit deny.
+  * review lanes must end captured output with exactly
+    SABO_RESULT status=approved|rejected head=<40hex> as the LAST
+    non-empty line (head = reviewed HEAD at completion, pre-restore);
+    every run appends one dispatch-outcomes.tsv row
+    (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
+    wrapper rc (after scripted-commit mapping + restore outcome) and
+    the pre-restore head.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
 EOF
 }
@@ -968,9 +993,34 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # reach the model process rather than a reused background service.
 # Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
 rc=0
+# S2 capture (review lanes only, local exec): tee child output to the
+# per-ticket capture file (0600; the state dir is already 0700) so the
+# verdict marker can be machine-parsed post-run. pipefail (set at the
+# top of this script) preserves the child rc through the tee pipeline;
+# the `|| rc=$?` arm captures it without set -e aborting. Every other
+# lane keeps the direct S1 spawn exactly (env -u GH_TOKEN, plan config
+# injection unchanged); queue-pump dispatches exec this same wrapper,
+# so pump review runs take this same capture+marker path.
+REVIEW_CAPTURE_FILE=""
+case "$LANE" in
+  review|review-fallback) REVIEW_CAPTURE_FILE="$STATE/review-output.txt" ;;
+esac
+if [ -n "$REVIEW_CAPTURE_FILE" ]; then
+  if ! { : >"$REVIEW_CAPTURE_FILE" && chmod 600 "$REVIEW_CAPTURE_FILE"; } 2>/dev/null; then
+    echo "opencode-exec: WARN: cannot create/chmod 600 review capture file $REVIEW_CAPTURE_FILE; spawning without capture (verdict marker will classify as missing)" >&2
+    REVIEW_CAPTURE_FILE=""
+  fi
+fi
 if [ "$AGENT" = "plan" ]; then
-  OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-    env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" || rc=$?
+  if [ -n "$REVIEW_CAPTURE_FILE" ]; then
+    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
+  else
+    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" || rc=$?
+  fi
+elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" || rc=$?
 else
   env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" || rc=$?
 fi
@@ -1002,34 +1052,67 @@ if [ -n "${RUNTIME_FACTS:-}" ]; then
   printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append runtime facts to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
-# Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6): after a successful
-# (exit 0) review-lane run (lane review|review-fallback, agent plan), append
-# one ok row to <state>/review-outcomes.tsv binding ticket + executed model
-# to the dispatch-dir HEAD at completion (captured BEFORE branch restore,
-# which would move HEAD). Nonzero runs write nothing; build/other lanes
-# write nothing. Append failure only warns on stderr: the review already
-# happened, so it must never fail the dispatch itself or mask rc.
-if [ "$rc" -eq 0 ] && [ "$AGENT" = "plan" ]; then
-  case "$LANE" in
-    review|review-fallback)
-      _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
-      _outcome_file="$STATE_ROOT/review-outcomes.tsv"
-      if [ -n "$_outcome_sha" ]; then
-        if [ ! -f "$_outcome_file" ]; then
-          printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
-            || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
-        fi
-        if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "ok" "$MODEL" "$LANE" \
-            >>"$_outcome_file" 2>/dev/null; then
-          echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
-        fi
-      else
-        echo "opencode-exec: WARN: could not resolve HEAD in $REAL_DIR; review outcome for ticket $TICKET not recorded" >&2
+# Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6; S2 marker):
+# after the S1 integrity check above, a review-lane run
+# (lane review|review-fallback, agent plan) must end its captured output
+# with exactly `SABO_RESULT status=approved|rejected head=<40hex>` as the
+# LAST non-empty line, head bound to the dispatch-dir HEAD at completion
+# (captured BEFORE branch restore, which would move HEAD).
+# approved+match+rc0 -> 'ok' row (col value unchanged for pr-gate
+# back-compat); rejected+match+rc0 -> 'rejected' row, dispatch rc stays
+# 0 with a WARN. Missing/malformed/not-last marker, head mismatch, or
+# rc!=0 -> NO row, FAIL on stderr naming the reason class (capture
+# content is never echoed), and rc 0 becomes 1 (nonzero rc preserved).
+# Build/other lanes write nothing here. Append failure only warns: the
+# review already happened, so it must never mask rc.
+case "$LANE" in
+  review|review-fallback)
+    _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+    _outcome_file="$STATE_ROOT/review-outcomes.tsv"
+    _capture_file="${REVIEW_CAPTURE_FILE-$STATE/review-output.txt}"
+    _marker_line=""
+    if [ -r "$_capture_file" ]; then
+      _marker_line="$(awk '{sub(/\r$/,"")} NF { line=$0 } END { print line }' "$_capture_file" 2>/dev/null || true)"
+    fi
+    _marker_line="${_marker_line%$'\r'}"
+    _verdict=""; _verdict_head=""
+    if [[ "$_marker_line" =~ ^SABO_RESULT\ status=(approved|rejected)\ head=([0-9a-f]{40})$ ]]; then
+      _verdict="${BASH_REMATCH[1]}"
+      _verdict_head="${BASH_REMATCH[2]}"
+    fi
+    _marker_class=""
+    if [ -n "$_verdict" ]; then
+      if [ "$_verdict_head" != "$_outcome_sha" ]; then
+        _marker_class="mismatch"
+      elif [ "$rc" -ne 0 ]; then
+        _marker_class="rc-nonzero"
       fi
-      ;;
-  esac
-fi
+    elif [[ "$_marker_line" == SABO_RESULT\ * ]] || { [ -r "$_capture_file" ] && grep -qF 'SABO_RESULT ' "$_capture_file" 2>/dev/null; }; then
+      _marker_class="malformed"
+    else
+      _marker_class="missing"
+    fi
+    if [ -z "$_marker_class" ]; then
+      _row_outcome="ok"
+      [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
+      if [ ! -f "$_outcome_file" ]; then
+        printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
+          || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
+      fi
+      if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" \
+          >>"$_outcome_file" 2>/dev/null; then
+        echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
+      fi
+      if [ "$_row_outcome" = "rejected" ]; then
+        echo "opencode-exec: WARN: review verdict rejected for ticket $TICKET head=$_outcome_sha; recorded rejected outcome in $_outcome_file (dispatch rc 0)" >&2
+      fi
+    else
+      echo "opencode-exec: FAIL: review verdict marker $_marker_class for ticket $TICKET in $REAL_DIR (child rc=$rc; capture at $_capture_file); no review outcome recorded" >&2
+      if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    ;;
+esac
 # Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
 # with exec rc==0 leave changes uncommitted; the wrapper now stages,
 # credential-scans, commits with the deterministic template, and pushes
@@ -1089,6 +1172,31 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     esac
   fi
 fi
+# Per-run outcomes (S2, ALL lanes): capture HEAD HERE (pre-restore var,
+# after any scripted commit so a build row binds the committed head) and
+# append the row at the FINAL exit points below with the FINAL wrapper
+# rc (post-integrity, post-marker, after the scripted-commit mapping
+# _scripted_exit 21/22/23/24, and after restore-failure mapping). The
+# restore checkout below moves HEAD to the base branch, so the row must
+# use this captured var. Consumed by dispatch-guard.sh --batch (smoke)
+# and orchestrator-governor.sh (merge/transport), fail-closed on rc/=0
+# rows only. Single printf append; header created on first use. Append
+# failure warns only (rc preserved) — consumers then simply find no row.
+_dispatch_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+_dispatch_outcomes_file="$STATE_ROOT/dispatch-outcomes.tsv"
+write_dispatch_outcome() { # <final-rc>: append the one outcomes row
+  local _orc="${1:-$rc}"
+  if [ ! -f "$_dispatch_outcomes_file" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$_dispatch_outcomes_file" 2>/dev/null \
+      || echo "opencode-exec: WARN: could not create $_dispatch_outcomes_file; run outcome for ticket $TICKET not recorded" >&2
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head" \
+      >>"$_dispatch_outcomes_file" 2>/dev/null; then
+    echo "opencode-exec: WARN: could not append run outcome to $_dispatch_outcomes_file for ticket $TICKET; dispatch exit preserved" >&2
+  fi
+  return 0
+}
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.
@@ -1206,17 +1314,23 @@ if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; t
     # Preserve a nonzero executor rc (restore failure must not mask it);
     # rc==0 still surfaces the restore failure, or the G7 scripted
     # outcome (22/23/24 via _scripted_exit; credential-blocked never
-    # reaches restore because the tree stays dirty).
+    # reaches restore because the tree stays dirty). The outcomes row
+    # carries this same final rc.
     if [ "$rc" -ne 0 ]; then
-      exit "$rc"
+      _final_rc="$rc"
+    elif [ "$_scripted_exit" -ne 0 ]; then
+      _final_rc="$_scripted_exit"
+    else
+      _final_rc=1
     fi
-    if [ "$_scripted_exit" -ne 0 ]; then
-      exit "$_scripted_exit"
-    fi
-    exit 1
+    write_dispatch_outcome "$_final_rc"
+    exit "$_final_rc"
   fi
 fi
 if [ "$rc" -eq 0 ] && [ "$_scripted_exit" -ne 0 ]; then
-  exit "$_scripted_exit"
+  _final_rc="$_scripted_exit"
+else
+  _final_rc="$rc"
 fi
-exit "$rc"
+write_dispatch_outcome "$_final_rc"
+exit "$_final_rc"

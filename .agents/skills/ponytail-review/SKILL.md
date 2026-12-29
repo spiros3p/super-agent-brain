@@ -107,9 +107,16 @@ End with:
 - `Scope: in-scope` or `Scope: out-of-scope (<N>)` when a spec was given.
 - `Lean: -<N> lines possible.` when lean findings exist.
 - `Not checked:` one line, if something mattered and you could not check it.
+- Final line of every review output, exactly (nothing after it):
+  `SABO_RESULT status=approved|rejected head=<40hex>` — use `approved`
+  only when the verdict is ship, else `rejected`; `head` is the exact
+  reviewed HEAD (40 hex) the brief supplies. Wrapper-enforced: a
+  missing, malformed, non-final, or head-mismatched marker records no
+  review outcome and fails the dispatch.
 
 Nothing found: `Spec:` (when a spec was given), `What this change does:`,
 then `Looks good. Ship.`, `Out of scope: none`, `Regressions: none`,
-`Scope: in-scope`, and one line on what you checked.
+`Scope: in-scope`, one line on what you checked, and the final
+`SABO_RESULT status=approved head=<40hex>` line.
 
 Lists findings, changes no code.

@@ -7,12 +7,16 @@
 #     [--ticket <short>] [--class <task-class>] [--lane <lane>] [--job-id <id>]
 # Categories: read-only, merge, transport (allowed, exit 0);
 #   task, owner-only (denied, exit 64 + executor command template).
-# Evidence-bound ALLOW: merge requires a build/build-fallback dispatch-log
-# row for --ticket; transport additionally requires a release-<slug>-vX.Y.Z
-# ticket. read-only needs none (stateless checks are often ticketless).
-# Log path: <root>/.opencode-exec/dispatch-log.tsv. OPENCODE_EXEC_STATE is
-# honoured only under GOVERNOR_ALLOW_TESTS=1 (tests), never in production:
-# pointing the evidence log at a forged state dir must not mint ALLOW.
+# Evidence-bound ALLOW: merge requires a successful (rc=0)
+# build/build-fallback outcome row for --ticket in dispatch-outcomes.tsv
+# (S2 — written post-run by opencode-exec.sh; dispatch-log rows alone no
+# longer count); transport additionally requires a
+# release-<slug>-vX.Y.Z ticket. read-only needs none (stateless checks
+# are often ticketless).
+# Outcomes path: <root>/.opencode-exec/dispatch-outcomes.tsv.
+# OPENCODE_EXEC_STATE is honoured only under GOVERNOR_ALLOW_TESTS=1
+# (tests), never in production: pointing the evidence file at a forged
+# state dir must not mint ALLOW.
 # This is a pre-check: the governor cannot inspect the actual command, so
 # dispatch-guard.sh / pr-merge.sh / release-guard.sh remain the enforcement
 # points at dispatch, merge, and transport time.
@@ -147,14 +151,14 @@ case "$CLASS" in
     if [ "${GOVERNOR_ALLOW_TESTS:-}" = "1" ] && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
       GOV_STATE="$OPENCODE_EXEC_STATE"
     fi
-    GOV_LOG="$GOV_STATE/dispatch-log.tsv"
-    # Scan across rotated generations via ledger_rows (ledger-lib.sh,
-    # B8): current + .1.gz..3.gz, so a build row that rotated out of
-    # the current file still counts as merge/transport evidence.
-    if ! ledger_rows "$GOV_LOG" 2>/dev/null | awk -F'\t' -v t="$TICKET" '$3=="build" || $3=="build-fallback" { if ($7==t) f=1 } END { exit !f }'; then
-      deny_evidence "no build dispatch-log evidence for ticket $TICKET in $GOV_LOG"
+    GOV_OUTCOMES="$GOV_STATE/dispatch-outcomes.tsv"
+    # S2: only a successful (rc=0) build/build-fallback outcome row in
+    # dispatch-outcomes.tsv counts (cols: ts_epoch ts_iso ticket lane
+    # repo rc head_sha). Dispatch-log rows alone no longer mint ALLOW.
+    if ! awk -F'\t' -v t="$TICKET" '($4=="build" || $4=="build-fallback") && $3==t && $6=="0" { f=1 } END { exit !f }' "$GOV_OUTCOMES" 2>/dev/null; then
+      deny_evidence "no successful build outcome evidence for ticket $TICKET in $GOV_OUTCOMES (rc=0 build/build-fallback dispatch-outcomes row required)"
     fi
-    echo "orchestrator-governor: ALLOW: class=$CLASS reason=$REASON (dispatch-log evidence for $TICKET)$CTX"
+    echo "orchestrator-governor: ALLOW: class=$CLASS reason=$REASON (dispatch-outcomes evidence for $TICKET)$CTX"
     exit 0
     ;;
   read-only)

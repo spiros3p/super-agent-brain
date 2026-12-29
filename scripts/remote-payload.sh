@@ -395,6 +395,31 @@ log_dispatch() {
 }
 
 
+# Per-run outcome row (S2, remote): append one row to
+# <state>/dispatch-outcomes.tsv in the SAME format as local
+# opencode-exec.sh (ts_epoch ts_iso ticket lane repo rc head_sha;
+# repo = owner/repo), so orchestrator-governor.sh evidence works for
+# remote build runs too. Called only from remote-push.sh push-flow
+# terminal points: rc=0 at push-verified success (head = pushed sha),
+# rc=1 on blocked/push-fail (head = local clone HEAD when the clone is
+# readable locally, else the helper-printed local sha for push-fail,
+# else empty). Best-effort: never changes the caller's rc/flow.
+log_outcome() {
+  local ticket="${1:-}" lane="${2:-}" repo="${3:-}" rc="${4:-1}" head="${5:-}"
+  local st="" f=""
+  st="$(state_dir_of)"
+  f="$st/dispatch-outcomes.tsv"
+  without_lock_fds mkdir -p "$st" 2>/dev/null || return 0
+  if [ ! -f "$f" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$f" 2>/dev/null || return 0
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(date +%s)" "$(date -u +%FT%TZ)" "$ticket" "$lane" "$repo" "$rc" "$head" \
+    >>"$f" 2>/dev/null || true
+  return 0
+}
+
+
 write_last_run() {
   local ticket="$1" sid="$2" lane="$3" agent="$4" model="$5" variant="$6" dir="$7" task_class="${8:-build}"
   local vlog="${variant:-}"
