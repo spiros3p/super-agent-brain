@@ -830,7 +830,6 @@ else
   ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
   MODEL_STATE="$ROLE_DIR"
-  [ -f "$ROLE_DIR/session-created" ] || SESSION_CREATED=1
 fi
 # Effective session id (single source for the last-run header, the spawn
 # --session arg, and the post-run NOTE): explicit --session-id wins, else
@@ -849,12 +848,15 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
-# Session-creation marker (R3): written immediately before spawn (below,
-# after the plan snapshot and all pre-spawn checks) so a pre-spawn failure
-# never leaves a false marker claiming this run created the session. The
-# post-run last-run NOTE reads created vs continued from SESSION_CREATED
-# (re-derived at write time); a write failure warns only, outcome unchanged,
-# and the note still treats the run as created.
+# Session-creation marker (R3): read/written only on the generated-id
+# path (SESSION_ID empty) immediately before spawn (below, after the plan
+# snapshot and all pre-spawn checks) so a pre-spawn failure never leaves a
+# false marker claiming this run created the session, and an explicit
+# --session-id run never touches it (else the next generated run would
+# falsely say 'continued'). The post-run last-run NOTE reads created vs
+# continued from SESSION_CREATED (derived at write time); a write failure
+# warns only, outcome unchanged, and the note still treats the run as
+# created.
 
 export XDG_DATA_HOME="$MODEL_STATE/data"
 export XDG_STATE_HOME="$MODEL_STATE/state"
@@ -1061,13 +1063,15 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     REVIEW_CAPTURE_FILE=""
   fi
 fi
-# Session-creation marker (R3): immediately before spawn, after the plan
-# snapshot and all pre-spawn checks, so earlier failures (dirty tree,
-# snapshot failure, ...) leave no false marker. Re-derived here: a regular
-# marker file means the role session was already created by an earlier run
-# (continued); anything else is treated as created by this run. A write
-# failure warns only (outcome unchanged) and still counts as created.
-if [ "$LANE" != "smoke" ]; then
+# Session-creation marker (R3): generated-id path only (SESSION_ID
+# empty); explicit --session-id runs never read/write it. Immediately
+# before spawn, after the plan snapshot and all pre-spawn checks, so
+# earlier failures (dirty tree, snapshot failure, ...) leave no false
+# marker. Derived here: a regular marker file means the role session was
+# already created by an earlier generated run (continued); anything else
+# is treated as created by this run. A write failure warns only (outcome
+# unchanged) and still counts as created.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
   if [ -f "$ROLE_DIR/session-created" ]; then
     SESSION_CREATED=0
   else

@@ -2275,6 +2275,22 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-exp1 >/dev/null 2>&1 || true
+# (r3-fix regression) The explicit run above landed on a FRESH role dir
+# and must not have written the session-created marker; the next
+# generated-id run therefore still says 'created' (not 'continued') and
+# writes the marker.
+if [ ! -e "$TMP/state/sessions/svc-a__build/session-created" ]; then echo "ok: r3fix-explicit-fresh-no-marker"; PASS=$((PASS+1)); else echo "NOT OK: r3fix explicit run on fresh role dir wrote session-created marker"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+: >"$STUB_LOG"
+run_exec "r3fix-generated-after-explicit" --lane build --ticket t-r3fix-gen1 --dir "$SVC" --task-class build -- "r3fix generated after explicit"
+if grep -qF "session=ses_svc-a_build created" "$TMP/state/t-r3fix-gen1/last-run.txt" 2>/dev/null \
+    && ! grep -qF "session=ses_svc-a_build continued" "$TMP/state/t-r3fix-gen1/last-run.txt" 2>/dev/null \
+    && [ -f "$TMP/state/sessions/svc-a__build/session-created" ]; then
+  echo "ok: r3fix-generated-after-explicit-says-created-marker-written"; PASS=$((PASS+1))
+else
+  echo "NOT OK: r3fix generated-after-explicit note/marker wrong:"; cat "$TMP/state/t-r3fix-gen1/last-run.txt" 2>/dev/null; ls -ld "$TMP/state/sessions/svc-a__build/session-created" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-r3fix-gen1 >/dev/null 2>&1 || true
 # Explicit on an EXISTING role dir (marker present from the run above):
 # still 'explicit', never 'continued'.
 : >"$STUB_LOG"
@@ -2338,7 +2354,7 @@ else
 fi
 rm -rf "$TMP/state/sessions/svc-a__build"
 git -C "$SVC" checkout -q main 2>/dev/null || true
-for _r3fix_t in t-r3fix-title t-r3fix-exp1 t-r3fix-exp2 t-r3fix-snap t-r3fix-plan t-r3fix-mfail; do git -C "$SVC" branch -D "opencode/$_r3fix_t" >/dev/null 2>&1 || true; done
+for _r3fix_t in t-r3fix-title t-r3fix-exp1 t-r3fix-gen1 t-r3fix-exp2 t-r3fix-snap t-r3fix-plan t-r3fix-mfail; do git -C "$SVC" branch -D "opencode/$_r3fix_t" >/dev/null 2>&1 || true; done
 git -C "$SVC" checkout -q main 2>/dev/null || true
 
 echo "---"
