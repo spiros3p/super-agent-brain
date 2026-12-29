@@ -482,6 +482,19 @@ printf '1700000024\t2026-01-01T00:00:24Z\tt1\tshaok74\tok\t%s\treview\n' "$(revi
 printf '1700000025\t2026-01-01T00:00:25Z\tt1\tmatchsha78\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
 printf '1700000026\t2026-01-01T00:00:26Z\ttrevf1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview-fallback\n' >>"$Tstate/review-outcomes.tsv"
 printf '1700000027\t2026-01-01T00:00:27Z\ttdsh1\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+# S3 as-run sidecar mirrors: ok rows for every ok outcome above so the
+# stamp stays plain (configured == as-run); absent sidecar would stamp
+# '(unverified)' under the new pr-merge semantics. Sidecar columns:
+# ts_epoch ticket repo head_sha configured as_run verdict (no ts_iso).
+printf 'ts_epoch\tticket\trepo\thead_sha\tconfigured\tas_run\tverdict\n' >"$Tstate/review-model-checks.tsv"
+printf '1700000030\tt1\to/r\tdeadbeef\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+printf '1700000031\tt1\to/r\tcustomsha15\tcustom/m\tcustom/m\tok\n' >>"$Tstate/review-model-checks.tsv"
+printf '1700000032\tt1\to/r\tmusesha19\topencode-go/muse-other\topencode-go/muse-other\tok\n' >>"$Tstate/review-model-checks.tsv"
+printf '1700000033\tt1\to/r\tmatchsha34\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+printf '1700000034\tt1\to/r\tshaok74\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+printf '1700000035\tt1\to/r\tmatchsha78\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+printf '1700000036\ttrevf1\to/r\tdeadbeef\tnvidia/minimaxai/minimax-m3.1-flash\tnvidia/minimaxai/minimax-m3.1-flash\tok\n' >>"$Tstate/review-model-checks.tsv"
+printf '1700000037\ttdsh1\to/r\tdeadbeef\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
 
 # 6. pr-merge refuses a body without the footer (no edit, no merge).
 printf 'just a title, no footer' >"$FAKE_DIR/body-11"
@@ -2257,6 +2270,11 @@ check "taxonomy-fam-kimi" "$(dr_model_family nvidia/moonshotai/kimi-k3.1-pro)" "
 check "taxonomy-fam-minimax" "$(dr_model_family nvidia/minimaxai/minimax-m3.1-flash)" "minimax"
 check "taxonomy-fam-plain" "$(dr_model_family plainmodel)" "plainmodel"
 check "taxonomy-fam-prefix-fallback" "$(dr_model_family acme/quux-9-pro)" "quux"
+# S3 suffix normalization: '(unverified)' stamp suffix must not leak
+# into family derivation, including no-hyphen models.
+check "taxonomy-fam-unverified-suffix-glm" "$(dr_model_family "opencode-go/glm-5.3-flash (unverified)")" "glm"
+check "taxonomy-fam-unverified-suffix-plain" "$(dr_model_family "plainmodel (unverified)")" "plainmodel"
+check "taxonomy-fam-unverified-suffix-claude" "$(dr_model_family "opencode-go/claude-haiku-5-5 (unverified)")" "anthropic"
 
 # 23b. G1 lib units: outcome lookup prints the row model; CI predicate edges.
 check "prgate-outcome-model" "$(prgate_review_outcome "$Tstate" trevf1 deadbeef)" "nvidia/minimaxai/minimax-m3.1-flash"
@@ -2299,6 +2317,78 @@ awk -F'\t' 'FNR==1{next} $5!="" && $5!="ok" && $5!="rejected" && $5!="unverified
 set -e
 check "prgate-outcome-vocabulary-subset" "$_oc" "0"
 rm -rf "$_latest_state"
+
+# 23b4. S3 as-run merge semantics (main_pr_merge against $Tstate):
+# sidecar mismatch refuses (named, no merge call); latest unknown
+# stamps '<model> (unverified)'; latest ok stamps the plain as-run
+# model. Setup: t-asrun9 build+review dispatch rows, ok outcome row,
+# then sidecar rows appended in sequence (latest wins).
+printf '1700000040\t2026-01-01T00:00:40Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt-asrun9\tbuild\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700000041\t2026-01-01T00:00:41Z\treview\tplan\t%s\thigh\tt-asrun9\treview\t\n' "$(review_field model)" >>"$Tstate/dispatch-log.tsv"
+printf '1700000042\t2026-01-01T00:00:42Z\tt-asrun9\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+asrun_body() { # <pr>: body fixture for ticket t-asrun9 (reviewer none yet)
+  printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n- Role: build\n- Reviewer: none yet\n- Ticket: t-asrun9\n' >"$FAKE_DIR/body-$1"
+  printf 'dev' >"$FAKE_DIR/base-$1"
+}
+printf '1700000043\tt-asrun9\to/r\tdeadbeef\t%s\topencode-go/deepseek-v4\tmismatch\n' "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+asrun_body 901
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 901 2>&1)"; code=$?
+set -e
+check "asrun-mismatch-refuses" "$code" "1"
+case "$out" in *"mismatch"*) check "asrun-mismatch-named" "yes" "yes" ;; *) check "asrun-mismatch-named" "$out" "*mismatch*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "asrun-mismatch-no-merge" "merged" "not-merged"; else check "asrun-mismatch-no-merge" "yes" "yes"; fi
+printf '1700000044\tt-asrun9\to/r\tdeadbeef\t%s\t\tunknown\n' "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+asrun_body 902
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 902 2>&1)"; code=$?
+set -e
+check "asrun-unknown-merges" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-902")" in
+  *"Reviewer: opencode / plan / $(review_field model) (unverified)"*) check "asrun-unknown-stamps-unverified" "yes" "yes" ;;
+  *) check "asrun-unknown-stamps-unverified" "$(cat "$FAKE_DIR/edited-body-902")" "* (unverified)*" ;;
+esac
+printf '1700000045\tt-asrun9\to/r\tdeadbeef\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+asrun_body 903
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 903 2>&1)"; code=$?
+set -e
+check "asrun-ok-merges" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-903")" in
+  *"Reviewer: opencode / plan / $(review_field model)"*" (unverified)"*) check "asrun-ok-stamps-plain" "suffixed" "plain" ;;
+  *"Reviewer: opencode / plan / $(review_field model)"*) check "asrun-ok-stamps-plain" "yes" "yes" ;;
+  *) check "asrun-ok-stamps-plain" "$(cat "$FAKE_DIR/edited-body-903")" "*Reviewer: opencode / plan*" ;;
+esac
+# Explicit --reviewer-model vs as-run (S3 fix): latest outcome row says
+# model B (custom/b-model), latest sidecar ok says as-run A
+# (custom/a-model). Explicit B refuses (superseded outcome model);
+# explicit A merges and stamps A plain.
+printf '1700000046\t2026-01-01T00:00:46Z\tt-asrun9\tdeadbeef\tok\tcustom/b-model\treview\n' >>"$Tstate/review-outcomes.tsv"
+printf '1700000047\tt-asrun9\to/r\tdeadbeef\tcustom/b-model\tcustom/a-model\tok\n' >>"$Tstate/review-model-checks.tsv"
+asrun_body 904
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 904 --reviewer-model custom/b-model 2>&1)"; code=$?
+set -e
+check "asrun-explicit-outcome-model-refuses" "$code" "1"
+case "$out" in *"disagrees with stamped reviewer model 'custom/a-model'"*) check "asrun-explicit-refusal-named" "yes" "yes" ;; *) check "asrun-explicit-refusal-named" "$out" "*custom/a-model*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "asrun-explicit-refusal-no-merge" "merged" "not-merged"; else check "asrun-explicit-refusal-no-merge" "yes" "yes"; fi
+asrun_body 905
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 905 --reviewer-model custom/a-model 2>&1)"; code=$?
+set -e
+check "asrun-explicit-asrun-model-merges" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-905")" in
+  *"Reviewer: opencode / plan / custom/a-model"*) check "asrun-explicit-asrun-stamps-a" "yes" "yes" ;;
+  *) check "asrun-explicit-asrun-stamps-a" "$(cat "$FAKE_DIR/edited-body-905")" "*custom/a-model*" ;;
+esac
+# prgate_review_model unit: latest sidecar row wins, missing -> unknown.
+check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
+check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"
 
 # 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).
 export FAKE_SHA="deadbeef"
@@ -2387,7 +2477,7 @@ set +e
 out="$(main_pr_merge o/r 310 --reviewer-agent plan --reviewer-model opencode-go/glm-5.3-flash 2>&1)"; code=$?
 set -e
 check "merge-g1-model-mismatch-refused" "$code" "1"
-case "$out" in *"disagrees with review outcome model"*) check "merge-g1-model-mismatch-message" "yes" "yes" ;; *) check "merge-g1-model-mismatch-message" "$out" "*disagrees*" ;; esac
+case "$out" in *"disagrees with stamped reviewer model"*) check "merge-g1-model-mismatch-message" "yes" "yes" ;; *) check "merge-g1-model-mismatch-message" "$out" "*disagrees*" ;; esac
 case "$out" in *"opencode-go/glm-5.3-flash"*"nvidia/minimaxai/minimax-m3.1-flash"*) check "merge-g1-model-mismatch-names-both" "yes" "yes" ;; *) check "merge-g1-model-mismatch-names-both" "$out" "*both models*" ;; esac
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-model-mismatch-no-merge" "merged" "not-merged"; else check "merge-g1-model-mismatch-no-merge" "yes" "yes"; fi
 

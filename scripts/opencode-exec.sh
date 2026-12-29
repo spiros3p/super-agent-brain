@@ -1119,6 +1119,21 @@ if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
     SESSION_CREATED=1
   fi
 fi
+# As-run review window (deerflow-port S3): review lanes only. Capture
+# the spawn-start epoch and the pre-spawn max session_message id anchor
+# for the persistent per-role session DB, so the post-run checker can
+# slice this run's rows out of the shared session. Best-effort: any
+# gap (no checker/DB/python3) degrades to verdict unknown downstream.
+REVIEW_WIN_START=0; REVIEW_WIN_END=0; REVIEW_PRE_MAX=0
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_START="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_START" in ''|*[!0-9]*) REVIEW_WIN_START=0 ;; esac
+  _review_checker="$ROOT/scripts/check-review-model.sh"
+  if [ -x "$_review_checker" ]; then
+    REVIEW_PRE_MAX="$(bash "$_review_checker" --pre-max "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" 2>/dev/null || printf '0')"
+  fi
+  case "$REVIEW_PRE_MAX" in ''|*[!0-9-]*) REVIEW_PRE_MAX=0 ;; esac
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
@@ -1136,6 +1151,10 @@ fi
 # 1: the session-created marker gates on this (spawn succeeded), not on
 # the final rc (a plan integrity failure still proves the session ran).
 spawn_rc=$rc
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
+fi
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
 # content digest (tracked diff and/or pre-existing untracked contents)
@@ -1266,6 +1285,26 @@ case "$LANE" in
     fi
     ;;
 esac
+# As-run reviewer model evidence (deerflow-port S3): after the marker
+# outcome block, record which model actually served this review session
+# into $STATE_ROOT/review-model-checks.tsv (latest-wins sidecar; the
+# checker maps every evidence gap to an 'unknown' row and pr-merge
+# stamps ok as-run models, stamps '(unverified)' on unknown, and
+# refuses merge on mismatch). Best-effort: warns only, rc preserved.
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  _review_checker="$ROOT/scripts/check-review-model.sh"
+  if [ -x "$_review_checker" ]; then
+    _review_rc=0
+    bash "$_review_checker" --record "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" \
+      "$REVIEW_PRE_MAX" "$REVIEW_WIN_START" "$REVIEW_WIN_END" "$MODEL" "$TICKET" "$REPO_LOG" "${_outcome_sha:-}" \
+      "$STATE_ROOT/review-model-checks.tsv" || _review_rc=$?
+    if [ "$_review_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: as-run review model record failed (exit $_review_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
+    fi
+  else
+    echo "opencode-exec: WARN: check-review-model.sh missing at $_review_checker; as-run review evidence not recorded for ticket $TICKET" >&2
+  fi
+fi
 # Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
 # with exec rc==0 leave changes uncommitted; the wrapper now stages,
 # credential-scans, commits with the deterministic template, and pushes

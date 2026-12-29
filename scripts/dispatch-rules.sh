@@ -436,6 +436,11 @@ dr_flagship_class_ok() {
 # no other family function may exist in scripts/*.sh.
 dr_model_family() {
   local _m="${1:-}" _lower _id
+  # Normalize the pr-merge '(unverified)' stamp suffix (deerflow-port
+  # S3) so family derivation sees the bare model: without this, a
+  # no-hyphen model like 'plainmodel (unverified)' derives family
+  # 'plainmodel (unverified)' instead of 'plainmodel'.
+  _m="${_m% (unverified)}"
   _lower="$(printf '%s' "$_m" | tr 'A-Z' 'a-z')"
   case "$_lower" in
     *muse*) printf '%s' muse; return 0 ;;
