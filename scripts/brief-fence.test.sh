@@ -144,6 +144,19 @@ eq "malformed-marker-exit-1" "$rc" "1"
 has "malformed-label-question" "$TMP/err" "label=? class=malformed-marker"
 lacks "malformed-secret-not-echoed" "$TMP/err" "s3cr3t"
 
+# Charset-valid secret-like labels on malformed markers must not leak
+# either: label is always '?' (no fence open), never raw marker text.
+printf -- '----- begin SECRET_TOKEN_12345 nothex -----\ninterior\n' >"$TMP/malformed2.txt"
+run_fence --validate "$TMP/malformed2.txt"
+eq "malformed-charset-secret-exit-1" "$rc" "1"
+has "malformed-charset-secret-label-question" "$TMP/err" "label=? class=malformed-marker"
+lacks "malformed-charset-secret-not-echoed" "$TMP/err" "SECRET_TOKEN_12345"
+printf -- '----- begin ghp_1234567890abcdefghij nothex -----\ninterior\n' >"$TMP/malformed3.txt"
+run_fence --validate "$TMP/malformed3.txt"
+eq "malformed-ghp-exit-1" "$rc" "1"
+has "malformed-ghp-label-question" "$TMP/err" "label=? class=malformed-marker"
+lacks "malformed-ghp-not-echoed" "$TMP/err" "ghp_1234567890abcdefghij"
+
 # Missing sha256sum -> exit 2 fail-closed (bindir symlinks everything
 # the script needs except sha256sum itself).
 mkdir -p "$TMP/nosha-bin"

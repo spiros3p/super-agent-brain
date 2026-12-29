@@ -60,10 +60,13 @@ if [ "${1:-}" = "--validate" ]; then
           fi
           _marker_re='^([A-Za-z0-9_-]+) ([0-9a-f]{20}) -----$'
           if ! [[ "$_rest" =~ $_marker_re ]]; then
-            _lbl="${_rest%% *}"
-            # Never echo raw marker text: only a charset-valid label is
-            # printed, anything else collapses to label=?.
-            [[ "$_lbl" =~ ^[A-Za-z0-9_-]+$ ]] || _lbl="?"
+            # Never echo raw marker text: a charset-valid secret-like
+            # label in a malformed marker must not leak either. The
+            # only label printed is the already-validated open fence's
+            # label (matched the exact marker regex at its begin line),
+            # or '?' when no fence is open.
+            _lbl="?"
+            [ -n "$_open_label" ] && _lbl="$_open_label"
             echo "brief-fence: invalid fence label=$_lbl class=malformed-marker" >&2
             exit 1
           fi
