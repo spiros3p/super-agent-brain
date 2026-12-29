@@ -40,7 +40,7 @@ Follow script phase by phase.
 5. **Prompt the user with our default Harness & Model architecture**:
    - Present pre-configured default setup clearly:
      - **Orchestrator Harness**: `dsh` (DeepSeek Harness, launched via `scripts/dsh-orchestrator.sh`)
-     - **Executor Harness**: `opencode` (isolated per-ticket CLI execution via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
+     - **Executor Harness**: `opencode` (per-(repo,ticket) evidence state + persistent per-(repo×role) model sessions, via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
      - **Default Providers**: per `ROUTING.md` intro (`opencode-go`, free `opencode` Zen, free `nvidia` NIM by default).
      - **Default Per-Lane Model Table**: `ROUTING.md` §Routing table + §Seats (single home — present, do not copy).
    - Ask user:

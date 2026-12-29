@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Launch one opencode executor in a repo main checkout. Keys come from the
-# opencode auth file. Per-ticket state (logs/transcripts/capture/last-run)
-# stays isolated per ticket so concurrent executors do not share evidence;
-# the opencode model DB is split out (local-only-sessions R3, ADR-015):
+# opencode auth file. Per-run evidence state (logs/transcripts/capture/
+# last-run/gh) is isolated per (repo,ticket) under
+# $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/ (ticket id alone collides
+# when the pump runs the same ticket in two repos concurrently); the
+# opencode model DB is split out (local-only-sessions R3, ADR-015):
 # non-smoke lanes share a persistent per-(repo x role) XDG trio +
 # deterministic session id (ses_<queue_slug(repo)>_<role>, role = lane
 # minus -fallback) under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/,
 # so the session continues across tickets; smoke stays ephemeral
-# (per-ticket trio + --title, no --session). Explicit --session-id wins.
+# (per-run trio + --title, no --session). Explicit --session-id wins.
 # Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are
 # created/chmod 0700 at dispatch (idempotent on existing dirs); after the
 # session completes a post-run sweep redacts text transcripts/logs under
-# the per-ticket dir in place (--all, temp+mv per file; the role-dir
+# the per-run dir in place (--all, temp+mv per file; the role-dir
 # sqlite .db is outside that dir and excluded in any case — see
 # secret-registry.sh header KNOWN GAPS).
 # pre_exec hook point lives here (see ORCHESTRATOR.md §Lifecycle hooks).
@@ -153,7 +155,7 @@ Notes:
     (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
     wrapper rc (after scripted-commit mapping + restore outcome) and
     the pre-restore head.
-  * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
+  * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/runs/<queue_slug(repo)>__<ticket>/
 EOF
 }
 
@@ -400,21 +402,21 @@ build_runtime_facts() {
 }
 
 # Post-run transcript sweep (audit-p0 A1, IDEA-063/P1-2): redact text
-# artifacts at rest under $STATE (per-ticket dir) in place — transcripts/
+# artifacts at rest under $STATE (per-(repo,ticket) run dir) in place — transcripts/
 # logs (*.txt *.md *.jsonl *.log) NOT sqlite .db files — via
 # secret-registry.sh redact --all (a session may echo any ticket's secret)
 # through temp+mv per file. Best-effort hygiene layer over the already
 # fail-closed evidence surfaces: a per-file failure (nonzero exit OR
 # empty output for nonempty input, same detection as secret_redact_all)
 # warns loudly on stderr and never changes the dispatch outcome/rc.
-# Scans the per-ticket dir only: the persistent role-dir model DB (R3)
+# Scans the per-run dir only: the persistent role-dir model DB (R3)
 # lives outside it under $STATE_ROOT/sessions/ and is not swept (sqlite
-# excluded in any case; smoke per-ticket data/ transcripts still are).
+# excluded in any case; smoke per-run data/ transcripts still are).
 # Called immediately after the executor exits (success or failure), before
 # every post-exec restore/exit path below.
 sweep_session_transcripts() {
   [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
-  local _state="${STATE:-$STATE_ROOT/$TICKET}"
+  local _state="${STATE:-$STATE_ROOT/runs/$(queue_slug "${REPO_LOG:-platform}")__$TICKET}"
   [ -d "$_state" ] || return 0
   local _f _tmp _rc _destdir
   while IFS= read -r -d '' _f; do
@@ -537,15 +539,27 @@ exec {REPO_LOCK_FD}>"$REPO_LOCK_FILE" || die "cannot open lock file $REPO_LOCK_F
 flock -n "$REPO_LOCK_FD" \
   || die "repo busy: $REPO_LOCK_FILE is held; one executor per repo (queue via repo-queue.sh)"
 
+# Per-(repo,ticket) run state (single source; every $STATE consumer below
+# follows): REPO_LOG is the dispatch-log col-10 repo key, derived here
+# (before the gh dir) from REAL_DIR. $STATE_ROOT/runs/ is the parent of
+# per-run dirs, so a ticket named 'runs' (…__runs) never collides; the
+# 'sessions' ticket reservation above is unchanged.
+if [ "$REAL_DIR" = "$ROOT" ]; then
+  REPO_LOG="platform"
+else
+  REPO_LOG="${REAL_DIR#"$ROOT"/}"
+fi
+STATE="$STATE_ROOT/runs/$(queue_slug "$REPO_LOG")__$TICKET"
+
 # Agent git identity + credentials: commits and pushes are the bot, never the
 # owner. Parse the 0600 bot token file as data; use an isolated gh config per
-# ticket. Runs only AFTER the repo lock is held, so a refused (repo-busy)
-# launch mutates no ticket state (this block creates $STATE_ROOT/<ticket>/gh).
+# run. Runs only AFTER the repo lock is held, so a refused (repo-busy)
+# launch mutates no run state (this block creates $STATE/gh).
 if [ -f "$GH_AGENT_ENV" ]; then
   load_env_file "$GH_AGENT_ENV" || die "cannot parse agent env file $GH_AGENT_ENV as data"
   if [ -n "${GH_TOKEN:-}" ]; then
     export GH_TOKEN
-    GH_DIR="$STATE_ROOT/$TICKET/gh"
+    GH_DIR="$STATE/gh"
     mkdir -p "$GH_DIR"
     chmod 700 "$GH_DIR"
     export GH_CONFIG_DIR="$GH_DIR"
@@ -810,16 +824,10 @@ else
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
-# Repo key (dispatch-log col 10) derived here, BEFORE state setup, so the
-# log row below and the persistent session dir/id (R3) reuse one value.
-if [ "$REAL_DIR" = "$ROOT" ]; then
-  REPO_LOG="platform"
-else
-  REPO_LOG="${REAL_DIR#"$ROOT"/}"
-fi
-STATE="$STATE_ROOT/$TICKET"
+# REPO_LOG + STATE were derived before the gh block above (single source);
+# the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
 mkdir -p "$STATE"
-# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-ticket
+# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-run
 # XDG trio; every other lane uses the persistent role dir (role = lane
 # minus -fallback suffix). AUTH_FILE was resolved at the top, before this
 # XDG override — only the trio target changes.
@@ -841,8 +849,8 @@ elif [ "$LANE" != "smoke" ]; then
   EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
 fi
 mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
-# 0700 session storage at rest (audit-p0 A1): tighten the per-ticket dir,
-# the model-state dir (role dir, or per-ticket dir for smoke), and the
+# 0700 session storage at rest (audit-p0 A1): tighten the per-run dir,
+# the model-state dir (role dir, or per-run dir for smoke), and the
 # data/state/cache trio (XDG_* below; data/ holds the opencode session
 # DB) on every dispatch — idempotent for existing dirs created loose by
 # older runs. (gh dir above is already chmod 700.)
@@ -927,7 +935,7 @@ if [ -n "$EFFECTIVE_SESSION_ID" ]; then
   # effective id is the single source computed at state setup.
   args+=(--session "$EFFECTIVE_SESSION_ID")
 else
-  # Smoke only (validated above): ephemeral per-ticket session via --title.
+  # Smoke only (validated above): ephemeral per-run session via --title.
   args+=(--title "$TITLE")
 fi
 args+=("$TASK")
@@ -1046,7 +1054,7 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # (an orphaned tee must not wedge the lock).
 rc=0
 # S2 capture (review lanes only, local exec): tee child output to the
-# per-ticket capture file (0600; the state dir is already 0700) so the
+# per-run capture file (0600; the state dir is already 0700) so the
 # verdict marker can be machine-parsed post-run. pipefail (set at the
 # top of this script) preserves the child rc through the tee pipeline;
 # the `|| rc=$?` arm captures it without set -e aborting. Every other
@@ -1297,7 +1305,7 @@ fi
 # failures warn only). The platform-root ATTENTION/RISK-LOG exemption
 # already ran inside dirty_lines, so exempt-only dirt never stashes.
 dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
-  local _f="$STATE_ROOT/tickets/$TICKET-dirty-finish.md"
+  local _f="$STATE_ROOT/tickets/$(queue_slug "${REPO_LOG:-platform}")__$TICKET-dirty-finish.md"
   mkdir -p "$STATE_ROOT/tickets" || return 1
   {
     printf '# ACTION dirty-finish ticket=%s\n\n' "$TICKET"

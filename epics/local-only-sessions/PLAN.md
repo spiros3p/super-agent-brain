@@ -68,8 +68,8 @@ Threat/perf model: single-operator self-hosted container/host; no resource manag
   session-creation NOTE marker in role dir; S1 integrity/permission/capture unchanged.
   Tests: same repo+role reuse (ID+dir), fallback rung reuse, different role/repo differ,
   smoke ephemeral, delete-dir recreate, exec suite s1/s2 sections green.
-  Acceptance: suites green; one real-model smoke dispatch on new lane proves continuity
-  mechanism end-to-end (owner-visible).
+  Acceptance: suites green; live continuity evidence on epic tip: cont-1 (created) →
+  cont-2 (continued, BANANA42 recall), per last-run session notes.
 - R4 Docs sweep: ROUTING (remote/caps/session paragraphs), executor-dispatch skill
   (remote-first step deleted, session reuse documented), OPERATIONS (runner password
   bullet removed), INIT (no remote runtime text to remove — verify), README claims,
@@ -78,4 +78,4 @@ Threat/perf model: single-operator self-hosted container/host; no resource manag
   gone, session semantics) + PRODUCT status; whole-epic final review; epic→main PR
   left unmerged for owner; tag/release by owner.
 
-Status: R0–R4 landed (PRs #93–#97); F1 promoted 0.6.0; final whole-epic review next.
+Status: R0–R4 landed (PRs #93–#97); F1 promoted 0.6.0; final whole-epic review fixes applied (per-(repo,ticket) run state, doctor `free` removal, release-docs accuracy) on `opencode/local-finalfix`.
