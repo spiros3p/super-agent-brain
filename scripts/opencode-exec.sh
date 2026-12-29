@@ -867,55 +867,74 @@ cd "$REAL_DIR"
 # exempt-aware) and immediately before spawn. The digest covers HEAD, a
 # streamed sha256 of `git diff --binary HEAD` (staged+unstaged tracked,
 # incl. already-dirty exempt files such as ATTENTION.md), and the sha256
-# of every untracked path in porcelain ?? lines (sorted; a path that
-# vanished between listing and hashing hashes as a MISSING marker).
+# of every untracked path from `git status --porcelain -z` ?? records
+# (NUL-safe: no C-quoting blind spot; rename/copy source records skipped;
+# sorted; symlinks hash as `LINK <rel> -> <target>` lines; a path truly
+# absent between listing and hashing hashes as a MISSING marker).
 # The post-run check recomputes the same digest and fails on any drift --
 # a bare porcelain listing cannot see appends to an already-dirty or
 # already-untracked file, the content digest can. Wrapper state under
 # .opencode-exec postdates this only via the gitignored state dir, which
 # porcelain already excludes. Prints the digest; nonzero on any git /
-# hash failure (exactly one `status --porcelain` call per snapshot).
+# hash failure (exactly one `status --porcelain -z` call per snapshot).
 plan_snapshot_digest() {
-  local _d="$1" _head="" _diff_hash="" _status="" _line="" _path="" _paths="" _out="" _h="" _f="" _rel="" _nfiles=0
+  local _d="$1" _head="" _diff_hash="" _out="" _h="" _f="" _rel="" _nentries=0
+  local _status_file="" _paths_file="" _sorted_file="" _rec="" _xy="" _path="" _target="" _skip_next=0
   _head="$(git -C "$_d" rev-parse HEAD 2>/dev/null)" || return 1
   _diff_hash="$(git -C "$_d" diff --binary HEAD 2>/dev/null | sha256sum 2>/dev/null)" || return 1
   _diff_hash="${_diff_hash%% *}"
   [ -n "$_diff_hash" ] || return 1
-  _status="$(git -C "$_d" status --porcelain 2>/dev/null)" || return 1
-  while IFS= read -r _line; do
-    case "$_line" in
-      '?? '*)
-        _path="${_line#?? }"
-        case "$_path" in
-          \"*\") _path="${_path#\"}"; _path="${_path%\"}" ;;
-        esac
-        _paths="${_paths}${_path}"$'\n'
-        ;;
-    esac
-  done <<<"$_status"
-  if [ -n "$_paths" ]; then
-    _paths="$(printf '%s' "$_paths" | LC_ALL=C sort 2>/dev/null)" || return 1
+  _status_file="$(mktemp 2>/dev/null)" || return 1
+  _paths_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file"; return 1; }
+  _sorted_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file" "$_paths_file"; return 1; }
+  if ! git -C "$_d" status --porcelain -z >"$_status_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
   fi
-  while IFS= read -r _path; do
+  # -z records are NUL-separated `XY <path>` with no C-quoting; a rename/copy
+  # record (R/C in XY) is followed by a bare source-path record: skip it.
+  # Only ?? paths are collected.
+  while IFS= read -r -d '' _rec || [ -n "${_rec:-}" ]; do
+    if [ "$_skip_next" -eq 1 ]; then _skip_next=0; continue; fi
+    _xy="${_rec:0:2}"
+    case "$_xy" in *R*|*C*) _skip_next=1 ;; esac
+    if [ "$_xy" = '??' ]; then
+      printf '%s\0' "${_rec:3}" >>"$_paths_file" \
+        || { rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1; }
+    fi
+  done <"$_status_file"
+  if ! LC_ALL=C sort -z "$_paths_file" >"$_sorted_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
+  fi
+  rm -f "$_status_file" "$_paths_file"
+  while IFS= read -r -d '' _path || [ -n "${_path:-}" ]; do
     [ -n "$_path" ] || continue
-    if [ -f "$_d/$_path" ]; then
-      _h="$(sha256sum "$_d/$_path" 2>/dev/null)" || return 1
+    if [ -L "$_d/$_path" ]; then
+      _target="$(readlink "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+      _out="${_out}LINK ${_path} -> ${_target}"$'\n'
+    elif [ -f "$_d/$_path" ]; then
+      _h="$(sha256sum "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
       _out="${_out}${_path} ${_h%% *}"$'\n'
     elif [ -d "$_d/$_path" ]; then
-      _nfiles=0
-      while IFS= read -r _f; do
+      _nentries=0
+      while IFS= read -r -d '' _f; do
         _rel="${_f#"$_d"/}"
-        _h="$(sha256sum "$_f" 2>/dev/null)" || return 1
-        _out="${_out}${_rel} ${_h%% *}"$'\n'
-        _nfiles=$((_nfiles + 1))
-      done < <(find "$_d/$_path" -type f -print 2>/dev/null | LC_ALL=C sort 2>/dev/null)
-      if [ "$_nfiles" -eq 0 ]; then
+        if [ -L "$_f" ]; then
+          _target="$(readlink "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}LINK ${_rel} -> ${_target}"$'\n'
+        else
+          _h="$(sha256sum "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}${_rel} ${_h%% *}"$'\n'
+        fi
+        _nentries=$((_nentries + 1))
+      done < <(find "$_d/$_path" \( -type f -o -type l \) -print0 2>/dev/null | LC_ALL=C sort -z 2>/dev/null)
+      if [ "$_nentries" -eq 0 ]; then
         _out="${_out}${_path} MISSING"$'\n'
       fi
     else
       _out="${_out}${_path} MISSING"$'\n'
     fi
-  done <<<"$_paths"
+  done <"$_sorted_file"
+  rm -f "$_sorted_file"
   printf 'HEAD %s\nDIFF %s\nUNTRACKED\n%s' "$_head" "$_diff_hash" "$_out" \
     | sha256sum 2>/dev/null | awk '{print $1}'
 }

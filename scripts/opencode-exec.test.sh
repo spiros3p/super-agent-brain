@@ -106,7 +106,11 @@ fakebin/
 fakebin-status/
 fakebin-snap/
 fakebin-preuntracked/
+fakebin-w8/
 stub-preuntracked.sh
+stub-cafe.sh
+stub-quote.sh
+stub-linkdir.sh
 stub-attention-append.sh
 ticket-stub.sh
 ticket-stub.log
@@ -1598,7 +1602,7 @@ git -C "$SVC" branch -D opencode/t-s1-snapfail >/dev/null 2>&1 || true
 snapfail_rc=0
 PATH="$TMP/fakebin-snap:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane plan --ticket t-s1-snapfail --dir "$SVC" --task-class planning -- "s1 snapshot failure check" >/dev/null 2>"$TMP/s1-snapfail.err" || snapfail_rc=$?
-if [ "$snapfail_rc" -ne 0 ] && grep -qF "plan pre-run snapshot failed" "$TMP/s1-snapfail.err" \
+if [ "$snapfail_rc" -eq 64 ] && grep -qF "plan pre-run snapshot failed" "$TMP/s1-snapfail.err" \
     && [ ! -s "$STUB_LOG" ] && [ "$(cur "$SVC")" = "main" ] \
     && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-s1-snapfail" >/dev/null 2>&1; then
   echo "ok: s1-snapshot-failure-aborts-pre-spawn-restores-base"; PASS=$((PASS+1))
@@ -1608,6 +1612,123 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-snapfail >/dev/null 2>&1 || true
 rm -f "$TMP/fakebin-snap/counter"
+
+# (w8) MUST-FIX: NUL-safe untracked digest incl. symlinks. Under the old
+# porcelain-text digest, git C-quotes non-ASCII / quote-bearing untracked
+# paths (café.txt, quote"x.txt), so both snapshots hashed the quoted form
+# as MISSING and stub modifications were invisible; an untracked dir's
+# symlink retarget was invisible too (`find -type f` skipped links).
+# Each case: pre-existing untracked path planted at `checkout -b` via a
+# git shim (w6 pattern: post-dirty-gate / pre-snapshot), modified by the
+# stub -> FAIL rc 1, no ok outcome row.
+mkdir -p "$TMP/fakebin-w8"
+# w8-cafe: 'café.txt' (UTF-8; git quotes it in plain porcelain output).
+cat >"$TMP/stub-cafe.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'stub-modified-cafe\n' >>'café.txt'
+exit 0
+EOF
+chmod +x "$TMP/stub-cafe.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-cafe"*) printf 'orig-cafe\n' >"$SVC/café.txt" ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-cafe >/dev/null 2>&1 || true
+rm -f "$SVC/café.txt"
+s1_cafe_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-cafe.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-cafe --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 cafe untracked content check" >/dev/null 2>"$TMP/s1-cafe.err" || s1_cafe_rc=$?
+if [ "$s1_cafe_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-cafe.err" \
+    && ! awk -F'\t' -v t="t-s1-cafe" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-cafe-untracked-modified-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-cafe rc=$s1_cafe_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-cafe.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -f "$SVC/café.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-cafe >/dev/null 2>&1 || true
+
+# w8-quote: 'quote"x.txt' (embedded double quote; git C-quotes it too).
+cat >"$TMP/stub-quote.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'stub-modified-quote\n' >>'quote"x.txt'
+exit 0
+EOF
+chmod +x "$TMP/stub-quote.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-quote"*) printf 'orig-quote\n' >"$SVC"/'quote"x.txt' ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-quote >/dev/null 2>&1 || true
+rm -f "$SVC/quote\"x.txt"
+s1_quote_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-quote.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-quote --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 quote untracked content check" >/dev/null 2>"$TMP/s1-quote.err" || s1_quote_rc=$?
+if [ "$s1_quote_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-quote.err" \
+    && ! awk -F'\t' -v t="t-s1-quote" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-quote-untracked-modified-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-quote rc=$s1_quote_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-quote.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -f "$SVC/quote\"x.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-quote >/dev/null 2>&1 || true
+
+# w8-linkdir: untracked dir holding a symlink; stub retargets the link
+# (regular files untouched) -> LINK line changes -> FAIL rc 1, no outcome.
+cat >"$TMP/stub-linkdir.sh" <<'EOF'
+#!/usr/bin/env bash
+ln -sfn target-b.txt linkdir/link.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-linkdir.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-linkdir"*)
+    mkdir -p "$SVC/linkdir"
+    printf 'orig-a\n' >"$SVC/linkdir/target-a.txt"
+    printf 'orig-b\n' >"$SVC/linkdir/target-b.txt"
+    ln -sfn target-a.txt "$SVC/linkdir/link.txt"
+    ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-linkdir >/dev/null 2>&1 || true
+rm -rf "$SVC/linkdir"
+s1_linkdir_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-linkdir.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-linkdir --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 linkdir untracked symlink check" >/dev/null 2>"$TMP/s1-linkdir.err" || s1_linkdir_rc=$?
+if [ "$s1_linkdir_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-linkdir.err" \
+    && ! awk -F'\t' -v t="t-s1-linkdir" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-linkdir-symlink-retarget-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-linkdir rc=$s1_linkdir_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-linkdir.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -rf "$SVC/linkdir"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-linkdir >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
