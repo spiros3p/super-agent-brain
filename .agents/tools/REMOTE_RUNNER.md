@@ -173,8 +173,7 @@ back to 3600 loudly). `OPENCODE_RUNNER_POLL_INTERVAL` (default 3) sets fallback 
   Variant precedence: `--variant`, `OPENCODE_RUNNER_VARIANT`, lane file
   `.variant`; empty omitted (key absent). Session create never carries a
   model field. Value without a slash is rejected (exit 64). Allowlist mirrors
-  `opencode-exec.sh` (`opencode-go/*`, `nvidia/*`,
-  `opencode/deepseek-v4.1-flash-free` only; paid `opencode/*` rejected,
+  `opencode-exec.sh` (`opencode-go/*`, `nvidia/*`; paid `opencode/*` rejected,
   exit 64; `nvidia/*` GLM models pass the model allowlist, but designer/tester
   lanes stay local by lane allowlist). No runner default: every session gets an explicit
   model. Examples: build `run acme/app --model

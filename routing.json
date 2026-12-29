@@ -16,7 +16,7 @@
     "minimax-m3.1-flash"
   ],
   "smoke": {
-    "provider": "opencode",
-    "model": "deepseek-v4.1-flash-free"
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash"
   }
 }

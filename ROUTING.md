@@ -2,7 +2,7 @@
 
 > **Default rule: predictable cost, zero surprise API spend.** Default template uses OpenCode Go Plus, free OpenCode Zen, free NVIDIA NIM endpoints. During `SETUP.md`, keep defaults or customize harnesses, providers, per-lane models.
 
-> **Routing config single home**: `routing.json` (repo root) holds the orchestrator slug, verified-minimal model, flagship patterns, allowed providers, `thinking_variant_models` (required non-empty arrays: `flagship_models`, `allowed_providers`, `thinking_variant_models`) and the free smoke exception. Scripts read it (one jq if present, else python3, call per process; getters return empty on missing/malformed config, no fallback defaults); `scripts/check-model-routing.sh` fails closed when it is missing/malformed. An orchestrator slug change edits `routing.json` AND `dsh/models/orchestrator.yml` to match (two-file mirror, equality enforced by the checker). The routing table below is generated — regenerate with `bash scripts/generate-routing-table.sh --write` after editing lane files or `routing.json`.
+> **Routing config single home**: `routing.json` (repo root) holds the orchestrator slug, verified-minimal model, flagship patterns, allowed providers, `thinking_variant_models` (required non-empty arrays: `flagship_models`, `allowed_providers`, `thinking_variant_models`) and the smoke exception. Scripts read it (one jq if present, else python3, call per process; getters return empty on missing/malformed config, no fallback defaults); `scripts/check-model-routing.sh` fails closed when it is missing/malformed. An orchestrator slug change edits `routing.json` AND `dsh/models/orchestrator.yml` to match (two-file mirror, equality enforced by the checker). The routing table below is generated — regenerate with `bash scripts/generate-routing-table.sh --write` after editing lane files or `routing.json`.
 
 ## Seats (Harnesses)
 
@@ -34,7 +34,7 @@
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 <!-- END GENERATED ROUTING TABLE -->
 
-**Smoke lane**: `opencode/models/smoke.json` is zero-cost free-Zen `plan` lane (`opencode/deepseek-v4.1-flash-free`, high) for setup/boot checks. New scope runs `smoke` first, then batch with `--batch`.
+**Smoke lane**: `opencode/models/smoke.json` is the Go-subscription `plan` lane (`opencode-go/deepseek-v4.1-flash`, max) for setup/boot checks (switched from free-Zen 2026-12-29 — free endpoint stopped accepting calls). New scope runs `smoke` first, then batch with `--batch`.
 
 **Reviewer diversity (`DECISIONS/ADR-005-reviewer-diversity.md`)**: reviewer must come from different model family than builder. Skip fallback rung matching builder's family. Review executor uses read-only `plan` agent: comments, never edits.
 
@@ -42,7 +42,7 @@
 
 ## Verified-minimal profile
 
-Definition: every routing-table lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Smoke lane is the exception — stays free-Zen `opencode/deepseek-v4.1-flash-free`, covered by the network probe, not the minimal profile. Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
+Definition: every routing-table lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Smoke lane is the exception — `opencode-go/deepseek-v4.1-flash` (max), not part of the minimal profile. Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
 
 This profile maps every lane (including review) to one model and is therefore NOT cross-family-diversity-compliant — endpoint-verification profile only; shipped defaults (routing table) remain the diversity-checked configuration.
 

@@ -885,7 +885,7 @@ check "allowlist-opencode-go" "$code" "0"
 check_model_allowed "nvidia/stepfun-ai/step-5-preview" >/dev/null 2>&1; code=$?
 check "allowlist-nvidia" "$code" "0"
 check_model_allowed "opencode/deepseek-v4.1-flash-free" >/dev/null 2>&1; code=$?
-check "allowlist-free-zen" "$code" "0"
+check "allowlist-free-zen-rejected" "$code" "64"
 check_model_allowed "opencode/some-paid-model" >/dev/null 2>&1; code=$?
 check "allowlist-paid-rejected" "$code" "64"
 check_model_allowed "unknown/model-x" >/dev/null 2>&1; code=$?

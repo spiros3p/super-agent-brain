@@ -1,18 +1,25 @@
 name: Offline test suite
 
+# Self-hosted runner only (owner directive 2026-12-29). This workflow runs
+# ONLY on pull requests targeting `main` (branch -> main merges). Feature
+# branches and PRs into epic/feature branches are verified locally instead:
+#   shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh
+#   bash scripts/run-tests.sh
+# Edge case: if the self-hosted runner is offline (run stays queued, no
+# runner picks it up), run those same commands locally and proceed on local
+# green; do not merge on an unrun suite.
+
 on:
   pull_request:
-  push:
     branches:
       - main
-      - dev
 
 permissions:
   contents: read
 
 jobs:
   offline-suite:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

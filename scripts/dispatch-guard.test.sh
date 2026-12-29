@@ -22,7 +22,7 @@ cat >"$TMP/opencode/models/architect.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/gemini-4-argon", "variant": "high"}
 EOF
 cat >"$TMP/opencode/models/smoke.json" <<'EOF'
-{"agent": "plan", "model": "opencode/deepseek-v4.1-flash-free", "variant": "high"}
+{"agent": "plan", "model": "opencode-go/deepseek-v4.1-flash", "variant": "max"}
 EOF
 cat >"$TMP/opencode/models/planning.json" <<'EOF'
 {"agent": "plan", "model": "opencode-go/gemini-4-argon", "variant": "high"}
