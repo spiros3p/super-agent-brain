@@ -40,11 +40,17 @@ description: >
    personally by the configured owner (`OWNER_CONFIRM_USER` in
    `scripts/workspace.conf`, exact case-sensitive login; unset refuses
    fail-closed) containing the exact phrase
-   `SABO-APPROVE ticket=<ticket> brief-sha256=<hex>`, hex = sha256 over
-   the brief text with trailing newlines removed (orchestrator:
+   `SABO-APPROVE ticket=<ticket> brief-sha256=<hex> head=<40hex>`
+   (ADR-017: head-less phrases refuse): hex = sha256 over the brief
+   text with trailing newlines removed (orchestrator:
    `printf '%s' "$(cat brief-file)" | sha256sum`; computed before
-   dispatch, same brief string passed after `--`). The owner must post
-   that comment personally — agent-posted comments never satisfy, and
+   dispatch, same brief string passed after `--`), and
+   head = `git -C <main-dir> rev-parse HEAD` at dispatch time —
+   derive it the same way before asking for the comment; a moved
+   head stales the approval. One comment authorizes exactly one
+   dispatch: the wrapper consumes it pre-spawn into
+   `approvals.tsv` (replay refuses). The owner must post that
+   comment personally — agent-posted comments never satisfy, and
    the orchestrator must never post as the owner. Reviews stay local.
    Per-repo rule (step 3) still holds.
 3. **Queue the ticket (per-repo parallelism)**:

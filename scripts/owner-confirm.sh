@@ -4,9 +4,14 @@
 # P0-7/S6), sourced by opencode-exec.sh.
 # Sourced only: function definitions, no exec side effects.
 #
-# owner_confirm_verified <reference> <expected-owner/repo> <ticket> <brief-sha256>
+# owner_confirm_verified <reference> <expected-owner/repo> <ticket> <brief-sha256> <head-sha>  (ADR-017)
 #   Exit 0 iff ALL of (a)(b)(c) hold; refused (nonzero, fail-closed)
 #   otherwise. Callers die 64 on refusal.
+#   <head-sha> is the dispatch dir's local HEAD (git rev-parse HEAD)
+#   at verify time (exec: pre-attach, pre-fetch); the phrase below
+#   binds it, so an approval granted against a different tip refuses
+#   (stale). Orchestrators derive it identically before commenting:
+#   git -C <dispatch-dir> rev-parse HEAD.
 #   Canonical brief hash: <brief-sha256> is the sha256 of the brief text
 #   with ALL trailing newlines stripped, computed as
 #   printf '%s' of the TASK argv joined with spaces with trailing '\n'
@@ -27,8 +32,11 @@
 #           shorthand <owner>/<repo>#<n>
 #           -> GET /repos/<o>/<r>/issues/<n>
 #         The <o>/<r> must match the expected <owner/repo> argument when
-#         one is given. Anything else (free text) prints 'unverified
-#         format' and returns nonzero WITHOUT any network/gh call.
+#         one is given; an empty expected repo (remote-less dispatch
+#         dir: no derivable origin) waives the match for full comment
+#         URLs only — callers refuse shorthand there (ADR-017).
+#         Anything else (free text) prints 'unverified format' and
+#         returns nonzero WITHOUT any network/gh call.
 #     (b) The configured owner authored the fetched object: the JSON
 #         response's .user.login equals OWNER_CONFIRM_USER from
 #         scripts/workspace.conf (commented form, read via conf-lib.sh
@@ -41,10 +49,11 @@
 #         .title when it is a string, else ""; body null/missing/
 #         empty-string counts as absent and falls back to title; a
 #         present non-empty body always wins) contains the EXACT
-#         approval-phrase substring binding ticket + brief hash:
-#         SABO-APPROVE ticket=<ticket> brief-sha256=<hex>
-#         (<ticket> kebab shape and <hex> ^[0-9a-f]{64}$ are validated
-#         before any gh call; hash/ticket mismatch refuses.)
+#         approval-phrase substring binding ticket + brief hash + head:
+#         SABO-APPROVE ticket=<ticket> brief-sha256=<hex> head=<40hex>
+#         (BREAKING since ADR-017: head-less phrases refuse. <ticket>
+#         kebab shape, <hex> ^[0-9a-f]{64}$, and head ^[0-9a-f]{40}$ are
+#         validated before any gh call; any mismatch refuses.)
 #   JSON is parsed with jq when present, else python3; missing both, or
 #   an unparseable response, refuses fail-closed. A well-formed reference
 #   whose lookup fails prints 'cannot verify' and returns nonzero (404
@@ -65,8 +74,8 @@ if ! command -v conf_value >/dev/null 2>&1 && [ -f "$_OWNER_CONFIRM_DIR/conf-lib
   . "$_OWNER_CONFIRM_DIR/conf-lib.sh"
 fi
 
-owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-sha256>
-  local _ref="${1:-}" _expected="${2:-}" _ticket="${3:-}" _hash="${4:-}"
+owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-sha256> <head-sha>
+  local _ref="${1:-}" _expected="${2:-}" _ticket="${3:-}" _hash="${4:-}" _head="${5:-}"
   local _o="" _r="" _n="" _cid="" _path="" _bin="" _out="" _rc=0
   local _owner_user="" _conf="" _login="" _body="" _parse_rc=0 _phrase=""
 
@@ -87,9 +96,12 @@ owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-s
   fi
 
   # Safe shapes for the binding values before any gh call: ticket kebab
-  # (callers enforce the same shape) and a lowercase 64-hex brief hash.
-  if ! [[ "$_ticket" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || ! [[ "$_hash" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "owner-confirm: cannot verify '$_ref': invalid ticket or brief-sha256 shape (want kebab ticket and ^[0-9a-f]{64}$); refusing" >&2
+  # (callers enforce the same shape), a lowercase 64-hex brief hash,
+  # and a lowercase 40-hex head (ADR-017).
+  if ! [[ "$_ticket" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] \
+      || ! [[ "$_hash" =~ ^[0-9a-f]{64}$ ]] \
+      || ! [[ "$_head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "owner-confirm: cannot verify '$_ref': invalid ticket, brief-sha256, or head shape (want kebab ticket, ^[0-9a-f]{64}$, ^[0-9a-f]{40}$); refusing" >&2
     return 1
   fi
 
@@ -165,12 +177,74 @@ print(b if isinstance(b, str) else "")
     return 1
   fi
 
-  _phrase="SABO-APPROVE ticket=${_ticket} brief-sha256=${_hash}"
+  _phrase="SABO-APPROVE ticket=${_ticket} brief-sha256=${_hash} head=${_head}"
   case "$_body" in
     *"$_phrase"*) ;;
     *)
-      echo "owner-confirm: cannot verify '$_ref': missing required approval phrase for ticket $_ticket (want SABO-APPROVE ticket=<ticket> brief-sha256=<brief-sha256> in the configured owner's comment)" >&2
+      echo "owner-confirm: cannot verify '$_ref': missing required approval phrase for ticket $_ticket (want SABO-APPROVE ticket=<ticket> brief-sha256=<brief-sha256> head=<head> in the configured owner's comment)" >&2
       return 1 ;;
   esac
   return 0
+}
+
+# Consumption ledger (ADR-017): one approval authorizes exactly one
+# dispatch. The key is the canonical GitHub API path of the approved
+# OBJECT — comment-URL form keys repos/<o>/<r>/issues/comments/<cid>,
+# shorthand keys repos/<o>/<r>/issues/<n>: different objects, different
+# keys, consumption is per-key.
+owner_confirm_key() { # <reference>: print canonical API-path key; rc1 bad format (no network)
+  local _ref="${1:-}" _o="" _r=""
+  if [[ "$_ref" =~ ^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)$ ]]; then
+    printf 'repos/%s/%s/issues/comments/%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[5]}"
+    return 0
+  elif [[ "$_ref" =~ ^([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)#([1-9][0-9]*)$ ]]; then
+    printf 'repos/%s/%s/issues/%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+    return 0
+  fi
+  return 1
+}
+
+owner_confirm_consumed() { # <ledger-file> <key>: rc0 when key already consumed
+  local _ledger="${1:-}" _key="${2:-}"
+  [ -n "$_key" ] && [ -f "$_ledger" ] || return 1
+  awk -F'\t' -v k="$_key" 'NR==1 && $1=="ts_epoch" { next } $2==k { found=1 } END { exit !found }' "$_ledger"
+}
+
+owner_confirm_consume() { # <ledger-file> <key> <ticket> <brief-sha256> <head> <repo>
+  # Locked check+append (atomic): if the key is already present rc1
+  # (replay); else appends the row (header first when absent) rc0.
+  # Unwritable/missing-flock ledger rc nonzero, fail-closed. The lock
+  # is the repo ledger flock (<ledger-dir>/dispatch-log.lock via
+  # ledger-lib ledger_lock_acquire when sourced, else an equivalent
+  # flock held on the same path) — check and append both happen under it.
+  local _ledger="${1:-}" _key="${2:-}" _ticket="${3:-}" _hash="${4:-}" _head="${5:-}" _repo="${6:-}"
+  local _dir _rc=0 _own_lock=0
+  [ -n "$_ledger" ] && [ -n "$_key" ] || return 1
+  _dir="$(dirname "$_ledger")"
+  mkdir -p "$_dir" 2>/dev/null || return 1
+  chmod 700 "$_dir" 2>/dev/null || true
+  if command -v ledger_lock_acquire >/dev/null 2>&1; then
+    ledger_lock_acquire "$_ledger" || return 1
+  else
+    command -v flock >/dev/null 2>&1 || return 1
+    exec {OWNER_CONFIRM_LOCK_FD}>"$_dir/dispatch-log.lock" || return 1
+    flock "$OWNER_CONFIRM_LOCK_FD" || { exec {OWNER_CONFIRM_LOCK_FD}>&-; return 1; }
+    _own_lock=1
+  fi
+  if owner_confirm_consumed "$_ledger" "$_key"; then
+    _rc=1
+  else
+    if [ ! -f "$_ledger" ]; then
+      printf 'ts_epoch\tkey\tticket\tbrief_sha256\thead\trepo\n' >>"$_ledger" 2>/dev/null || _rc=1
+    fi
+    if [ "$_rc" -eq 0 ]; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$_key" "$_ticket" "$_hash" "$_head" "$_repo" >>"$_ledger" 2>/dev/null || _rc=1
+    fi
+  fi
+  if [ "$_own_lock" -eq 1 ]; then
+    exec {OWNER_CONFIRM_LOCK_FD}>&-
+  else
+    ledger_lock_release
+  fi
+  return "$_rc"
 }

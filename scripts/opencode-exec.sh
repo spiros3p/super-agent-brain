@@ -22,7 +22,8 @@
 #   stdout+stderr to $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/review-output.txt (chmod 600); the
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
-#   at completion (pre-restore), else no review-outcomes row + FAIL.
+#   at completion (pre-restore), else an 'unverified' review-outcomes
+#   row with evidence_class (ADR-016) + FAIL.
 #   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
 #   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
 # - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
@@ -114,10 +115,17 @@ options:
                           the reference must be authored by the configured
                           OWNER_CONFIRM_USER (scripts/workspace.conf) and
                           contain the exact approval phrase binding ticket +
-                          brief sha256 (sha256 of the brief text after --
-                          with ALL trailing newlines stripped,
-                          printf '%s' "$(cat brief-file)" | sha256sum);
-                          free text refused;
+                          brief sha256 + head (sha256 of the brief text
+                          after -- with ALL trailing newlines stripped,
+                          printf '%s' "$(cat brief-file)" | sha256sum;
+                          head = git -C <main-dir> rev-parse HEAD at
+                          dispatch time — derive it the same way before
+                          commenting; a moved head stales the approval);
+                          one comment authorizes exactly one dispatch
+                          (approvals.tsv consumption ledger, ADR-017);
+                          remote-less dirs (no derivable origin repo)
+                          accept full comment URLs only, shorthand
+                          refused; free text refused;
                           required when the brief classifies HIGH, recorded
                           in last-run only
   --no-auto               do not pass --auto (build lanes normally need it)
@@ -155,6 +163,11 @@ Notes:
     (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
     wrapper rc (after scripted-commit mapping + restore outcome) and
     the pre-restore head.
+  * trust+fence: the wrapper injects scripts/trust-preamble.txt
+    verbatim before the sync preamble on every dispatch and validates
+    hash-fenced quoting in the original brief pre-exec
+    (scripts/brief-fence.sh); a tampered/unclosed fence dies 64,
+    no fences present is fine.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/runs/<queue_slug(repo)>__<ticket>/
 EOF
 }
@@ -654,6 +667,26 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
   die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
 fi
 
+# Fence lint (deerflow-port S2): validate hash-fenced quoting in the
+# ORIGINAL brief beside the secret/risk scans, before any preamble
+# injection (BRIEF_SHA256 below stays the hash of the original brief).
+# Tampered/unclosed fences refuse dispatch; no fences is fine. The
+# validator's stderr names label+class only (no brief content echoed).
+BRIEF_FENCE="$ROOT/scripts/brief-fence.sh"
+[ -x "$BRIEF_FENCE" ] || die "missing brief fence validator: $BRIEF_FENCE"
+_fence_rc=0
+_fence_out="$(printf '%s' "$TASK" | bash "$BRIEF_FENCE" --validate - 2>&1)" || _fence_rc=$?
+[ "$_fence_rc" -eq 0 ] \
+  || die "brief fence validation failed (brief-fence.sh exit $_fence_rc): $_fence_out"
+# Trust preamble (S2): single home scripts/trust-preamble.txt, injected
+# verbatim before the sync preamble at assembly below (after this
+# validation and after BRIEF_SHA256, so the hash is unchanged). Missing
+# or unreadable text dies 64 fail-closed on every dispatch.
+TRUST_FILE="$ROOT/scripts/trust-preamble.txt"
+[ -r "$TRUST_FILE" ] || die "missing trust preamble: $TRUST_FILE"
+TRUST_BLOCK="$(cat "$TRUST_FILE"; printf x)" || die "cannot read trust preamble: $TRUST_FILE"
+TRUST_BLOCK="${TRUST_BLOCK%x}"
+
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
 # scan; HIGH requires a verified --owner-confirmation GitHub reference
 # (recorded in last-run only).
@@ -687,12 +720,32 @@ dispatch_repo_of() { # <dir>
 }
 # Verify-always: a supplied --owner-confirmation (any risk level) must be
 # a verified GitHub reference for the dispatch-dir repo before launch;
-# free text and unverifiable references die 64 here.
+# free text and unverifiable references die 64 here. ADR-017: the
+# approval binds the dispatch-dir HEAD at verify time (pre-attach,
+# pre-fetch — local HEAD before any fetch moves refs); the orchestrator
+# derives the same head before commenting. Remote-less dirs (no
+# derivable origin repo) accept full comment URLs only (expected-repo
+# check waived: the URL self-describes its repo, the head binds local
+# state); shorthand refs refuse here.
+_confirm_head=""; _confirm_repo=""; _confirm_key=""
 if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$_confirm_head" =~ ^[0-9a-f]{40}$ ]] \
+    || die "cannot bind --owner-confirmation for ticket $TICKET: cannot resolve dispatch-dir HEAD in $REAL_DIR (git rev-parse HEAD); refusing fail-closed"
   _confirm_repo="$(dispatch_repo_of "$REAL_DIR")"
-  [ -n "$_confirm_repo" ] || die "cannot determine repo for verification in $REAL_DIR (git remote get-url origin); refusing --owner-confirmation unverified for ticket $TICKET"
-  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_repo" "$TICKET" "$BRIEF_SHA256" \
-    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $_confirm_repo) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256"
+  if [ -z "$_confirm_repo" ]; then
+    case "$OWNER_CONFIRMATION" in
+      https://github.com/*) ;;
+      *) die "refusing shorthand --owner-confirmation for ticket $TICKET: dispatch dir $REAL_DIR has no derivable origin repo (remote-less); a full comment URL is required (ADR-017)" ;;
+    esac
+    _confirm_expected=""
+  else
+    _confirm_expected="$_confirm_repo"
+  fi
+  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_expected" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" \
+    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for ${_confirm_expected:-<derived-from-URL>}) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256 head=$_confirm_head"
+  _confirm_key="$(owner_confirm_key "$OWNER_CONFIRMATION")" \
+    || die "refusing --owner-confirmation for ticket $TICKET: verified reference yields no approval ledger key (internal mismatch); refusing fail-closed"
 fi
 RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
 RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
@@ -701,7 +754,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} before dispatch (free text refused)"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing exactly: SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} head=<40hex of git -C $REAL_DIR rev-parse HEAD> before dispatch (free text refused; one comment authorizes one dispatch)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
@@ -822,11 +875,11 @@ RUNTIME_FACTS="$(build_runtime_facts || true)"
 # EXIT trap armed at branch-attach restores the start branch).
 RUNTIME_FACTS="$(printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all)"
 if [ "$AGENT" = "plan" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
 elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
 else
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
@@ -904,6 +957,7 @@ printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_cl
 printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
 if [ -n "$OWNER_CONFIRMATION" ]; then
   printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" | secret_redact_all >>"$STATE/last-run.txt"
+  printf 'owner_confirmation_key=%s\n' "$_confirm_key" | secret_redact_all >>"$STATE/last-run.txt"
 fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
@@ -1037,7 +1091,10 @@ if [ "$AGENT" = "plan" ]; then
     die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
   fi
 fi
-trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# NOTE: the pre-exec EXIT trap stays armed past this point until the
+# approval-consume block below has passed (moved clear site) — consume
+# failures die 64 pre-spawn and must restore like other post-attach
+# pre-exec failures. Nothing between snapshot and consume dies.
 # Token hygiene + permission injection: GH_TOKEN is stripped from the
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
@@ -1093,6 +1150,36 @@ if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
     SESSION_CREATED=1
   fi
 fi
+# As-run review window (deerflow-port S3): review lanes only. Capture
+# the spawn-start epoch and the pre-spawn max session_message id anchor
+# for the persistent per-role session DB, so the post-run checker can
+# slice this run's rows out of the shared session. Best-effort: any
+# gap (no checker/DB/python3) degrades to verdict unknown downstream.
+REVIEW_WIN_START=0; REVIEW_WIN_END=0; REVIEW_PRE_MAX=0
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_START="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_START" in ''|*[!0-9]*) REVIEW_WIN_START=0 ;; esac
+  _review_checker="$ROOT/scripts/check-review-model.sh"
+  if [ -x "$_review_checker" ]; then
+    REVIEW_PRE_MAX="$(bash "$_review_checker" --pre-max "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" 2>/dev/null || printf '0')"
+  fi
+  case "$REVIEW_PRE_MAX" in ''|*[!0-9-]*) REVIEW_PRE_MAX=0 ;; esac
+fi
+# Approval consumption (ADR-017): immediately before spawn, after every
+# gate (secret/risk/fence/verify/preflight/snapshot all passed above).
+# The key was derived + verified at the pre-exec gate; consume checks
+# the ledger under lock (replay race loses here) and appends atomically.
+# Any supplied confirmation consumes uniformly, HIGH-required or not.
+# Die here restores via the attach EXIT trap; nothing spawns unapproved.
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_ledger="$STATE_ROOT/approvals.tsv"
+  if owner_confirm_consumed "$_confirm_ledger" "$_confirm_key"; then
+    die "refusing --owner-confirmation replay for ticket $TICKET: approval key $_confirm_key already consumed in $_confirm_ledger; one comment authorizes one dispatch — get a fresh owner comment"
+  fi
+  owner_confirm_consume "$_confirm_ledger" "$_confirm_key" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" "${_confirm_repo:-}" \
+    || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
+fi
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
@@ -1110,6 +1197,10 @@ fi
 # 1: the session-created marker gates on this (spawn succeeded), not on
 # the final rc (a plan integrity failure still proves the session ran).
 spawn_rc=$rc
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
+fi
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
 # content digest (tracked diff and/or pre-existing untracked contents)
@@ -1172,9 +1263,14 @@ fi
 # (captured BEFORE branch restore, which would move HEAD).
 # approved+match+rc0 -> 'ok' row (col value unchanged for pr-gate
 # back-compat); rejected+match+rc0 -> 'rejected' row, dispatch rc stays
-# 0 with a WARN. Missing/malformed/not-last marker, head mismatch, or
-# rc!=0 -> NO row, FAIL on stderr naming the reason class (capture
-# content is never echoed), and rc 0 becomes 1 (nonzero rc preserved).
+# 0 with a WARN; both carry evidence_class=marker (ADR-016, 8th col).
+# Missing/malformed/not-last marker, head mismatch, or rc!=0 ->
+# 'unverified' row with evidence_class in {missing,malformed,mismatch,
+# rc-nonzero} (rc-nonzero whenever child rc!=0 regardless of marker;
+# unreadable capture folds into missing), FAIL on stderr naming the
+# class (capture content never echoed), rc 0 becomes 1 (nonzero rc
+# preserved). Latest row wins in pr-gate: an unverified row revokes an
+# earlier ok for the same ticket+head (ADR-016).
 # Build/other lanes write nothing here. Append failure only warns: the
 # review already happened, so it must never mask rc.
 case "$LANE" in
@@ -1204,23 +1300,72 @@ case "$LANE" in
     else
       _marker_class="missing"
     fi
+    # ADR-016: nonzero child rc is its own evidence class regardless of
+    # marker content (a crashed reviewer proves nothing about the head).
+    if [ "$rc" -ne 0 ]; then
+      _marker_class="rc-nonzero"
+    fi
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"
       [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
       if ! ledger_append_locked "$_outcome_file" \
-          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane')" \
-          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE"; then
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" "marker"; then
         echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
       fi
       if [ "$_row_outcome" = "rejected" ]; then
         echo "opencode-exec: WARN: review verdict rejected for ticket $TICKET head=$_outcome_sha; recorded rejected outcome in $_outcome_file (dispatch rc 0)" >&2
       fi
     else
-      echo "opencode-exec: FAIL: review verdict marker $_marker_class for ticket $TICKET in $REAL_DIR (child rc=$rc; capture at $_capture_file); no review outcome recorded" >&2
+      # ADR-016: failure classes still record durable evidence — an
+      # 'unverified' row (latest-wins revokes any earlier ok for this
+      # ticket+head in pr-gate) instead of no row. Append failure only
+      # warns; rc behavior unchanged.
+      if ! ledger_append_locked "$_outcome_file" \
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "unverified" "$MODEL" "$LANE" "$_marker_class"; then
+        echo "opencode-exec: WARN: could not append unverified review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
+      fi
+      echo "opencode-exec: FAIL: review verdict marker $_marker_class for ticket $TICKET in $REAL_DIR (child rc=$rc; capture at $_capture_file); unverified review outcome recorded" >&2
       if [ "$rc" -eq 0 ]; then rc=1; fi
     fi
     ;;
 esac
+# As-run reviewer model evidence (deerflow-port S3): after the marker
+# outcome block, record which model actually served this review session
+# into $STATE_ROOT/review-model-checks.tsv (latest-wins sidecar; the
+# checker maps every evidence gap to an 'unknown' row and pr-merge
+# stamps ok as-run models, stamps '(unverified)' on unknown, and
+# refuses merge on mismatch). Best-effort: warns only, rc preserved.
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  _review_checker="$ROOT/scripts/check-review-model.sh"
+  if [ -x "$_review_checker" ]; then
+    _review_rc=0
+    bash "$_review_checker" --record "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" \
+      "$REVIEW_PRE_MAX" "$REVIEW_WIN_START" "$REVIEW_WIN_END" "$MODEL" "$TICKET" "$REPO_LOG" "${_outcome_sha:-}" \
+      "$STATE_ROOT/review-model-checks.tsv" || _review_rc=$?
+    if [ "$_review_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: as-run review model record failed (exit $_review_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
+    fi
+  else
+    echo "opencode-exec: WARN: check-review-model.sh missing at $_review_checker; as-run review evidence not recorded for ticket $TICKET" >&2
+  fi
+  # Delivery receipt (deerflow-port S4): after the as-run record (so
+  # the receipt sees the freshest sidecar), build the zero-token
+  # receipt for this ticket+head into the run dir. Evidence, not a
+  # gate: missing builder or build failure warns only, rc preserved.
+  _receipt_bin="$ROOT/scripts/delivery-receipt.sh"
+  if [ -x "$_receipt_bin" ] && [ -n "${_outcome_sha:-}" ]; then
+    _receipt_rc=0
+    bash "$_receipt_bin" --ticket "$TICKET" --repo "$REPO_LOG" --head "$_outcome_sha" \
+      --state-dir "$STATE_ROOT" || _receipt_rc=$?
+    if [ "$_receipt_rc" -ne 0 ]; then
+      echo "opencode-exec: WARN: delivery receipt build failed (exit $_receipt_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
+    fi
+  elif [ ! -x "$_receipt_bin" ]; then
+    echo "opencode-exec: WARN: delivery-receipt.sh missing at $_receipt_bin; receipt not built for ticket $TICKET" >&2
+  fi
+fi
 # Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
 # with exec rc==0 leave changes uncommitted; the wrapper now stages,
 # credential-scans, commits with the deterministic template, and pushes

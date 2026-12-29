@@ -36,9 +36,12 @@
 # prgate_review_outcome <state-dir> <ticket> <head-sha>
 #   Exit 0 and print the model iff the LATEST row (file order) for
 #   ticket + head_sha in <state-dir>/review-outcomes.tsv is "ok"
-#   (columns: ts_epoch ts_iso ticket head_sha outcome model lane).
-#   A later rejected/other row supersedes an earlier ok (and a later ok
-#   re-review supersedes an earlier rejected). Prints nothing and
+#   (columns: ts_epoch ts_iso ticket head_sha outcome model lane
+#   [evidence_class] — the optional 8th column (ADR-016) is ignored
+#   here; 7-column legacy rows read identically).
+#   A later rejected/unverified/other row supersedes an earlier ok
+#   (latest-wins revocation, ADR-016) and a later ok re-review
+#   supersedes an earlier rejected/unverified. Prints nothing and
 #   exits 1 otherwise.
 
 _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -136,6 +139,27 @@ for req in required:
         raise SystemExit(1)
 raise SystemExit(0)
 PY
+}
+
+prgate_review_model() { # <state-dir> <ticket> <head-sha>: print "<verdict> <as_run>" of latest matching sidecar row
+  # As-run evidence (deerflow-port S3): reads <state-dir>/review-model-checks.tsv
+  # (ts_epoch ticket repo head_sha configured as_run verdict) with the
+  # same latest-row-wins awk pattern as prgate_review_outcome below;
+  # check-review-model.sh --lookup reads the same file the same way.
+  # Missing sidecar/row prints "unknown" and returns 0 so the stamp
+  # path in pr-merge.sh is uniform (unknown stamps '(unverified)').
+  local _dir="${1:-}" _ticket="${2:-}" _sha="${3:-}" _f _m
+  _f="$_dir/review-model-checks.tsv"
+  _m=""
+  if [ -n "$_dir" ] && [ -n "$_ticket" ] && [ -n "$_sha" ] && [ -f "$_f" ]; then
+    _m="$(awk -F'\t' -v t="$_ticket" -v s="$_sha" '
+      NR==1 && $1=="ts_epoch" { next }
+      $2==t && $4==s { verdict=$7; asrun=$6 }
+      END { if (verdict != "") printf "%s %s", verdict, asrun }
+    ' "$_f")"
+  fi
+  [ -n "$_m" ] || _m="unknown"
+  printf '%s\n' "$_m"
 }
 
 prgate_review_outcome() { # <state-dir> <ticket> <head-sha>: print model iff latest matching row is ok
