@@ -4,6 +4,23 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.6.0] - 2026-12-29
+
+### Added
+
+- Persistent opencode sessions per (repo × role) (local-only-sessions R3, ADR-015): deterministic `ses_<queue_slug(repo)>_<role>` IDs with per-role model-state dirs under `.opencode-exec/sessions/` (0700, auth symlink refreshed per dispatch); fallback rungs reuse the role session; smoke stays ephemeral; explicit `--session-id` wins; `session=… created|continued|explicit` recorded in last-run (marker written only on the generated path, immediately pre-spawn). Continuity proven live (cross-ticket recall dispatch).
+
+### Removed
+
+- Remote executor family entirely (R1): entry + API/payload/push/maintenance libs, runner docs/fixtures/harness, `dispatch-guard --remote` mode, dispatch-rules remote modes, doctor runner check, runtime-facts runner endpoint, remote outcome rows, and ~2,900 lines of remote tests. Local dispatch behavior unchanged.
+- Parallel-executor caps and RAM machinery (R2): slot locks, `LOCAL_MAX_EXECUTORS`/`SABO_LOCAL_WORKERS`, RAM admission + 500MB floor, jobs-ledger cap refusal. The pump runs 1 active task per repo in parallel across repos (batch-barrier drain, `--max` kept, unique job IDs, ensure/stop-local once per drain). Ledger appends (outcomes/review/dirty-finishes) are now lock-serialized.
+
+### Changed (breaking, pre-1.0)
+
+- No remote dispatch mode exists; `--remote`/`--repo` guard flags are unknown-flag errors.
+- `LOCAL_MAX_EXECUTORS` / `SABO_LOCAL_WORKERS` / `LOCAL_WORKER_RAM_EST_MB` config keys removed (legacy env values are ignored).
+- ADR-015 supersedes ADR-009 Decision 3's global max-1 clause + B3 amendment + predictable-memory consequence; zero worktrees, fail-closed base sync, and per-repo serialization preserved.
+
 ## [0.5.1] - 2026-12-29
 
 ### Changed

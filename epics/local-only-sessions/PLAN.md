@@ -77,3 +77,5 @@ Threat/perf model: single-operator self-hosted container/host; no resource manag
 - F1 Promotion: VERSION 0.6.0 + CHANGELOG [0.6.0] (breaking notes: remote gone, caps
   gone, session semantics) + PRODUCT status; whole-epic final review; epic→main PR
   left unmerged for owner; tag/release by owner.
+
+Status: R0–R4 landed (PRs #93–#97); F1 promoted 0.6.0; final whole-epic review next.
