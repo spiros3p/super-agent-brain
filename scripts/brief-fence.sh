@@ -2,8 +2,10 @@
 # Hash-fenced quoting for dispatch briefs (deerflow-port S2, ADR follows
 # the trust model in scripts/trust-preamble.txt): quoted project text in
 # a brief is wrapped in begin/end marker lines carrying the first 20 hex
-# chars of the sha256 of the interior bytes, so interior text cannot
-# close (or forge) its own block without carrying its own hash.
+# chars of the sha256 of the exact emitted interior bytes (including the
+# separator newline added when the source lacks a trailing newline), so
+# interior text cannot close (or forge) its own block without carrying
+# its own hash. Validation is exact byte equality — no tolerance.
 #
 # Usage:
 #   brief-fence.sh <label> <file>        print the fenced block to stdout
@@ -47,7 +49,7 @@ if [ "${1:-}" = "--validate" ]; then
     printf '%s' "${_h:0:20}"
   }
   _scan() {
-    local _line _kind _rest _label _token _lbl _marker_re _tok1 _tok2 _match
+    local _line _kind _rest _label _token _lbl _marker_re _tok1 _match
     while IFS= read -r _line || [ -n "$_line" ]; do
       case "$_line" in
         -----' begin '*|-----' end '*)
@@ -59,7 +61,9 @@ if [ "${1:-}" = "--validate" ]; then
           _marker_re='^([A-Za-z0-9_-]+) ([0-9a-f]{20}) -----$'
           if ! [[ "$_rest" =~ $_marker_re ]]; then
             _lbl="${_rest%% *}"
-            [ -n "$_lbl" ] || _lbl="?"
+            # Never echo raw marker text: only a charset-valid label is
+            # printed, anything else collapses to label=?.
+            [[ "$_lbl" =~ ^[A-Za-z0-9_-]+$ ]] || _lbl="?"
             echo "brief-fence: invalid fence label=$_lbl class=malformed-marker" >&2
             exit 1
           fi
@@ -75,13 +79,6 @@ if [ "${1:-}" = "--validate" ]; then
             _tok1="$(_tok_of_str "$_interior")" || fail2 "sha256sum failed on interior"
             _match=0
             [ "$_tok1" = "$_open_token" ] && _match=1
-            if [ "$_match" -eq 0 ] && [ -n "$_interior" ]; then
-              # Fence mode adds one separator newline when the source
-              # file lacks a trailing newline; accept the interior
-              # without it too (the token still binds exact bytes).
-              _tok2="$(_tok_of_str "${_interior%$'\n'}")" || _tok2=""
-              [ "$_tok2" = "$_open_token" ] && _match=1
-            fi
             [ "$_match" -eq 1 ] || _invalid "token-mismatch"
             _open_label=""; _open_token=""; _interior=""
           fi
@@ -113,11 +110,21 @@ case "$_file" in
   -*) fail2 "invalid file '$_file'" ;;
 esac
 [ -r "$_file" ] || fail2 "cannot read $_file"
-_token="$(_token_of "$_file")" || fail2 "sha256sum failed on $_file"
+# Token binds the EXACT emitted interior bytes: when the source lacks a
+# trailing newline, fence mode emits one separator newline before the
+# end marker, and that newline is part of the hashed interior.
+_sep=0
+if [ -s "$_file" ] && [ -n "$(tail -c 1 "$_file" 2>/dev/null)" ]; then
+  _sep=1
+fi
+if [ "$_sep" -eq 1 ]; then
+  _hash="$( { cat "$_file" && printf '\n'; } | sha256sum | awk '{print $1}')" || fail2 "sha256sum failed on $_file"
+  _token="${_hash:0:20}"
+else
+  _token="$(_token_of "$_file")" || fail2 "sha256sum failed on $_file"
+fi
 printf -- '----- begin %s %s -----\n' "$_label" "$_token"
 cat "$_file" || fail2 "cannot read $_file"
-if [ -s "$_file" ] && [ -n "$(tail -c 1 "$_file" 2>/dev/null)" ]; then
-  printf '\n'
-fi
+[ "$_sep" -eq 1 ] && printf '\n'
 printf -- '----- end %s %s -----\n' "$_label" "$_token"
 exit 0

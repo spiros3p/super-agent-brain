@@ -167,6 +167,7 @@ stub-s2-crlf.sh
 stub-s2-rcnonzero.sh
 quoted.txt
 trust-extracted.txt
+*.bak
 ticket-stub.sh
 ticket-stub.log
 stub-dirty.sh
@@ -2525,6 +2526,40 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s2fence-ok >/dev/null 2>&1 || true
+
+# (s2-fence) Missing shipped gate files die 64 fail-closed: no
+# brief-fence.sh validator, and no trust-preamble.txt. Fixtures rename
+# the copied files aside and restore them immediately.
+mv "$TMP/scripts/brief-fence.sh" "$TMP/scripts/brief-fence.sh.bak"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-noval >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+noval_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s2fence-noval --dir "$SVC" --task-class build -- "fence missing validator check" >/dev/null 2>"$TMP/s2fence-noval.err" || noval_rc=$?
+mv "$TMP/scripts/brief-fence.sh.bak" "$TMP/scripts/brief-fence.sh"
+if [ "$noval_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "missing brief fence validator" "$TMP/s2fence-noval.err"; then
+  echo "ok: s2fence-missing-validator-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence noval rc=$noval_rc (want 64) stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/s2fence-noval.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-noval >/dev/null 2>&1 || true
+mv "$TMP/scripts/trust-preamble.txt" "$TMP/scripts/trust-preamble.txt.bak"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+notrust_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s2fence-notrust --dir "$SVC" --task-class build -- "fence missing trust check" >/dev/null 2>"$TMP/s2fence-notrust.err" || notrust_rc=$?
+mv "$TMP/scripts/trust-preamble.txt.bak" "$TMP/scripts/trust-preamble.txt"
+if [ "$notrust_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "missing trust preamble" "$TMP/s2fence-notrust.err"; then
+  echo "ok: s2fence-missing-trust-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2fence notrust rc=$notrust_rc (want 64) stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/s2fence-notrust.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
 
 # (final-fix) Same ticket ID in two repos (pump supported case: shared-1
 # in svc-a + svc-b concurrently) must not collide: per-(repo,ticket) run

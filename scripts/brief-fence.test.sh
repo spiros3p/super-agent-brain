@@ -123,6 +123,38 @@ eq "no-args-exit-2" "$rc" "2"
 run_fence --validate
 eq "validate-no-file-exit-2" "$rc" "2"
 
+# Exact interior binding (S2 fix): one extra blank line before the end
+# marker changes the interior bytes -> token-mismatch exit 1.
+awk '/^----- end /{print ""} {print}' "$TMP/fenced.txt" >"$TMP/blankline.txt"
+run_fence --validate "$TMP/blankline.txt"
+eq "blank-line-before-end-exit-1" "$rc" "1"
+has "blank-line-class" "$TMP/err" "class=token-mismatch"
+
+# Exact binding the other way: interior with its trailing newline
+# removed (end marker glued to the last interior line) fails too.
+{ printf -- '----- begin demo %s -----\n' "$_tok"; printf 'hello fence\nsecond line'; printf -- '----- end demo %s -----\n' "$_tok"; } >"$TMP/notrail.txt"
+run_fence --validate "$TMP/notrail.txt"
+eq "removed-trailing-newline-exit-1" "$rc" "1"
+
+# Malformed marker: raw marker text is never echoed — an invalid label
+# collapses to label=? and secret-like text stays out of stderr.
+printf -- '----- begin s3cr3t-value!! abcdef0123456789abcd -----\ninterior\n' >"$TMP/malformed.txt"
+run_fence --validate "$TMP/malformed.txt"
+eq "malformed-marker-exit-1" "$rc" "1"
+has "malformed-label-question" "$TMP/err" "label=? class=malformed-marker"
+lacks "malformed-secret-not-echoed" "$TMP/err" "s3cr3t"
+
+# Missing sha256sum -> exit 2 fail-closed (bindir symlinks everything
+# the script needs except sha256sum itself).
+mkdir -p "$TMP/nosha-bin"
+for _bin in bash awk cat tail; do
+  ln -s "$(command -v "$_bin")" "$TMP/nosha-bin/$_bin"
+done
+rc=0
+PATH="$TMP/nosha-bin" bash "$FENCE" demo "$TMP/plain.txt" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "missing-sha256sum-exit-2" "$rc" "2"
+has "missing-sha256sum-named" "$TMP/err" "sha256sum not found"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
