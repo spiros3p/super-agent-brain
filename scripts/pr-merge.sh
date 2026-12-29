@@ -408,9 +408,29 @@ PY
     echo "pr-merge: $REPO#$PR refusing: --reviewer-model '$EXPLICIT_MODEL' disagrees with review outcome model '$R_MODEL' for ticket '$TICKET' at head $HEAD_SHA" >&2
     return 1
   fi
+  # As-run reviewer model (deerflow-port S3): latest sidecar row for
+  # ticket+head in review-model-checks.tsv. mismatch (served model !=
+  # configured) refuses the merge; ok stamps the as-run model; unknown
+  # (no usable session-DB evidence) stamps '<model> (unverified)'.
+  _asrun_out="$(prgate_review_model "$MERGE_STATE_DIR" "$TICKET" "$HEAD_SHA")"
+  _asrun_verdict="${_asrun_out%% *}"
+  _asrun_model="${_asrun_out#* }"
+  [ "$_asrun_model" != "$_asrun_out" ] || _asrun_model=""
+  case "$_asrun_verdict" in
+    ok)
+      [ -n "$_asrun_model" ] && R_MODEL="$_asrun_model"
+      ;;
+    mismatch)
+      echo "pr-merge: $REPO#$PR refusing to stamp reviewer: as-run reviewer model '$_asrun_model' mismatches configured review model '$R_MODEL' for ticket '$TICKET' at head $HEAD_SHA (review-model-checks.tsv verdict mismatch)" >&2
+      return 1
+      ;;
+    *)
+      R_MODEL="$R_MODEL (unverified)"
+      ;;
+  esac
   BUILDER_MODEL="${BUILDER##* / }"
   BF="$(dr_model_family "$BUILDER_MODEL")"
-  RF="$(dr_model_family "$R_MODEL")"
+  RF="$(dr_model_family "${R_MODEL% (unverified)}")"
   if [ -n "$BF" ] && [ "$BF" = "$RF" ]; then
     echo "pr-merge: reviewer model family '$RF' must differ from builder family '$BF' (ADR-005)" >&2
     return 1

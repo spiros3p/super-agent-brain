@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -165,6 +165,7 @@ stub-s2-mismatch.sh
 stub-s2-blank.sh
 stub-s2-crlf.sh
 stub-s2-rcnonzero.sh
+stub-s3-asrun-db.sh
 quoted.txt
 trust-extracted.txt
 *.bak
@@ -2560,6 +2561,67 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
+
+# (s3-asrun) As-run reviewer model evidence (deerflow-port S3): a stub
+# that seeds the role session DB mid-run (configured model row in the
+# run window, plus an older other-session row) -> sidecar verdict ok
+# with as_run from the DB; a review run whose stub creates no DB ->
+# sidecar verdict unknown (honest default, never a crash).
+cat >"$TMP/stub-s3-asrun-db.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_sess=""; _prev=""
+for _a in "$@"; do [ "$_prev" = "--session" ] && _sess="$_a"; _prev="$_a"; done
+CHECK_STUB_SESSION="$_sess" python3 - <<'PY'
+import json, os, sqlite3, time
+db_dir = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
+os.makedirs(db_dir, exist_ok=True)
+con = sqlite3.connect(os.path.join(db_dir, "opencode.db"))
+con.execute("CREATE TABLE IF NOT EXISTS session_message (id INTEGER PRIMARY KEY, session_id TEXT, data TEXT)")
+now = int(time.time() * 1000)
+con.execute("INSERT INTO session_message VALUES (1,'ses_old_session',?)",
+            (json.dumps({"model": {"id": "old-model", "providerID": "opencode-go"}, "time": now}),))
+con.execute("INSERT INTO session_message VALUES (2,?,?)",
+            (os.environ["CHECK_STUB_SESSION"],
+             json.dumps({"model": {"id": "glm-5.3-flash", "providerID": "opencode-go"}, "time": now})))
+con.commit(); con.close()
+PY
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+chmod +x "$TMP/stub-s3-asrun-db.sh"
+rm -rf "$TMP/state/sessions/svc-a__review"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s3-asrun >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+s3_rc=0
+OPENCODE_BIN="$TMP/stub-s3-asrun-db.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s3-asrun --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s3 asrun check" >/dev/null 2>"$TMP/s3-asrun.err" || s3_rc=$?
+_s3_row="$(awk -F'\t' -v t="t-s3-asrun" '$2==t {print}' "$TMP/state/review-model-checks.tsv" 2>/dev/null || true)"
+_s3_fixture_head="$(git -C "$SVC" rev-parse HEAD)"
+if [ "$s3_rc" -eq 0 ] \
+    && awk -F'\t' -v t="t-s3-asrun" -v h="$_s3_fixture_head" '$2==t && $4==h && $5=="opencode-go/glm-5.3-flash" && $6=="opencode-go/glm-5.3-flash" && $7=="ok" {found=1} END {exit !found}' "$TMP/state/review-model-checks.tsv" 2>/dev/null; then
+  echo "ok: s3-asrun-sidecar-ok-row-bound"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s3 asrun rc=$s3_rc sidecar_row=[$_s3_row] stderr:"; cat "$TMP/s3-asrun.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ "$(bash "$TMP/scripts/check-review-model.sh" "$TMP/state" t-s3-asrun "$_s3_fixture_head")" = "ok opencode-go/glm-5.3-flash" ]; then
+  echo "ok: s3-asrun-lookup-ok"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s3 asrun lookup wrong"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s3-asrun >/dev/null 2>&1 || true
+run_exec "s3-asrun-unknown-nodb" --lane review --ticket t-s3-asrun-unk --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s3 asrun unknown check"
+if awk -F'\t' -v t="t-s3-asrun-unk" '$2==t && $7=="unknown" {found=1} END {exit !found}' "$TMP/state/review-model-checks.tsv" 2>/dev/null; then
+  echo "ok: s3-asrun-nodb-sidecar-unknown-row"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s3 asrun unknown sidecar row missing:"; cat "$TMP/state/review-model-checks.tsv" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s3-asrun-unk >/dev/null 2>&1 || true
 
 # (final-fix) Same ticket ID in two repos (pump supported case: shared-1
 # in svc-a + svc-b concurrently) must not collide: per-(repo,ticket) run
