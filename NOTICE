@@ -1,0 +1,20 @@
+Copyright (c) 2026 SABO Contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+Full license text: `LICENSE` (GNU Affero General Public License v3). Commercial licensing by separate agreement: see `COMMERCIAL.md` (dual license; decision record `DECISIONS/ADR-014-license-agpl-commercial.md`).
+
+## Vendored skills attribution
+
+Vendored skill dirs under `.agents/skills/` retain their upstream licenses (permissive MIT/Apache-2.0, compatible downstream into AGPL-3.0-only). Provenance details: `.agents/SKILL_SOURCES.md`.
+
+| Skill dir | Holder | License / notice |
+|---|---|---|
+| `.agents/skills/frontend-design` | anthropics/skills | Apache-2.0 — license text in skill dir |
+| `.agents/skills/webapp-testing` | anthropics/skills | Apache-2.0 — license text in skill dir |
+| `.agents/skills/qa-only` | Copyright (c) 2026 Garry Tan | MIT — license text in skill dir |
+| `.agents/skills/i18n-localization` | Copyright (c) 2025 Alireza Rezvani | MIT — license text in skill dir |
+| `.agents/skills/grill-me` | Copyright (c) 2026 Matt Pocock | MIT — license text in skill dir |
+| `.agents/skills/grilling` | Copyright (c) 2026 Matt Pocock | MIT — license text in skill dir |
+| `.agents/skills/caveman` | JuliusBrussee | Apache-2.0 — upstream license text retained upstream; see SKILL_SOURCES |
+| `.agents/skills/ponytail` | Copyright (c) 2026 DietrichGebert | MIT — upstream license text retained upstream; see SKILL_SOURCES |
+| `.agents/skills/ponytail-review` | Copyright (c) 2026 DietrichGebert | MIT — upstream license text retained upstream; see SKILL_SOURCES |
