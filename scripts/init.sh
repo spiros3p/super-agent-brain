@@ -38,6 +38,32 @@ fi
 DIR="$(cd "$DIR" && pwd)" || { echo "init.sh: ERROR: cannot enter dir: $DIR" >&2; exit 1; }
 SLUG="$(basename "$DIR")"
 
+# Scope scaffold source (sonnet-phase1 S3): template shipped beside this
+# script's tree (scripts/../templates/). Resolved from BASH_SOURCE so a
+# copied init.sh without its templates/ sibling degrades to a warning.
+INIT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCOPE_TEMPLATE="$INIT_SCRIPT_DIR/../templates/opencode-scope.json"
+
+scaffold_scope_for() { # <child-dir> <dry-run 0|1>: copy template when absent; never overwrite
+  local dest="$1/.opencode-scope.json"
+  if [ -e "$dest" ]; then
+    if [ "$2" = "1" ]; then
+      echo "would leave existing scope config untouched: $dest"
+    else
+      echo "scope config exists, leaving untouched: $dest"
+    fi
+    return 0
+  fi
+  if [ "$2" = "1" ]; then
+    echo "would scaffold $dest from templates/opencode-scope.json (commit it to the base branch: role-scope reads the base ref via API, so it must land on base to govern PRs)"
+  elif [ -f "$SCOPE_TEMPLATE" ]; then
+    cp "$SCOPE_TEMPLATE" "$dest" || { echo "init.sh: ERROR: cannot write $dest" >&2; return 1; }
+    echo "scaffolded $dest from templates/opencode-scope.json - commit it to the base branch (role-scope reads the base ref via API, so it must land on base to govern PRs)"
+  else
+    echo "init.sh: WARN: scope template not found ($SCOPE_TEMPLATE); skipping scaffold for $dest" >&2
+  fi
+}
+
 CONF_DIR="$DIR/scripts"
 CONF="$CONF_DIR/workspace.conf"
 GITIGNORE="$DIR/.gitignore"
@@ -237,6 +263,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     echo "would append: (nothing)"
   fi
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    scaffold_scope_for "$DIR/${NAMES[$i]}" 1
+    i=$((i + 1))
+  done
   echo "Dry run: nothing written."
   exit 0
 fi
@@ -273,6 +304,16 @@ else
   echo ".gitignore unchanged: $GITIGNORE"
 fi
 
+# Scope scaffold (S3): child repos lacking .opencode-scope.json get the
+# template copy (never overwrite an existing one); the printed
+# commit-to-base instruction matters because role-scope.sh reads the
+# base ref via API — an uncommitted scaffold governs nothing.
+i=0
+while [ "$i" -lt "${#NAMES[@]}" ]; do
+  scaffold_scope_for "$DIR/${NAMES[$i]}" 0
+  i=$((i + 1))
+done
+
 echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
 
 # Owner-run ruleset offer (audit-p0 G4, printed only — init never prompts
@@ -299,7 +340,7 @@ cat <<'JSON'
   "enforcement": "active",
   "conditions": {
     "ref_name": {
-      "include": ["refs/heads/main"],
+      "include": ["refs/heads/main", "refs/heads/dev"],
       "exclude": []
     }
   },
@@ -326,6 +367,7 @@ cat <<'JSON'
   "bypass_actors": []
 }
 JSON
+echo "Notes: the required status check context \"offline-suite\" is a placeholder - adjust-per-repo: replace it with this repo's required check context before posting;"
 echo "Notes: raise required_approving_review_count to 1 when reviews become GitHub approvals;"
 echo "for owner emergencies add a bypass actor (type RepositoryRole or Team, actor_id of the owner)"
 echo "to bypass_actors, or toggle enforcement off in repo Settings > Rules > Rulesets."

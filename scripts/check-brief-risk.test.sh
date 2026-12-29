@@ -39,6 +39,11 @@ expect_level "chmod-777-high" 3 "chmod_777" "chmod 777 app.sh"
 expect_level "sudo-high" 3 "sudo_command" "sudo systemctl restart nginx"
 expect_level "dd-high" 3 "dd_if" "dd if=/dev/zero of=/dev/sda bs=1M"
 expect_level "drop-table-high" 3 "destructive_sql" "DROP TABLE users;"
+# 5b. S3 HIGH additions (command-position anchored)
+expect_level "drop-database-high" 3 "drop_database" "DROP DATABASE appdb;"
+expect_level "drop-schema-high" 3 "drop_schema" "DROP SCHEMA public CASCADE;"
+expect_level "terraform-destroy-high" 3 "terraform_destroy" "terraform destroy -auto-approve"
+expect_level "tofu-destroy-high" 3 "terraform_destroy" "tofu destroy"
 # 6. other MED shapes stay exit 0
 expect_level "download-med" 0 "risk: MED" "wget https://example.invalid/f.tgz"
 expect_level "npm-install-med" 0 "package_install" "npm install"
@@ -46,6 +51,8 @@ expect_level "kill-med" 0 "kill_command" "kill 1234"
 expect_level "chmod-med" 0 "risk: MED" "chmod 644 app.sh"
 # 7. prose mentioning dangerous words mid-sentence does not false-HIGH
 expect_level "prose-mid-sentence-low" 0 "risk: LOW" "please never run rm -rf / or sudo shutdown as a joke in prose"
+expect_level "prose-drop-terraform-low" 0 "risk: LOW" "the runbook mentions DROP DATABASE and terraform destroy in passing"
+expect_level "prose-tofu-drop-schema-low" 0 "risk: LOW" "please never run tofu destroy or drop schema as a joke in prose"
 expect_level "prose-runbook-mentions-low" 0 "risk: LOW" "the runbook mentions rm -rf / in passing"
 # 7b. markdown-formatted HIGH commands (inline code, bullet, numbered,
 # indented) -> HIGH exit 3. Backtick inputs single-quoted (fixtures, not code).

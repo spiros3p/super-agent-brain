@@ -26,11 +26,14 @@ make_bin() { # <dir> [omit-binary ...]
   local dir="$1"; shift
   mkdir -p "$dir"
   local tool src skip b
-  for tool in bash env awk basename cat chmod cp dirname grep head ls mkdir rm sed sort tail tr wc; do
+  for tool in bash env awk basename cat chmod cp dirname grep head ls mkdir rm sed sort tail tr wc flock pgrep free; do
+    skip=0
+    for o in "$@"; do [ "$o" = "$tool" ] && skip=1; done
+    [ "$skip" -eq 1 ] && continue
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -59,6 +62,10 @@ EOF
       shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
       python3) printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3" ;;
       gh) printf '#!/usr/bin/env bash\necho "gh version 2.0.0"\n' >"$dir/gh" ;;
+      supervisorctl) printf '#!/usr/bin/env bash\necho "supervisorctl 4.2.1"\n' >"$dir/supervisorctl" ;;
+      setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
+      gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
+      curl) printf '#!/usr/bin/env bash\necho "curl 8.5.0"\n' >"$dir/curl" ;;
     esac
     chmod +x "$dir/$b"
   done
@@ -492,6 +499,33 @@ PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
   >"$TMP/out" 2>"$TMP/err" || rc=$?
 eq "reg-enconly-exit" "$rc" "0"
 if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
+
+# 40. Tiered deps (S3): flock/pgrep/free absent -> FAIL + exit 1 each;
+#     present in the clean shim -> PASS binary-<name> lines.
+FIX="$TMP/fix-deps-present"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+eq "deps-present-exit" "$rc" "0"
+for _db in flock pgrep free supervisorctl setsid gitleaks curl; do
+  if grep -qE "^PASS[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-present-pass-$_db"; else bad "deps-present-pass-$_db"; fi
+done
+for _db in flock pgrep free; do
+  BIN_NODEP="$TMP/bin-no${_db}"; make_bin "$BIN_NODEP" "$_db"
+  FIX="$TMP/fix-dep-no${_db}"; make_fixture "$FIX" match
+  run_doctor "$BIN_NODEP" "$FIX"
+  eq "dep-${_db}-absent-exit" "$rc" "1"
+  if grep -qE "^FAIL[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "dep-${_db}-absent-fail"; else bad "dep-${_db}-absent-fail"; fi
+done
+
+# 41. Tiered deps (S3): supervisorctl/setsid/gitleaks/curl absent ->
+#     WARN (optional), exit still 0, no FAIL.
+BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid gitleaks curl
+FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
+run_doctor "$BIN_NOOPT" "$FIX"
+eq "deps-optional-absent-exit" "$rc" "0"
+for _db in supervisorctl setsid gitleaks curl; do
+  if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
+done
+lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

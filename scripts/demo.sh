@@ -113,7 +113,12 @@ git -C "$WS/cli" commit -q -m "fix(cli): count lines correctly"
 COMMIT_STAT="$(git -C "$WS/cli" show --stat --format='%h %s' HEAD)"
 [ -n "$COMMIT_STAT" ] || fail "step 5: fix commit empty"
 printf '%s\n' "$COMMIT_STAT"
-STATUS_OUT="$(git -C "$WS/cli" status --porcelain)"
+# init.sh (step 1) scaffolds an untracked .opencode-scope.json in each
+# child repo (S3; commit-to-base is the owner's later step) - exempt it.
+STATUS_RAW=""; STATUS_RC=0
+STATUS_RAW="$(git -C "$WS/cli" status --porcelain)" || STATUS_RC=$?
+[ "$STATUS_RC" -eq 0 ] || fail "step 5: git status failed (exit $STATUS_RC)"
+STATUS_OUT="$(printf '%s\n' "$STATUS_RAW" | grep -Fxv '?? .opencode-scope.json' || true)"
 [ -z "$STATUS_OUT" ] || fail "step 5: cli tree not clean after commit: $STATUS_OUT"
 echo "[demo] step 5 PASS: fix committed, cli tree clean"
 
