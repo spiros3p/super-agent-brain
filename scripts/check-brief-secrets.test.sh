@@ -72,6 +72,12 @@ DB_SCHEME="$(printf 'post'; printf 'gres')"
 DB_USER="$(printf 'app'; printf 'user')"
 expect_hit "db-dsn-hit" "db_dsn_password" "connect to ${DB_SCHEME}://${DB_USER}:${DSN_PASS}@db.internal/app for the run"
 expect_clean "db-dsn-no-password-clean" "postgres://db.internal/app and redis://cache.internal:6379 are passwordless DSNs in prose"
+MONGO_SCHEME="$(printf 'mongo'; printf 'db+srv')"
+REDIS_SCHEME="$(printf 'red'; printf 'is')"
+expect_hit "db-dsn-mongodb-srv-hit" "db_dsn_password" "connect to ${MONGO_SCHEME}://${DB_USER}:${DSN_PASS}@cluster.example.net/app for the run"
+expect_hit "db-dsn-redis-empty-user-hit" "db_dsn_password" "connect to ${REDIS_SCHEME}://:${DSN_PASS}@cache.internal/0 for the run"
+expect_clean "db-dsn-user-no-password-clean" "connect to ${REDIS_SCHEME}://${DB_USER}@cache.internal/0 for the run"
+expect_clean "db-dsn-host-no-password-clean" "connect to ${MONGO_SCHEME}://cluster.example.net/app for the run"
 # 12. file-arg mode: clean file passes
 printf 'plain brief\n' >"$TMP/clean.txt"
 if bash "$CHECK" "$TMP/clean.txt" >/dev/null 2>"$TMP/file-clean.err"; then

@@ -162,7 +162,7 @@ mkdir -p "$(dirname "$snap")" || exit 4
   printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
   printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)"
 } >"$snap" || exit 4
-exit 0
+exit "${QUOTA_METER_EXIT:-0}"
 EOF
 chmod +x "$TMP/scripts/"*.sh
 
@@ -852,6 +852,20 @@ QREF_AFTER="$(sha256sum "$QREF_SNAP" | cut -d' ' -f1)"
 [ "$QREF_AFTER" = "$QREF_BEFORE" ] || { echo "NOT OK: failing meter must leave stale snapshot byte-identical"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 rm -f "$QUOTA_METER_FAIL_FILE"
 unset QUOTA_METER_FAIL_FILE
+
+# 16b. Meter exits 2 (>=80%) / 3 (>=95%) AFTER writing the snapshot are
+# success: snapshot fresh, and NO 'refresh failed' warning.
+for qcode in 2 3; do
+  {
+    printf '# quota-snapshot\t1\n'
+    printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+    printf '1\t2026-01-01T00:00:00Z\trolling\t97\t-\tok\n'
+  } >"$QREF_SNAP"
+  qref_rc=0
+  env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" QUOTA_METER_EXIT="$qcode" bash "$PUMP" --root "$TMP" >"$TMP/pump-quota-exit$qcode.out" 2>"$TMP/pump-quota-exit$qcode.err" || qref_rc=$?
+  if [ "$qref_rc" = "0" ] && ! grep -qF "refresh failed" "$TMP/pump-quota-exit$qcode.err"; then echo "ok: pump-quota-exit$qcode-no-refresh-failed-warning"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode want rc0 + no 'refresh failed' warning (rc=$qref_rc):"; cat "$TMP/pump-quota-exit$qcode.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+  if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-exit$qcode-snapshot-fresh"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+done
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

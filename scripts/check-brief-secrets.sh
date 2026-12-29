@@ -28,7 +28,7 @@ PATTERNS=(
   '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----@@private_key'
   '[Aa]uthorization[[:space:]]*:@@Authorization_header'
   '[Bb]earer[[:space:]]+(?=[A-Za-z0-9._~+/-]{20,})(?=[A-Za-z0-9._~+/-]*[0-9])(?=[A-Za-z0-9._~+/-]*[a-z])(?=[A-Za-z0-9._~+/-]*[A-Z])[A-Za-z0-9._~+/-]{20,}@@bearer_token'
-  '\b(postgres|postgresql|mysql|mongo|mongodb|redis|rediss|amqp|amqps)://[^\s/:@]+:[^\s/@]+@[^\s/]+@@db_dsn_password'
+  '\b(postgres|postgresql|mysql|mongodb\+srv|mongo|mongodb|redis|rediss|amqp|amqps)://[^\s/:@]*:[^\s/@]+@[^\s/]+@@db_dsn_password'
   'bash[[:space:]]+-x@@bash_trace_flag'
   'set[[:space:]]+(-x|[+-]o[[:space:]]+xtrace)@@shell_xtrace'
   '(?i)password[[:space:]]*[:=][[:space:]]*\S+@@password_assignment'

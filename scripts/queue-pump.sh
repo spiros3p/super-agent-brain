@@ -604,9 +604,12 @@ refresh_quota_snapshot() {
     echo "queue-pump: WARN quota snapshot missing/stale ($snap_path) and quota-meter.sh unavailable; continuing fail-open" >&2
     return 0
   fi
-  if ! bash "$QUOTA_BIN" --snapshot "$snap_path"; then
-    echo "queue-pump: WARN quota-meter refresh failed for $snap_path; continuing fail-open" >&2
-  fi
+  local meter_rc=0
+  bash "$QUOTA_BIN" --snapshot "$snap_path" || meter_rc=$?
+  case "$meter_rc" in
+    0|2|3) ;; # 2/3: snapshot written, usage >=80% / >=95% (quota-meter.sh)
+    *) echo "queue-pump: WARN quota-meter refresh failed for $snap_path; continuing fail-open" >&2 ;;
+  esac
   return 0
 }
 
