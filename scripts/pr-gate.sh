@@ -36,9 +36,12 @@
 # prgate_review_outcome <state-dir> <ticket> <head-sha>
 #   Exit 0 and print the model iff the LATEST row (file order) for
 #   ticket + head_sha in <state-dir>/review-outcomes.tsv is "ok"
-#   (columns: ts_epoch ts_iso ticket head_sha outcome model lane).
-#   A later rejected/other row supersedes an earlier ok (and a later ok
-#   re-review supersedes an earlier rejected). Prints nothing and
+#   (columns: ts_epoch ts_iso ticket head_sha outcome model lane
+#   [evidence_class] — the optional 8th column (ADR-016) is ignored
+#   here; 7-column legacy rows read identically).
+#   A later rejected/unverified/other row supersedes an earlier ok
+#   (latest-wins revocation, ADR-016) and a later ok re-review
+#   supersedes an earlier rejected/unverified. Prints nothing and
 #   exits 1 otherwise.
 
 _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
