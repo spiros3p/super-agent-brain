@@ -2366,6 +2366,55 @@ set -e
 check "merge-g1-skipped-neutral-green" "$code" "0"
 rm -f "$FAKE_DIR/rollup-311"
 
+# 23h2. S2 named required checks: PR_MERGE_REQUIRED_CHECKS contexts must
+# be present SUCCESS (SKIPPED/absent refuse); unset keeps legacy SKIPPED
+# green; whitespace/empty entries trimmed; workspace.conf commented form
+# read via conf_value (PR_GATE_WORKSPACE_CONF seam).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-321"
+printf 'dev' >"$FAKE_DIR/base-321"
+printf '%s' '[{"name":"required-ci","conclusion":"SKIPPED"},{"name":"other","conclusion":"SUCCESS"}]' >"$FAKE_DIR/rollup-321"
+: >"$FAKE_LOG"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='required-ci' main_pr_merge o/r 321 2>&1)"; code=$?
+set -e
+check "named-required-skipped-refused" "$code" "1"
+case "$out" in *"CI not green"*) check "named-required-skipped-message" "yes" "yes" ;; *) check "named-required-skipped-message" "$out" "*CI not green*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "named-required-skipped-no-merge" "merged" "not-merged"; else check "named-required-skipped-no-merge" "yes" "yes"; fi
+rm -f "$FAKE_DIR/rollup-321"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-322"
+printf 'dev' >"$FAKE_DIR/base-322"
+printf '%s' '[{"name":"required-ci","conclusion":"SUCCESS"},{"name":"other","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-322"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS=' required-ci , , ' main_pr_merge o/r 322 2>&1)"; code=$?
+set -e
+check "named-required-success-pass-trimmed" "$code" "0"
+rm -f "$FAKE_DIR/rollup-322"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-323"
+printf 'dev' >"$FAKE_DIR/base-323"
+printf '%s' '[{"name":"required-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-323"
+set +e
+out="$(unset PR_MERGE_REQUIRED_CHECKS; main_pr_merge o/r 323 2>&1)"; code=$?
+set -e
+check "unnamed-legacy-skipped-pass" "$code" "0"
+rm -f "$FAKE_DIR/rollup-323"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-324"
+printf 'dev' >"$FAKE_DIR/base-324"
+printf '%s' '[{"name":"other","conclusion":"SUCCESS"}]' >"$FAKE_DIR/rollup-324"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='required-ci' main_pr_merge o/r 324 2>&1)"; code=$?
+set -e
+check "named-required-absent-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-324"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-325"
+printf 'dev' >"$FAKE_DIR/base-325"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-325"
+printf '# PR_MERGE_REQUIRED_CHECKS=file-ci\n' >"$Tworking/prgate-test.conf"
+set +e
+out="$(unset PR_MERGE_REQUIRED_CHECKS; PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 325 2>&1)"; code=$?
+set -e
+check "named-required-conf-file-skipped-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-325"
+
 # 23i. G1 fix, production-path outcomes state-dir: WITHOUT
 # ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is found
 # (writer-aligned: opencode-exec.sh honors the env unconditionally), and a

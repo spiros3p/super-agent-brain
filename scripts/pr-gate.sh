@@ -24,6 +24,13 @@
 #   Any FAILURE/TIMED_OUT/CANCELLED/ACTION_REQUIRED/other conclusion,
 #   non-SUCCESS state, pending entry, or null/missing conclusion/state is
 #   NOT green. Empty or missing rollup is NOT green (missing CI, never green).
+#   Named required checks (S2): when PR_MERGE_REQUIRED_CHECKS is non-empty
+#   (env wins when set; otherwise the commented-form workspace.conf key
+#   `# PR_MERGE_REQUIRED_CHECKS=a,b` via conf-lib conf_value), every listed
+#   context (CheckRun name / StatusContext context) must additionally be
+#   present with conclusion/state SUCCESS — SKIPPED/NEUTRAL/absent refuse.
+#   Entries are whitespace-trimmed, empty entries ignored. Unset/empty
+#   keeps the legacy predicate above unchanged.
 #
 # prgate_review_outcome <state-dir> <ticket> <head-sha>
 #   Exit 0 and print the model iff <state-dir>/review-outcomes.tsv has an
@@ -31,6 +38,24 @@
 #   head_sha outcome model lane). Prints nothing and exits 1 otherwise.
 
 _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# conf-lib (conf_value) for the named-checks config below. pr-merge.sh /
+# auto-merge-deps.sh do not source it themselves, and it is side-effect
+# free (function definitions only), so sourcing here is safe; the guard
+# avoids re-sourcing when a caller already loaded it.
+if ! declare -F conf_value >/dev/null 2>&1; then
+  # shellcheck source=conf-lib.sh
+  . "$_PRGATE_DIR/conf-lib.sh" 2>/dev/null || true
+fi
+
+prgate_required_checks() { # print raw PR_MERGE_REQUIRED_CHECKS (env when set, else workspace.conf)
+  if [ -n "${PR_MERGE_REQUIRED_CHECKS+x}" ]; then
+    printf '%s' "$PR_MERGE_REQUIRED_CHECKS"
+    return 0
+  fi
+  if declare -F conf_value >/dev/null 2>&1; then
+    conf_value "${PR_GATE_WORKSPACE_CONF:-$_PRGATE_DIR/workspace.conf}" PR_MERGE_REQUIRED_CHECKS
+  fi
+}
 
 prgate_fetch_detail() { # <repo> <pr> <outfile-json> [extra-fields-csv]
   local _repo="${1:-}" _pr="${2:-}" _out="${3:-}" _extra="${4:-}"
@@ -46,10 +71,11 @@ prgate_fetch_detail() { # <repo> <pr> <outfile-json> [extra-fields-csv]
 }
 
 prgate_ci_green() { # <detail-json>: 0 iff rollup present and every entry green
-  local _f="${1:-}"
+  local _f="${1:-}" _required=""
   [ -n "$_f" ] && [ -f "$_f" ] || return 1
   command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$_f" <<'PY'
+  _required="$(prgate_required_checks)"
+  python3 - "$_f" "$_required" <<'PY'
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
@@ -59,33 +85,48 @@ except Exception:
 roll = d.get("statusCheckRollup") if isinstance(d, dict) else None
 if not isinstance(roll, list) or len(roll) == 0:
     raise SystemExit(1)
+required = []
+if len(sys.argv) > 2:
+    required = [p.strip() for p in sys.argv[2].split(",")]
+    required = [p for p in required if p]
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
+named = {}  # context name -> list of strict-SUCCESS booleans (one per entry)
 for c in roll:
     if not isinstance(c, dict):
         raise SystemExit(1)
     typ = str(c.get("__typename", "") or "")
+    cname = str(c.get("name") or c.get("context") or "")
+    strict_ok = False
     if typ == "StatusContext":
         if str(c.get("state") or "").upper() != "SUCCESS":
             raise SystemExit(1)
-        continue
-    if typ == "CheckRun":
+        strict_ok = True
+    elif typ == "CheckRun":
         concl = c.get("conclusion")
         if concl is None or str(concl).upper() not in GREEN:
             raise SystemExit(1)
         status = str(c.get("status") or "").upper()
         if status and status != "COMPLETED":
             raise SystemExit(1)
-        continue
-    # No __typename (fixtures / partial payloads): conclusion wins when the
-    # key is present (null is NOT green), else a StatusContext-like state.
-    if "conclusion" in c:
+        strict_ok = str(concl).upper() == "SUCCESS"
+    elif "conclusion" in c:
+        # No __typename (fixtures / partial payloads): conclusion wins when
+        # the key is present (null is NOT green).
         concl = c.get("conclusion")
         if concl is None or str(concl).upper() not in GREEN:
             raise SystemExit(1)
+        strict_ok = str(concl).upper() == "SUCCESS"
     elif "state" in c:
         if str(c.get("state") or "").upper() != "SUCCESS":
             raise SystemExit(1)
+        strict_ok = True
     else:
+        raise SystemExit(1)
+    if cname:
+        named.setdefault(cname, []).append(strict_ok)
+for req in required:
+    vals = named.get(req)
+    if not vals or not all(vals):
         raise SystemExit(1)
 raise SystemExit(0)
 PY

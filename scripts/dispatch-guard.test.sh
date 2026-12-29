@@ -45,6 +45,12 @@ EOF
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tsmoked-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
 printf '1\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tstale-smoke-ticket\tbuild\t-\n' >>"$TMP/.opencode-exec/dispatch-log.tsv"
+# S2 per-run outcomes (dispatch-outcomes.tsv): rc=0 smoke rows unlock
+# --batch; log rows above alone no longer do.
+printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$TMP/.opencode-exec/dispatch-outcomes.tsv"
+printf '%s\t2026-11-20T00:00:00Z\tsmoked-ticket\tsmoke\trepo\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
+printf '1\t2026-11-20T00:00:00Z\tstale-smoke-ticket\tsmoke\trepo\t0\tabc123\n' >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
+printf '%s\t2026-11-20T00:00:00Z\tfailed-smoke-ticket\tsmoke\trepo\t1\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 # Default quota snapshot (M1b): fresh below-warn so pre-existing cases run
 # the quota path silent-green. Quota cases below use per-case fixtures via
 # QUOTA_SNAPSHOT_FILE.
@@ -156,47 +162,58 @@ expect_fail "remote-no-repo" "--repo" --lane build --ticket abc-123 --task-class
 expect_fail "remote-with-dir" "no local dir" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor --dir "$REPO"
 # 16. remote build with exact lane model passes (narrow exception, no worktree flag)
 expect_pass "remote-ok" --lane build --ticket abc-123 --task-class build --remote --repo acme/app --model opencode-go/muse-spark-1.3-contributor
-# 17. batch without smoke row fails
-expect_fail "batch-no-smoke" "no recent (24h) smoke row" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
-# 18. batch with smoke row passes
+# 17. batch without smoke outcome row fails (message says rerun smoke)
+expect_fail "batch-no-smoke" "rerun smoke" --lane build --ticket fresh-1 --task-class build --dir "$REPO" --batch
+grep -qF "no recent (24h) smoke row" "$TMP/batch-no-smoke.err" || { echo "NOT OK: batch-no-smoke message misses smoke-row phrase:"; cat "$TMP/batch-no-smoke.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 18. batch with rc=0 smoke OUTCOME row passes
 expect_pass "batch-ok" --lane build --ticket smoked-ticket --task-class build --dir "$REPO" --batch
+# 18b. batch with only an rc=1 smoke outcome row fails (S2)
+expect_fail "batch-failed-smoke-outcome" "rerun smoke" --lane build --ticket failed-smoke-ticket --task-class build --dir "$REPO" --batch
+# 18c. batch with only a dispatch-LOG smoke row (no outcome) fails (S2,
+# fail-closed: pre-S2 smoke must rerun). fresh-1 has neither; give it a
+# log-only row here (ticket+repo stamped in the log) and still refuse.
+printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tlogonly-ticket\tbuild\t-\trepo\t%s/repo\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+expect_fail "batch-logonly-smoke-refused" "rerun smoke" --lane build --ticket logonly-ticket --task-class build --dir "$REPO" --batch
 # 19. batch on smoke lane fails
 expect_fail "batch-on-smoke" "--batch on smoke" --lane smoke --ticket smoked-ticket --task-class build --dir "$REPO" --batch
-# 19b. batch with only a stale (>24h) smoke row fails
+# 19b. batch with only a stale (>24h) smoke outcome row fails
 expect_fail "batch-stale-smoke" "no recent (24h) smoke row" --lane build --ticket stale-smoke-ticket --task-class build --dir "$REPO" --batch
-# 19c. smoke row bound to ANOTHER repo (col 10) does not admit this repo;
-# matching repo admits; legacy 9-col rows (col 10 absent) still admit.
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tcrossrepo-ticket\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+# 19c. smoke outcome bound to ANOTHER repo (col 5) does not admit this
+# repo; matching repo admits; an outcome with empty repo admits by
+# ticket+recency (analogous legacy rule).
+printf '%s\t2026-11-20T00:00:00Z\tcrossrepo-ticket\tsmoke\tsvc\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_fail "batch-crossrepo-smoke-refused" "no recent (24h) smoke row" --lane build --ticket crossrepo-ticket --task-class build --dir "$REPO" --batch
 expect_pass "batch-crossrepo-own-repo-ok" --lane build --ticket crossrepo-ticket --task-class build --dir "$TMP/svc" --batch
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\tlegacy9-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
-expect_pass "batch-legacy-9col-smoke-ok" --lane build --ticket legacy9-ticket --task-class build --dir "$REPO" --batch
+printf '%s\t2026-11-20T00:00:00Z\tlegacy9-ticket\tsmoke\t\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
+expect_pass "batch-legacy-emptyrepo-outcome-ok" --lane build --ticket legacy9-ticket --task-class build --dir "$REPO" --batch
 # 19d. Remote --batch: owner/repo resolves to the workspace dir slug stamped
-# by local smoke rows (conf: repo|...:org/repo.git). Matching slug admits,
-# another repo's slug refuses.
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke1\tbuild\t-\trepo\t%s/repo\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+# by local smoke outcomes (conf: repo|...:org/repo.git). Matching slug
+# admits, another repo's slug refuses.
+printf '%s\t2026-11-20T00:00:00Z\trsmoke1\tsmoke\trepo\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_pass "batch-remote-smoke-ok" --lane build --ticket rsmoke1 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke2\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+printf '%s\t2026-11-20T00:00:00Z\trsmoke2\tsmoke\tsvc\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_fail "batch-remote-crossrepo-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke2 --task-class build --remote --repo org/repo --model opencode-go/muse-spark-1.3-contributor --batch
 # 19e. Unresolvable remote repo (not in workspace.conf): another repo's
-# stamped row must NOT admit it (fail closed); a legacy unstamped row does.
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke3\tbuild\t-\tsvc\t%s/svc\n' "$(date +%s)" "$TMP" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+# stamped outcome must NOT admit it (fail closed); an unstamped outcome
+# (empty repo) does.
+printf '%s\t2026-11-20T00:00:00Z\trsmoke3\tsmoke\tsvc\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_fail "batch-remote-unresolved-stamped-refused" "no recent (24h) smoke row" --lane build --ticket rsmoke3 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trsmoke4\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-log.tsv"
+printf '%s\t2026-11-20T00:00:00Z\trsmoke4\tsmoke\t\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/dispatch-outcomes.tsv"
 expect_pass "batch-remote-unresolved-legacy-ok" --lane build --ticket rsmoke4 --task-class build --remote --repo org/notinconf --model opencode-go/muse-spark-1.3-contributor --batch
-# 19f. OPENCODE_EXEC_STATE state-dir rule: --batch reads the smoke log from
-# the alt state (ticket exists only there, not in the default log).
+# 19f. OPENCODE_EXEC_STATE state-dir rule: --batch reads the smoke
+# outcomes from the alt state (ticket exists only there).
 # Alt state lives under the gitignored .opencode-exec/ so the platform-root
 # dirty-tree checks below stay clean.
 mkdir -p "$TMP/.opencode-exec/alt-state"
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/alt-state/dispatch-log.tsv"
-printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\talt-smoke-ticket\tbuild\t-\n' "$(date +%s)" >>"$TMP/.opencode-exec/alt-state/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$TMP/.opencode-exec/alt-state/dispatch-outcomes.tsv"
+printf '%s\t2026-11-20T00:00:00Z\talt-smoke-ticket\tsmoke\trepo\t0\tabc123\n' "$(date +%s)" >>"$TMP/.opencode-exec/alt-state/dispatch-outcomes.tsv"
 if OPENCODE_EXEC_STATE="$TMP/.opencode-exec/alt-state" bash "$GUARD" --lane build --ticket alt-smoke-ticket --task-class build --dir "$REPO" --batch >/dev/null 2>"$TMP/batch-alt-state.err"; then
   echo "ok: batch-alt-state-ok"; PASS=$((PASS+1))
 else
-  echo "NOT OK: batch-alt-state should PASS via OPENCODE_EXEC_STATE log:"; cat "$TMP/batch-alt-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: batch-alt-state should PASS via OPENCODE_EXEC_STATE outcomes:"; cat "$TMP/batch-alt-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-# 19g. Rotated-only smoke row (B8): smoke row only in .1.gz admits --batch.
+# 19g. Log-only smoke in a rotated generation (B8 .1.gz) no longer
+# admits --batch (S2): no outcomes file -> refused, rerun smoke.
 mkdir -p "$TMP/.opencode-exec/alt-state-rot"
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$TMP/.opencode-exec/alt-state-rot/dispatch-log.tsv"
 {
@@ -204,9 +221,11 @@ printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treaso
   printf '%s\t2026-11-20T00:00:00Z\tsmoke\tplan\topencode/deepseek-v4.1-flash-free\thigh\trot-smoke-ticket\tbuild\t-\n' "$(date +%s)"
 } | gzip >"$TMP/.opencode-exec/alt-state-rot/dispatch-log.tsv.1.gz"
 if OPENCODE_EXEC_STATE="$TMP/.opencode-exec/alt-state-rot" bash "$GUARD" --lane build --ticket rot-smoke-ticket --task-class build --dir "$REPO" --batch >/dev/null 2>"$TMP/batch-rot-state.err"; then
-  echo "ok: batch-rotated-smoke-ok"; PASS=$((PASS+1))
+  echo "NOT OK: batch-rotated-logonly-smoke should be REFUSED (S2):"; FAIL_COUNT=$((FAIL_COUNT+1))
+elif grep -qF "rerun smoke" "$TMP/batch-rot-state.err"; then
+  echo "ok: batch-rotated-logonly-smoke-refused-s2"; PASS=$((PASS+1))
 else
-  echo "NOT OK: batch-rotated-smoke should PASS via .1.gz smoke row:"; cat "$TMP/batch-rot-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: batch-rotated-logonly refusal misses rerun-smoke:"; cat "$TMP/batch-rot-state.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 # 20. local dir outside the root fails
 expect_fail "dir-outside" "main checkout" --lane build --ticket abc-123 --task-class build --dir /tmp

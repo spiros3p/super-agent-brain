@@ -16,11 +16,22 @@ trap 'rm -f "$ORCHESTRATOR_JOBS_FILE"; rm -rf "$OPENCODE_EXEC_STATE" "$FORGED_ST
 # Forged log: a build row minted outside the real dispatch log.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$FORGED_STATE/dispatch-log.tsv"
 printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\tforged-ticket-1\tbuild\t-\n' >>"$FORGED_STATE/dispatch-log.tsv"
+printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$FORGED_STATE/dispatch-outcomes.tsv"
+printf '1763630000\t2026-11-20T00:00:00Z\tforged-ticket-1\tbuild\t-\t0\tabc123\n' >>"$FORGED_STATE/dispatch-outcomes.tsv"
 # Governor evidence log: build rows for the tickets allowed to merge/transport.
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
 for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0 release-my.app-v0.16.0; do
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\t%s\tbuild\t-\n' "$gt" >>"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
 done
+# S2 evidence: successful (rc=0) build outcomes for the same tickets;
+# logonly-1 has a log row only (no outcome -> denied); failoutcome-1
+# has an rc=1 outcome only (-> denied).
+printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
+for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0 release-my.app-v0.16.0; do
+  printf '1763630000\t2026-11-20T00:00:00Z\t%s\tbuild\t-\t0\tabc123\n' "$gt" >>"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
+done
+printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\tlogonly-1\tbuild\t-\n' >>"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
+printf '1763630000\t2026-11-20T00:00:00Z\tfailoutcome-1\tbuild-fallback\t-\t1\tabc123\n' >>"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
 
 PASS=0; FAIL_COUNT=0
 expect_exit() { # <name> <want-exit> [pattern] <args...>
@@ -70,22 +81,29 @@ expect_exit "merge-no-ticket-denied" 64 pat:evidence \
 # 6b2. read-only ticketless allowed (stateless checks carve-out, pinned).
 expect_exit "read-only-ticketless-allowed" 0 pat:ALLOW \
   bash "$GOVERNOR" --action read-only
-# 6b3. missing dispatch log denies merge (fail closed, no evidence).
-expect_exit "merge-missing-log-denied" 64 pat:DENY \
+# 6b3. missing outcomes file denies merge (fail closed, no evidence).
+expect_exit "merge-missing-outcomes-denied" 64 pat:DENY \
   env OPENCODE_EXEC_STATE=/nonexistent-gov-state bash "$GOVERNOR" --action merge --ticket windmill-users
 # 6b3b. forged state dir ignored without GOVERNOR_ALLOW_TESTS=1 (denied);
 # honoured with it (allowed). Pins audit2 #1: env must not mint evidence.
-expect_exit "merge-forged-state-ignored" 64 pat:"no build dispatch-log evidence for ticket forged-ticket-1" \
+expect_exit "merge-forged-state-ignored" 64 pat:"no successful build outcome evidence for ticket forged-ticket-1" \
   env -u GOVERNOR_ALLOW_TESTS OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
 expect_exit "merge-forged-state-testmode" 0 pat:ALLOW \
   env GOVERNOR_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$FORGED_STATE" bash "$GOVERNOR" --action merge --ticket forged-ticket-1
-# 6b3c. Rotated-only build row (B8): build evidence only in .1.gz allows merge.
+# 6b3c. S2: rotated dispatch-log-only build row no longer counts (the
+# .1.gz row for rot-gov-1 has no outcome row -> denied).
 {
   printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
   printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\trot-gov-1\tbuild\t-\n'
 } | gzip >"$OPENCODE_EXEC_STATE/dispatch-log.tsv.1.gz"
-expect_exit "merge-rotated-only-evidence" 0 pat:ALLOW \
+expect_exit "merge-rotated-logonly-denied" 64 pat:DENY \
   bash "$GOVERNOR" --action merge --ticket rot-gov-1
+# 6b3d. S2: log-only build row denied; rc=1 build outcome denied;
+# rc=0 outcome allows (merge-allowed above covers rc=0).
+expect_exit "merge-logonly-build-denied" 64 pat:"no successful build outcome evidence for ticket logonly-1" \
+  bash "$GOVERNOR" --action merge --ticket logonly-1
+expect_exit "merge-rc1-outcome-denied" 64 pat:DENY \
+  bash "$GOVERNOR" --action merge --ticket failoutcome-1
 # 6b4. transport without ticket denied at the evidence gate.
 expect_exit "transport-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action transport
