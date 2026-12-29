@@ -6,8 +6,10 @@
 # Non-goals: this pump itself stays SINGLETON (flock below untouched,
 # never parallelized), no two executors ever run in one checkout
 # (next_queued running-row skip + per-repo locks), and no
-# worktree/clone-per-worker (ADR-009). --max still bounds the total
-# tickets processed per drain (finishes+consumed).
+# worktree/clone-per-worker (ADR-009). --max bounds finished tickets
+# per drain (pre-R2 semantics restored): a ticket counts only when
+# run_one_finalize returns 0; rc=2 prepares (blocked/parked/busy) do
+# not consume budget, and a finalize rc=1 stops the drain.
 # Zero-worktree rule (ADR-009): executors run in the repo main checkout on
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
 # safe-attaches before exec. ensure-local runs ONCE before the drain loop
@@ -549,19 +551,21 @@ main() {
     echo "queue-pump: ensure-local failed; stopping before any spawn" >&2
     exit 1
   fi
-  local processed=0 spawned_total=0 next repo ticket rc remaining
+  local processed=0 spawned_total=0 next repo ticket rc remaining batch_stop
   local bi bcode fin_rc key
   while true; do
     if [ "$MAX" != "0" ] && [ "$processed" -ge "$MAX" ]; then
       break
     fi
+    batch_stop=0
     # Collect ALL currently-queued repos for this batch (next_queued order:
     # reviews first preserved), bounded by --max remaining. Same-repo tickets
     # never parallelize: run_one_prepare starts the queue row (running)
     # before the next pick, so next_queued's running-row skip excludes that
-    # repo for the rest of the batch. --max counts finishes+consumed: rc=2
-    # prepares (blocked/parked/busy) count at collect time, every finalized
-    # spawn counts at finalize time.
+    # repo for the rest of the batch. --max counts finishes only (pre-R2
+    # semantics): rc=2 prepares (blocked/parked/busy) never consume budget
+    # (in-batch spawns count prospectively against remaining), and a
+    # finalize rc=1 stops the drain.
     B_SUP_PIDS=(); B_CODES=(); B_REPOS=(); B_TICKETS=(); B_LANES=()
     B_DIRS=(); B_TIPS=(); B_PIDFILES=(); B_JOB_IDS=(); B_EXEC_PIDS=(); B_STARTS=()
     QP_TRIED_SKIP=()
@@ -585,9 +589,9 @@ main() {
         spawned_total=$((spawned_total + 1))
       else
         # rc==2: ticket consumed without spawn (blocked/parked/busy-skip);
-        # count it toward --max and never re-pick it this batch (parked
-        # tickets also stay skip-listed process-wide in QP_PARKED_SKIP).
-        processed=$((processed + 1))
+        # does NOT count toward --max (pre-R2 semantics), and is never
+        # re-picked this batch (parked tickets also stay skip-listed
+        # process-wide in QP_PARKED_SKIP).
         key="$repo"$'\t'"$ticket"
         QP_TRIED_SKIP["$key"]=1
       fi
@@ -610,8 +614,17 @@ main() {
       PREP_START_TS="${B_STARTS[bi]}"
       fin_rc=0
       run_one_finalize "${B_CODES[bi]}" || fin_rc=$?
-      processed=$((processed + 1))
+      if [ "$fin_rc" -eq 0 ]; then
+        processed=$((processed + 1))
+      fi
+      if [ "$fin_rc" -eq 1 ]; then
+        batch_stop=1
+        break
+      fi
     done
+    if [ "$batch_stop" = "1" ]; then
+      break
+    fi
   done
   # stop-local ONCE after the final barrier, only when >=1 ticket spawned;
   # failure warns and never changes the drain outcome.

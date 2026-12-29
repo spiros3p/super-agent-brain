@@ -8,7 +8,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ### Added
 
-- Persistent opencode sessions per (repo × role) (local-only-sessions R3, ADR-015): deterministic `ses_<queue_slug(repo)>_<role>` IDs with per-role model-state dirs under `.opencode-exec/sessions/` (0700, auth symlink refreshed per dispatch); fallback rungs reuse the role session; smoke stays ephemeral; explicit `--session-id` wins; `session=… created|continued|explicit` recorded in last-run (marker written only on the generated path, immediately pre-spawn). Continuity proven live on the epic tip: cont-1 (created) → cont-2 (continued, BANANA42 recall), per last-run session notes.
+- Persistent opencode sessions per (repo × role) (local-only-sessions R3, ADR-015): deterministic `ses_<queue_slug(repo)>_<role>` IDs with per-role model-state dirs under `.opencode-exec/sessions/` (0700, auth symlink refreshed per dispatch); fallback rungs reuse the role session; smoke stays ephemeral; explicit `--session-id` wins; `session=… created|continued|explicit` recorded in last-run (marker read pre-spawn, written post-spawn only on rc=0 on the generated path; role-dir text logs swept post-run, sqlite DBs excluded). Continuity proven live on the epic tip: cont-1 (created) → cont-2 (continued, BANANA42 recall), per last-run session notes.
 
 ### Removed
 
@@ -21,7 +21,6 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 - `LOCAL_MAX_EXECUTORS` / `SABO_LOCAL_WORKERS` / `LOCAL_WORKER_RAM_EST_MB` config keys removed (legacy env values are ignored).
 - ADR-015 supersedes ADR-009 Decision 3's global max-1 clause + B3 amendment + predictable-memory consequence; zero worktrees, fail-closed base sync, and per-repo serialization preserved.
 - `--title` is smoke-only: passing it on a non-smoke lane dies 64 (persistent lanes use `--session`).
-- Ticket name `sessions` is reserved for the role-session state root: dies 64.
 - Per-(repo,ticket) run state (`runs/<queue_slug(repo)>__<ticket>/` evidence dirs; dirty-finish fallback files keyed the same way) so same-ticket multi-repo pump runs cannot collide. `doctor.sh` no longer checks `free` at all.
 
 ## [0.5.1] - 2026-12-29

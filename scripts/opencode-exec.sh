@@ -409,15 +409,24 @@ build_runtime_facts() {
 # fail-closed evidence surfaces: a per-file failure (nonzero exit OR
 # empty output for nonempty input, same detection as secret_redact_all)
 # warns loudly on stderr and never changes the dispatch outcome/rc.
-# Scans the per-run dir only: the persistent role-dir model DB (R3)
-# lives outside it under $STATE_ROOT/sessions/ and is not swept (sqlite
-# excluded in any case; smoke per-run data/ transcripts still are).
+# Scans the per-run dir plus, for persistent lanes, the role-dir
+# opencode text logs ($MODEL_STATE/data/opencode/log): pre-R3 those logs
+# lived under per-run data/ and were swept; post-R3 they live in the
+# role dir and must not escape redaction. The role-dir model DB (sqlite,
+# R3) lives outside both scanned trees' text set and is not swept
+# (sqlite *.db excluded in any case). Smoke: MODEL_STATE==$STATE, so
+# the role-log root dedupes away (no double scan of the same tree).
 # Called immediately after the executor exits (success or failure), before
 # every post-exec restore/exit path below.
 sweep_session_transcripts() {
   [ -x "$ROOT/scripts/secret-registry.sh" ] || return 0
   local _state="${STATE:-$STATE_ROOT/runs/$(queue_slug "${REPO_LOG:-platform}")__$TICKET}"
   [ -d "$_state" ] || return 0
+  local -a _roots=("$_state")
+  local _rolelog="${MODEL_STATE:-}/data/opencode/log"
+  if [ -n "${MODEL_STATE:-}" ] && [ "$MODEL_STATE" != "$_state" ] && [ -d "$_rolelog" ]; then
+    _roots+=("$_rolelog")
+  fi
   local _f _tmp _rc _destdir
   while IFS= read -r -d '' _f; do
     # Same-dir temp: mv onto $_f is then a same-filesystem atomic rename,
@@ -439,7 +448,7 @@ sweep_session_transcripts() {
       echo "opencode-exec: WARN: transcript redaction sweep: cannot move redacted temp into place for $_f; dispatch outcome unchanged" >&2
       rm -f "$_tmp"
     fi
-  done < <(find "$_state" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
+  done < <(find "${_roots[@]}" -type f \( -name '*.txt' -o -name '*.md' -o -name '*.jsonl' -o -name '*.log' \) -print0 2>/dev/null)
   return 0
 }
 
@@ -472,10 +481,6 @@ TASK="$*"
 [ -n "$DIR" ] || die "--dir is required"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
-# 'sessions' is the role-session state root ($STATE_ROOT/sessions/<role>...):
-# as a ticket it would collide with that root and the transcript sweep
-# would descend into role dirs. Refuse fail-closed before any state setup.
-[ "$TICKET" = "sessions" ] && die "ticket name sessions is reserved for role-session state root"
 # --title is smoke-only: persistent lanes continue via --session (explicit
 # --session-id or the generated per-(repo x role) id), never a fresh title.
 if [ -n "$TITLE" ] && [ "$LANE" != "smoke" ]; then
@@ -856,13 +861,14 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
-# Session-creation marker (R3): read/written only on the generated-id
-# path (SESSION_ID empty) immediately before spawn (below, after the plan
-# snapshot and all pre-spawn checks) so a pre-spawn failure never leaves a
-# false marker claiming this run created the session, and an explicit
-# --session-id run never touches it (else the next generated run would
-# falsely say 'continued'). The post-run last-run NOTE reads created vs
-# continued from SESSION_CREATED (derived at write time); a write failure
+# Session-creation marker (R3): read pre-spawn, written post-spawn
+# only on the generated-id path (SESSION_ID empty) and only when the
+# spawn exits rc==0 (write site below, before the NOTE append), so a
+# failed spawn never leaves a false marker claiming this run created
+# the session, and an explicit --session-id run never touches it (else
+# the next generated run would falsely say 'continued'). The post-run
+# last-run NOTE reads created vs continued from SESSION_CREATED
+# (derived pre-spawn from marker existence); a marker write failure
 # warns only, outcome unchanged, and the note still treats the run as
 # created.
 
@@ -1072,20 +1078,17 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
   fi
 fi
 # Session-creation marker (R3): generated-id path only (SESSION_ID
-# empty); explicit --session-id runs never read/write it. Immediately
-# before spawn, after the plan snapshot and all pre-spawn checks, so
-# earlier failures (dirty tree, snapshot failure, ...) leave no false
-# marker. Derived here: a regular marker file means the role session was
-# already created by an earlier generated run (continued); anything else
-# is treated as created by this run. A write failure warns only (outcome
-# unchanged) and still counts as created.
+# empty); explicit --session-id runs never read/write it. Pre-spawn
+# only READ the marker to derive SESSION_CREATED: a regular marker file
+# means the role session was already created by an earlier generated
+# run (continued); anything else is treated as created by this run.
+# The marker WRITE happens post-spawn, only on rc==0 (see below), so a
+# spawn that fails leaves no marker and the next run still says created.
 if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
   if [ -f "$ROLE_DIR/session-created" ]; then
     SESSION_CREATED=0
   else
     SESSION_CREATED=1
-    : >"$ROLE_DIR/session-created" 2>/dev/null \
-      || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
   fi
 fi
 if [ "$AGENT" = "plan" ]; then
@@ -1122,6 +1125,14 @@ fi
 # path below, so no exit branch (review-outcome, scripted-commit, restore
 # failure, final rc) can skip it. Best-effort: warns only, rc preserved.
 sweep_session_transcripts || true
+# Session-creation marker write (R3): post-spawn, only when rc==0 and
+# this run derived created (generated-id path, no pre-existing marker).
+# A failed spawn leaves no marker (next run still says created); a
+# write failure warns only and never changes the dispatch outcome.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$rc" -eq 0 ]; then
+  : >"$ROLE_DIR/session-created" 2>/dev/null \
+    || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
+fi
 # Runtime-facts (audit-p0 A4): append the same pre-exec block to last-run
 # post-run (advisory evidence copy; redaction failure warns only and never
 # changes the dispatch outcome/rc, like the transcript sweep above).
@@ -1305,7 +1316,8 @@ fi
 # failures warn only). The platform-root ATTENTION/RISK-LOG exemption
 # already ran inside dirty_lines, so exempt-only dirt never stashes.
 dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
-  local _f="$STATE_ROOT/tickets/$(queue_slug "${REPO_LOG:-platform}")__$TICKET-dirty-finish.md"
+  local _f
+  _f="$STATE_ROOT/tickets/$(queue_slug "${REPO_LOG:-platform}")__$TICKET-dirty-finish.md"
   mkdir -p "$STATE_ROOT/tickets" || return 1
   {
     printf '# ACTION dirty-finish ticket=%s\n\n' "$TICKET"
