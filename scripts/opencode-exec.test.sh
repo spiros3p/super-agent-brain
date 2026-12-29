@@ -141,6 +141,7 @@ fakebin-status/
 fakebin-snap/
 fakebin-preuntracked/
 fakebin-w8/
+fakebin-tee/
 stub-preuntracked.sh
 stub-cafe.sh
 stub-quote.sh
@@ -2069,6 +2070,36 @@ else
   echo "NOT OK: s2-crlf rc=$s2_rc outcome=[$(s2_outcome t-s2-crlf)] stderr:"; cat "$TMP/t-s2-crlf.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" branch -D opencode/t-s2-crlf >/dev/null 2>&1 || true
+# Capture pipeline closes lock FDs for BOTH stages: PATH-shimmed tee and
+# stub opencode each record /proc/self/fd symlink targets; neither may
+# point at a local-slot/repo lockfile (orphaned tee must not wedge locks).
+cat >"$TMP/stub-s2-fdprobe.sh" <<'EOF'
+#!/usr/bin/env bash
+for _ofd in /proc/self/fd/*; do printf '%s\n' "$(readlink "$_ofd" 2>/dev/null || true)" >>"${OPENCODE_FD_LOG:?missing OPENCODE_FD_LOG}"; done
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+mkdir -p "$TMP/fakebin-tee"
+cat >"$TMP/fakebin-tee/tee" <<'EOF'
+#!/usr/bin/env bash
+for _tfd in /proc/self/fd/*; do printf '%s\n' "$(readlink "$_tfd" 2>/dev/null || true)" >>"${TEE_FD_LOG:?missing TEE_FD_LOG}"; done
+exec "${REAL_TEE:?missing REAL_TEE}" "$@"
+EOF
+chmod +x "$TMP/stub-s2-fdprobe.sh" "$TMP/fakebin-tee/tee"
+: >"$TMP/opencode-fd.log"; : >"$TMP/tee-fd.log"
+_open_path="$PATH"
+export PATH="$TMP/fakebin-tee:$PATH" TEE_FD_LOG="$TMP/tee-fd.log" OPENCODE_FD_LOG="$TMP/opencode-fd.log" REAL_TEE="$(command -v tee)"
+s2_run stub-s2-fdprobe.sh t-s2-fdprobe
+export PATH="$_open_path"; unset TEE_FD_LOG OPENCODE_FD_LOG REAL_TEE
+if [ "$s2_rc" -eq 0 ] && [ "$(s2_outcome t-s2-fdprobe)" = "ok" ] \
+    && [ -s "$TMP/opencode-fd.log" ] && [ -s "$TMP/tee-fd.log" ] \
+    && ! grep -qE 'local-slot-[^/]*\.lock|repo-[^/]*\.lock' "$TMP/opencode-fd.log" \
+    && ! grep -qE 'local-slot-[^/]*\.lock|repo-[^/]*\.lock' "$TMP/tee-fd.log"; then
+  echo "ok: s2-capture-lock-fds-closed-both-stages"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2-fdprobe rc=$s2_rc outcome=[$(s2_outcome t-s2-fdprobe)] opencode-fd:"; cat "$TMP/opencode-fd.log" 2>/dev/null; echo "tee-fd:"; cat "$TMP/tee-fd.log" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-s2-fdprobe >/dev/null 2>&1 || true
 # build lane needs no marker: rc0, no capture file, dispatch outcome rc0
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s2-build >/dev/null 2>&1 || true

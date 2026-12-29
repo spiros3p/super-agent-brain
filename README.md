@@ -36,7 +36,7 @@ cd sabo
 ./scripts/sabo init
 ```
 
-`sabo init` (existing repos): detects child repos, writes `scripts/workspace.conf` + `.gitignore` only (`.bak` on change, idempotent; `--dry-run` prints plan). Manual alternative: move/clone platform repos into workspace dir first, then `./scripts/sabo init`.
+`sabo init` (existing repos): detects child repos, writes `scripts/workspace.conf` + `.gitignore` only (`.bak` on change, idempotent; `--dry-run` prints plan), scaffolds `.opencode-scope.json` per child repo lacking one (commit it to the base branch), and offers a print-only ruleset payload (protects `main`+`dev`); details: `scripts/README.md` `init.sh` row. Manual alternative: move/clone platform repos into workspace dir first, then `./scripts/sabo init`.
 
 ### 2. Run interactive User–Agent Setup (`SETUP.md` path)
 
