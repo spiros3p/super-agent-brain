@@ -743,7 +743,7 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
     _confirm_expected="$_confirm_repo"
   fi
   owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_expected" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" \
-    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for ${_confirm_expected:-<derived-from-URL>}) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256 head=$_confirm_head"
+    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for ${_confirm_expected:-<derived-from-URL>}) whose approved object (the linked comment for comment URLs; the issue body or title for <owner>/<repo>#<n>) is authored by the configured OWNER_CONFIRM_USER and contains SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256 head=$_confirm_head"
   _confirm_key="$(owner_confirm_key "$OWNER_CONFIRMATION")" \
     || die "refusing --owner-confirmation for ticket $TICKET: verified reference yields no approval ledger key (internal mismatch); refusing fail-closed"
 fi
@@ -754,7 +754,7 @@ case "$_risk_rc:$RISK_LEVEL" in
   0:LOW|0:MED) ;;
   3:HIGH)
     if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing exactly: SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} head=<40hex of git -C $REAL_DIR rev-parse HEAD> before dispatch (free text refused; one comment authorizes one dispatch)"
+      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing the approved object (the linked comment for comment URLs; the issue body or title for the <owner>/<repo>#<n> short form) authored by the configured OWNER_CONFIRM_USER containing exactly: SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} head=<40hex of git -C $REAL_DIR rev-parse HEAD> before dispatch (free text refused; one approval authorizes one dispatch)"
     fi
     echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
   *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;

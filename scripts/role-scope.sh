@@ -1,6 +1,7 @@
 #!/bin/sh
 # role-scope.sh - mechanical diff-scope gate for builder/designer/tester PRs.
-# Sourced by pr-create.sh, pr-merge.sh, and check-pr-provenance.sh.
+# Sourced by pr-create.sh, pr-merge.sh, check-pr-provenance.sh,
+# record-verdict.sh, and pr-notify.sh.
 #
 # Role identity is derived from the dispatch lane / stamped in the PR footer
 # ("- Role: <role>"). This library turns that identity into a path check
