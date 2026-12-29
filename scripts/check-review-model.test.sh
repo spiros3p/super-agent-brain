@@ -24,20 +24,39 @@ IN_MS=1700001000000; BEFORE_MS=1699990000000; AFTER_MS=1700010000000
 CONF="opencode-go/glm-5.3-flash"
 SID="ses_fixture_review"
 
-mk_db() { # <path>: create session_message(id, session_id, data)
+# Fixtures mirror the REAL opencode schema (verified live 2026-12-29):
+# session_message(id TEXT PK, session_id, type, seq INTEGER,
+# time_created INTEGER ms, time_updated INTEGER, data JSON with
+# data.time.created + data.model{providerID,id}). A legacy
+# INTEGER-id fixture is kept at the end to prove the fallback anchor.
+mk_db() { # <path>: create real-schema session_message
   python3 - "$1" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
-con.execute("CREATE TABLE IF NOT EXISTS session_message (id INTEGER PRIMARY KEY, session_id TEXT, data TEXT)")
+con.execute("CREATE TABLE IF NOT EXISTS session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)")
 con.commit(); con.close()
 PY
 }
-add_row() { # <db> <id> <session> <model-id> <provider> <time-ms>
+add_row() { # <db> <seq> <session> <model-id> <provider> <time-ms>
   python3 - "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import json, sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
-data = {"model": {"id": sys.argv[4], "providerID": sys.argv[5]}, "time": int(sys.argv[6])}
-con.execute("INSERT INTO session_message VALUES (?,?,?)", (int(sys.argv[2]), sys.argv[3], json.dumps(data)))
+seq = int(sys.argv[2]); tms = int(sys.argv[6])
+data = {"time": {"created": tms}, "agent": "plan",
+        "model": {"id": sys.argv[4], "providerID": sys.argv[5], "variant": "high"}}
+con.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)",
+            ("msg_%04d" % seq, sys.argv[3], "message", seq, tms, tms, json.dumps(data)))
+con.commit(); con.close()
+PY
+}
+add_nomodel_row() { # <db> <seq> <session> <time-ms>: outcome-style row, no model
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+seq = int(sys.argv[2]); tms = int(sys.argv[4])
+data = {"time": {"created": tms}, "outcome": "succeeded"}
+con.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)",
+            ("msg_%04d" % seq, sys.argv[3], "message", seq, tms, tms, json.dumps(data)))
 con.commit(); con.close()
 PY
 }
@@ -125,6 +144,31 @@ _hdr="$(head -n 1 "$TMP/review-model-checks.tsv")"
 eq "sidecar-header" "$_hdr" "$(printf 'ts_epoch\tticket\trepo\thead_sha\tconfigured\tas_run\tverdict')"
 _ncols="$(awk -F'\t' 'NR==2{print NF}' "$TMP/review-model-checks.tsv")"
 eq "sidecar-row-cols-7" "$_ncols" "7"
+
+# Real-schema interleave: latest seq row carries no model (outcome
+# record) — checker must fall through to the latest model-bearing row.
+DB="$TMP/interleave.db"; mk_db "$DB"
+add_row "$DB" 1 "$SID" "glm-5.3-flash" "opencode-go" "$IN_MS"
+add_nomodel_row "$DB" 2 "$SID" "$IN_MS"
+record "$DB" 0 "$TMP/review-model-checks.tsv" t-interleave
+eq "interleave-nomodel-latest-still-ok" "$(verdict_of "$TMP/review-model-checks.tsv" t-interleave)" "ok"
+eq "premax-real-schema-seq" "$(bash "$CHECKER" --pre-max "$DB" "$SID")" "2"
+
+# Legacy INTEGER-id schema fallback (pre-seq databases): anchor falls
+# back to integer id, time from data.time.
+DB="$TMP/legacy.db"
+python3 - "$DB" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE session_message (id INTEGER PRIMARY KEY, session_id TEXT, data TEXT)")
+data = {"model": {"id": "glm-5.3-flash", "providerID": "opencode-go"}, "time": 1700001000000}
+con.execute("INSERT INTO session_message VALUES (7,?,?)", ("ses_fixture_review", json.dumps(data)))
+con.commit(); con.close()
+PY
+eq "legacy-premax-int-id" "$(bash "$CHECKER" --pre-max "$DB" "$SID")" "7"
+record "$DB" 0 "$TMP/review-model-checks.tsv" t-legacy
+eq "legacy-int-id-ok" "$(verdict_of "$TMP/review-model-checks.tsv" t-legacy)" "ok"
+eq "legacy-int-id-asrun" "$(asrun_of "$TMP/review-model-checks.tsv" t-legacy)" "opencode-go/glm-5.3-flash"
 
 # Usage errors exit 2.
 rc=0; bash "$CHECKER" --record onlyone >"$TMP/out" 2>"$TMP/err" || rc=$?

@@ -404,10 +404,6 @@ PY
     echo "pr-merge: $REPO#$PR refusing to stamp reviewer without review evidence: no ok review outcome for ticket '$TICKET' at head $HEAD_SHA in review-outcomes.tsv (legacy pre-G1 reviews without an outcome row are refused)" >&2
     return 1
   fi
-  if [ -n "$EXPLICIT_MODEL" ] && [ "$EXPLICIT_MODEL" != "$R_MODEL" ]; then
-    echo "pr-merge: $REPO#$PR refusing: --reviewer-model '$EXPLICIT_MODEL' disagrees with review outcome model '$R_MODEL' for ticket '$TICKET' at head $HEAD_SHA" >&2
-    return 1
-  fi
   # As-run reviewer model (deerflow-port S3): latest sidecar row for
   # ticket+head in review-model-checks.tsv. mismatch (served model !=
   # configured) refuses the merge; ok stamps the as-run model; unknown
@@ -428,6 +424,16 @@ PY
       R_MODEL="$R_MODEL (unverified)"
       ;;
   esac
+  # Explicit --reviewer-model check (S3 fix): against the FINAL stamped
+  # base model after as-run resolution (suffix stripped), so an explicit
+  # model naming the as-run (not merely the outcome-row) model passes,
+  # and one naming only the superseded outcome model refuses. With no
+  # as-run override the stamped base is the outcome-row model, keeping
+  # the original outcome-row explicit check's semantics.
+  if [ -n "$EXPLICIT_MODEL" ] && [ "$EXPLICIT_MODEL" != "${R_MODEL% (unverified)}" ]; then
+    echo "pr-merge: $REPO#$PR refusing: --reviewer-model '$EXPLICIT_MODEL' disagrees with stamped reviewer model '${R_MODEL% (unverified)}' for ticket '$TICKET' at head $HEAD_SHA (outcome row + as-run resolution)" >&2
+    return 1
+  fi
   BUILDER_MODEL="${BUILDER##* / }"
   BF="$(dr_model_family "$BUILDER_MODEL")"
   RF="$(dr_model_family "${R_MODEL% (unverified)}")"

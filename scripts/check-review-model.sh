@@ -8,13 +8,17 @@
 # a different model, unknown = no usable evidence (honest default).
 #
 # Window rule (persistent sessions accumulate rows across tickets):
-# exec captures, pre-spawn, the max session_message id for the session
+# exec captures, pre-spawn, the max anchor value for the session
 # (--pre-max below; 0 when unavailable) plus epoch window [start,end]
-# around the spawn. Record mode selects rows for the session with
-# id > pre-max AND, when a row carries a usable data.time (epoch ms or
-# s), time within the window; rows without usable time count only via
-# the id>pre-max rule when pre-max > 0. Latest id in-window wins.
-# as_run = "<providerID>/<id>" from that row's data.model.
+# around the spawn. Anchor/order column is PRAGMA-detected: `seq` when
+# integer-typed (real opencode schema: id is TEXT 'msg_...', seq is the
+# integer ordering), else an integer-typed `id` (legacy), else rowid.
+# Time slicing prefers an integer time_created-style column when
+# present (real schema: epoch ms), else data.time; rows without usable
+# time count only via the anchor>pre-max rule when pre-max > 0. The
+# latest model-bearing row in-window wins (real sessions interleave
+# non-model rows such as outcome records). as_run = "<providerID>/<id>"
+# from that row's data.model.
 #
 # Modes:
 #   check-review-model.sh --pre-max <db> <session-id>
@@ -77,53 +81,66 @@ def pick(cols, names):
             return n
     return None
 
-def time_ms(data):
+def int_col(info, names):
+    # info: name -> declared type; first candidate declared INT-ish.
+    for n in names:
+        if n in info and "INT" in (info[n] or "").upper():
+            return n
+    return None
+
+def to_ms(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v * 1000) if v < 1e12 else int(v)
+    return None
+
+def data_time_ms(data):
     t = data.get("time")
     if isinstance(t, dict):
         t = t.get("created") or t.get("time") or t.get("start")
-    if isinstance(t, (int, float)):
-        return int(t * 1000) if t < 1e12 else int(t)
-    return None
+    return to_ms(t)
 
 try:
     con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    cols = [r[1] for r in con.execute("PRAGMA table_info(session_message)")]
-    id_col = pick(cols, ["id"]) or "rowid"
-    data_col = pick(cols, ["data"])
-    sess_col = pick(cols, ["session_id", "sessionID", "session"])
+    info = {r[1]: r[2] for r in con.execute("PRAGMA table_info(session_message)")}
+    anchor = int_col(info, ["seq"]) or int_col(info, ["id"]) or "rowid"
+    time_col = int_col(info, ["time_created", "time_created_at", "created_at"])
+    data_col = pick(info, ["data"])
+    sess_col = pick(info, ["session_id", "sessionID", "session"])
     if not data_col:
         sys.exit(0)
-    q = "SELECT %s, %s FROM session_message" % (id_col, data_col)
+    sel = [anchor, data_col]
+    if time_col:
+        sel.append(time_col)
+    q = "SELECT %s FROM session_message" % ", ".join(sel)
     params = []
     if sess_col:
         q += " WHERE %s = ?" % sess_col
         params.append(sid)
-    q += " ORDER BY %s DESC" % id_col
-    for rid, raw in con.execute(q, params):
+    q += " ORDER BY %s DESC" % anchor
+    for row in con.execute(q, params):
         try:
-            rid_i = int(rid)
+            anchor_i = int(row[0])
         except Exception:
             continue
-        if sess_col is None:
-            # No session column: rows carry the session in the JSON.
-            pass
-        if rid_i <= premax:
+        if anchor_i <= premax:
             break
         try:
-            data = json.loads(raw)
+            data = json.loads(row[1])
         except Exception:
             continue
         if sess_col is None:
             dsid = data.get("session_id") or data.get("sessionID") or data.get("sessionId")
             if dsid != sid:
                 continue
-        tms = time_ms(data)
+        tms = to_ms(row[2]) if time_col else data_time_ms(data)
         if tms is not None:
             if tms < start_ms or tms > end_ms:
                 continue
         elif premax <= 0:
-            # No usable timestamp and no id anchor: cannot slice a
-            # persistent session safely -> no evidence.
+            # No usable timestamp and no anchor captured: cannot slice
+            # a persistent session safely -> no evidence.
             continue
         model = data.get("model") or {}
         mid = model.get("id") or ""
@@ -146,13 +163,18 @@ db = os.environ["CHECK_REVIEW_MODEL_DB"]
 sid = os.environ["CHECK_REVIEW_MODEL_SESSION"]
 try:
     con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
-    cols = [r[1] for r in con.execute("PRAGMA table_info(session_message)")]
-    id_col = "id" if "id" in cols else "rowid"
-    sess_col = next((c for c in ("session_id", "sessionID", "session") if c in cols), None)
+    info = {r[1]: r[2] for r in con.execute("PRAGMA table_info(session_message)")}
+    def _int_col(names):
+        for n in names:
+            if n in info and "INT" in (info[n] or "").upper():
+                return n
+        return None
+    anchor = _int_col(["seq"]) or _int_col(["id"]) or "rowid"
+    sess_col = next((c for c in ("session_id", "sessionID", "session") if c in info), None)
     if sess_col:
-        row = con.execute("SELECT MAX(%s) FROM session_message WHERE %s = ?" % (id_col, sess_col), (sid,)).fetchone()
+        row = con.execute("SELECT MAX(%s) FROM session_message WHERE %s = ?" % (anchor, sess_col), (sid,)).fetchone()
     else:
-        row = con.execute("SELECT MAX(%s) FROM session_message" % id_col).fetchone()
+        row = con.execute("SELECT MAX(%s) FROM session_message" % anchor).fetchone()
     print(int(row[0]) if row and row[0] is not None else 0)
 except Exception:
     print(0)

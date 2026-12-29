@@ -2577,13 +2577,17 @@ import json, os, sqlite3, time
 db_dir = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
 os.makedirs(db_dir, exist_ok=True)
 con = sqlite3.connect(os.path.join(db_dir, "opencode.db"))
-con.execute("CREATE TABLE IF NOT EXISTS session_message (id INTEGER PRIMARY KEY, session_id TEXT, data TEXT)")
+# Real opencode schema (verified live): id TEXT PK, seq INTEGER
+# ordering, time_created INTEGER ms, data JSON {time.created, model}.
+con.execute("CREATE TABLE IF NOT EXISTS session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)")
 now = int(time.time() * 1000)
-con.execute("INSERT INTO session_message VALUES (1,'ses_old_session',?)",
-            (json.dumps({"model": {"id": "old-model", "providerID": "opencode-go"}, "time": now}),))
-con.execute("INSERT INTO session_message VALUES (2,?,?)",
-            (os.environ["CHECK_STUB_SESSION"],
-             json.dumps({"model": {"id": "glm-5.3-flash", "providerID": "opencode-go"}, "time": now})))
+old = {"time": {"created": now}, "model": {"id": "old-model", "providerID": "opencode-go"}}
+mine = {"time": {"created": now}, "agent": "plan",
+        "model": {"id": "glm-5.3-flash", "providerID": "opencode-go", "variant": "high"}}
+con.execute("INSERT INTO session_message VALUES ('msg_0001','ses_old_session','message',1,?,?,?)",
+            (now, now, json.dumps(old)))
+con.execute("INSERT INTO session_message VALUES ('msg_0002',?,'message',2,?,?,?)",
+            (os.environ["CHECK_STUB_SESSION"], now, now, json.dumps(mine)))
 con.commit(); con.close()
 PY
 printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"

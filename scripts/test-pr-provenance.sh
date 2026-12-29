@@ -2270,6 +2270,11 @@ check "taxonomy-fam-kimi" "$(dr_model_family nvidia/moonshotai/kimi-k3.1-pro)" "
 check "taxonomy-fam-minimax" "$(dr_model_family nvidia/minimaxai/minimax-m3.1-flash)" "minimax"
 check "taxonomy-fam-plain" "$(dr_model_family plainmodel)" "plainmodel"
 check "taxonomy-fam-prefix-fallback" "$(dr_model_family acme/quux-9-pro)" "quux"
+# S3 suffix normalization: '(unverified)' stamp suffix must not leak
+# into family derivation, including no-hyphen models.
+check "taxonomy-fam-unverified-suffix-glm" "$(dr_model_family "opencode-go/glm-5.3-flash (unverified)")" "glm"
+check "taxonomy-fam-unverified-suffix-plain" "$(dr_model_family "plainmodel (unverified)")" "plainmodel"
+check "taxonomy-fam-unverified-suffix-claude" "$(dr_model_family "opencode-go/claude-haiku-5-5 (unverified)")" "anthropic"
 
 # 23b. G1 lib units: outcome lookup prints the row model; CI predicate edges.
 check "prgate-outcome-model" "$(prgate_review_outcome "$Tstate" trevf1 deadbeef)" "nvidia/minimaxai/minimax-m3.1-flash"
@@ -2357,8 +2362,32 @@ case "$(cat "$FAKE_DIR/edited-body-903")" in
   *"Reviewer: opencode / plan / $(review_field model)"*) check "asrun-ok-stamps-plain" "yes" "yes" ;;
   *) check "asrun-ok-stamps-plain" "$(cat "$FAKE_DIR/edited-body-903")" "*Reviewer: opencode / plan*" ;;
 esac
+# Explicit --reviewer-model vs as-run (S3 fix): latest outcome row says
+# model B (custom/b-model), latest sidecar ok says as-run A
+# (custom/a-model). Explicit B refuses (superseded outcome model);
+# explicit A merges and stamps A plain.
+printf '1700000046\t2026-01-01T00:00:46Z\tt-asrun9\tdeadbeef\tok\tcustom/b-model\treview\n' >>"$Tstate/review-outcomes.tsv"
+printf '1700000047\tt-asrun9\to/r\tdeadbeef\tcustom/b-model\tcustom/a-model\tok\n' >>"$Tstate/review-model-checks.tsv"
+asrun_body 904
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 904 --reviewer-model custom/b-model 2>&1)"; code=$?
+set -e
+check "asrun-explicit-outcome-model-refuses" "$code" "1"
+case "$out" in *"disagrees with stamped reviewer model 'custom/a-model'"*) check "asrun-explicit-refusal-named" "yes" "yes" ;; *) check "asrun-explicit-refusal-named" "$out" "*custom/a-model*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "asrun-explicit-refusal-no-merge" "merged" "not-merged"; else check "asrun-explicit-refusal-no-merge" "yes" "yes"; fi
+asrun_body 905
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 905 --reviewer-model custom/a-model 2>&1)"; code=$?
+set -e
+check "asrun-explicit-asrun-model-merges" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-905")" in
+  *"Reviewer: opencode / plan / custom/a-model"*) check "asrun-explicit-asrun-stamps-a" "yes" "yes" ;;
+  *) check "asrun-explicit-asrun-stamps-a" "$(cat "$FAKE_DIR/edited-body-905")" "*custom/a-model*" ;;
+esac
 # prgate_review_model unit: latest sidecar row wins, missing -> unknown.
-check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok $(review_field model)"
+check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
 check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"
 
 # 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).
@@ -2448,7 +2477,7 @@ set +e
 out="$(main_pr_merge o/r 310 --reviewer-agent plan --reviewer-model opencode-go/glm-5.3-flash 2>&1)"; code=$?
 set -e
 check "merge-g1-model-mismatch-refused" "$code" "1"
-case "$out" in *"disagrees with review outcome model"*) check "merge-g1-model-mismatch-message" "yes" "yes" ;; *) check "merge-g1-model-mismatch-message" "$out" "*disagrees*" ;; esac
+case "$out" in *"disagrees with stamped reviewer model"*) check "merge-g1-model-mismatch-message" "yes" "yes" ;; *) check "merge-g1-model-mismatch-message" "$out" "*disagrees*" ;; esac
 case "$out" in *"opencode-go/glm-5.3-flash"*"nvidia/minimaxai/minimax-m3.1-flash"*) check "merge-g1-model-mismatch-names-both" "yes" "yes" ;; *) check "merge-g1-model-mismatch-names-both" "$out" "*both models*" ;; esac
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-model-mismatch-no-merge" "merged" "not-merged"; else check "merge-g1-model-mismatch-no-merge" "yes" "yes"; fi
 
