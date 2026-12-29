@@ -5,14 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from ticket_lib import (
-    ATHENS, SendFailures, locked, make_envelope, now, read_rows, send,
+    LOCAL_TZ, SendFailures, locked, make_envelope, now, read_rows, send,
     send_counted, stamp, blank_dash, write_rows,
 )
 
 
 def parse_opened(value: str) -> datetime | None:
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=ATHENS)
+        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
     except ValueError:
         return None
 

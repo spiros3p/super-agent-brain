@@ -204,7 +204,7 @@ def test_send_counted_unlisted_envelope_exception_counted_not_raised(capsys):
 # --- reminder pure helpers (no side effects on import) ---
 
 def test_parse_opened():
-    assert tickets_remind.parse_opened("2026-01-01 00:00") == datetime(2026, 1, 1, tzinfo=ticket_lib.ATHENS)
+    assert tickets_remind.parse_opened("2026-01-01 00:00") == datetime(2026, 1, 1, tzinfo=ticket_lib.LOCAL_TZ)
     assert tickets_remind.parse_opened("not-a-date") is None
     assert tickets_remind.parse_opened("") is None
 
@@ -339,3 +339,83 @@ def test_remind_bad_opened_counts_data_exit1_no_send(tmp_path, monkeypatch, caps
     captured = capsys.readouterr()
     assert "sends failed=1 (transport=0 data=1)" in captured.out
     assert "bad Opened; skip" in captured.out
+
+
+# --- S2 lifecycle guards: reply/close transitions + atomic pr dedupe ---
+
+def _ns(**kw):
+    return types.SimpleNamespace(**kw)
+
+
+def test_reply_on_closed_refuses(tmp_path, monkeypatch):
+    _setup_store(tmp_path, monkeypatch, [full_row("acme/app#1", "closed", Closed="2026-01-02 00:00")])
+    with pytest.raises(SystemExit) as excinfo:
+        ticket.cmd_reply(_ns(ticket="acme/app#1"))
+    assert "acme/app#1" in str(excinfo.value) and "already closed" in str(excinfo.value)
+    row = ticket_lib.read_rows()[0]
+    assert row["Status"] == "closed" and row["Answered"] == "-"
+
+
+def test_reply_on_unsent_refuses(tmp_path, monkeypatch):
+    _setup_store(tmp_path, monkeypatch, [full_row("acme/app#1", "unsent")])
+    with pytest.raises(SystemExit) as excinfo:
+        ticket.cmd_reply(_ns(ticket="acme/app#1"))
+    assert "acme/app#1" in str(excinfo.value) and "not sent" in str(excinfo.value)
+    assert ticket_lib.read_rows()[0]["Status"] == "unsent"
+
+
+def test_reply_open_to_answered_stamps(tmp_path, monkeypatch):
+    _setup_store(tmp_path, monkeypatch, [full_row("acme/app#1", "open")])
+    ticket.cmd_reply(_ns(ticket="acme/app#1"))
+    row = ticket_lib.read_rows()[0]
+    assert row["Status"] == "answered" and row["Answered"] != "-"
+    ticket.cmd_reply(_ns(ticket="acme/app#1"))  # answered->answered re-stamp ok
+    assert ticket_lib.read_rows()[0]["Status"] == "answered"
+
+
+def test_close_twice_idempotent_stamp_preserved(tmp_path, monkeypatch):
+    _setup_store(tmp_path, monkeypatch, [full_row("acme/app#1", "open")])
+    ticket.cmd_close(_ns(ticket="acme/app#1"))
+    first = ticket_lib.read_rows()[0]
+    assert first["Status"] == "closed" and first["Closed"] != "-"
+    ticket.cmd_close(_ns(ticket="acme/app#1"))  # idempotent, no re-stamp
+    second = ticket_lib.read_rows()[0]
+    assert second["Status"] == "closed"
+    assert second["Closed"] == first["Closed"]
+
+
+def test_cmd_pr_twice_same_url_single_send_single_row(tmp_path, monkeypatch, capsys):
+    _setup_store(tmp_path, monkeypatch, [])
+    calls = []
+
+    def stub(env):
+        calls.append(env)
+        return {"sent": True, "message_id": "msg-pr1"}
+
+    monkeypatch.setattr(ticket, "send", stub)
+    args = _ns(repo="svc-a", number="7", title="Fix thing",
+               url="https://github.com/org/svc-a/pull/7", branch="opencode/t1",
+               context="ctx")
+    ticket.cmd_pr(args)
+    first_tid = capsys.readouterr().out.splitlines()[0]
+    ticket.cmd_pr(args)
+    second_out = capsys.readouterr().out.splitlines()
+    assert second_out == [first_tid]
+    assert len(calls) == 1
+    rows = ticket_lib.read_rows()
+    assert len(rows) == 1
+    assert rows[0]["Ticket"] == first_tid
+    assert rows[0]["Status"] == "open"
+    assert "base branch" in rows[0]["Action"]
+    assert "merge to dev" not in rows[0]["Action"]
+
+
+def test_source_grep_clean_no_athens_no_dead_fail():
+    src = Path(__file__).resolve().parents[1]
+    lib_text = (src / "ticket_lib.py").read_text()
+    assert "ATHENS" not in lib_text
+    assert "def fail(" not in lib_text
+    for name in ("autoclose-info-tickets.py", "tickets_remind.py", "ticket.py"):
+        text = (src / name).read_text()
+        assert "ATHENS" not in text, name
+    assert "Europe/Athens" not in (src / "autoclose-info-tickets.py").read_text()
