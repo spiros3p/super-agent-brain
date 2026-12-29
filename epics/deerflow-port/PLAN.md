@@ -54,3 +54,5 @@ steps keep exec edits small.
   `SABO-APPROVE ticket=<t> brief-sha256=<hex> head=<40hex>`, replay refusal, docs/skills.
 - F1 Promotion: VERSION 0.7.0 + CHANGELOG [0.7.0] + PRODUCT status; whole-epic final
   review; epic→main PR left unmerged for owner; tag/release by owner.
+
+Status: S0–S5 + F1 landed on `epic/deerflow-port` (S1 ADR-016 unverified verdicts, S2 trust fences, S3 as-run reviewer check, S4 delivery receipt, S5/ADR-017 approval protocol; final-review fixes applied per step); F1 promoted 0.7.0. Epic→main PR pending owner merge/tag. IDEA-099–103 remain parked for Epics B/C.

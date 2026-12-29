@@ -20,4 +20,4 @@ Guardrails/brain/review enforcement: `scripts/README.md`, `AGENTS.md` §Open on 
 
 ## Status
 
-v0.6.0 (current release), self-hosted. License AGPL-3.0-only for current releases, dual-licensed with a commercial license by separate agreement (`LICENSE`, `COMMERCIAL.md`, no pricing published); v0.1.0 release remains under MITNC-1.0 (historical). Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.
+v0.7.0 (current release), self-hosted. License AGPL-3.0-only for current releases, dual-licensed with a commercial license by separate agreement (`LICENSE`, `COMMERCIAL.md`, no pricing published); v0.1.0 release remains under MITNC-1.0 (historical). Model slugs: minimal profile verified, richer defaults unverified/opt-in — see `ROUTING.md` §Verified-minimal profile.
