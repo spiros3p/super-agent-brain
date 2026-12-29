@@ -112,18 +112,19 @@ for bin in dsh opencode git jq rg shellcheck python3 gh; do
   fi
 done
 
-# --- Tiered runtime deps (sonnet-phase1 S3): flock/pgrep/free are
-# required by the pump/wrapper (FAIL when absent); supervisorctl/setsid/
-# gitleaks/curl are used opportunistically (WARN when absent). Presence
-# only — no --version probe beyond the core list above. ---
-for bin in flock pgrep free; do
+# --- Tiered runtime deps (sonnet-phase1 S3; R2 drops free from the
+# required tier): flock/pgrep are required by the pump/wrapper (FAIL when
+# absent); free/supervisorctl/setsid/gitleaks/curl are used
+# opportunistically (WARN when absent). Presence only — no --version
+# probe beyond the core list above. ---
+for bin in flock pgrep; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else
     add_check FAIL "binary-$bin" "not found on PATH (required)"
   fi
 done
-for bin in supervisorctl setsid gitleaks curl; do
+for bin in free supervisorctl setsid gitleaks curl; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else

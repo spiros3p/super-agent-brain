@@ -474,51 +474,12 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
     || die "cannot compute brief sha256 for --owner-confirmation ticket $TICKET; refusing"
 fi
 
-# Local worker slots hard gate (audit-p0 B3 / IDEA-069): exclusive
-# flock on local-slot-<i>.lock (i=1..N), first free slot wins, held
-# by the wrapper for the lifetime of the run (child FD closed at spawn).
-# N from SABO_LOCAL_WORKERS (env wins) else LOCAL_MAX_EXECUTORS in
-# workspace.conf (conf_value) else 1. Default/unset = 1 = today
-# byte-identical behavior (slot-1 only). Invalid (non-integer/<1)
-# dies 64 fail-closed before touching any state. Checked first so an
-# over-cap launch refuses with exit 64 before touching any state.
-# The ledger (orchestrator-jobs.sh) is the orchestration record only;
-# these locks are the enforcement. Non-goals: no two executors in one
-# checkout ever (per-repo lock below still refuses the second), no
-# worktree/clone-per-worker (ADR-009).
-command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce local worker slots"
-LOCAL_N=""
-if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
-  LOCAL_N="$SABO_LOCAL_WORKERS"
-else
-  LOCAL_N="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
-fi
-case "${LOCAL_N:-1}" in
-  ''|*[!0-9]*) die "invalid LOCAL_MAX_EXECUTORS '${LOCAL_N:-}' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)" ;;
-esac
-LOCAL_N="$((10#${LOCAL_N:-1}))"
-[ "$LOCAL_N" -ge 1 ] \
-  || die "invalid LOCAL_MAX_EXECUTORS '$LOCAL_N' (want integer >=1, or unset for 1; SABO_LOCAL_WORKERS overrides workspace.conf)"
-mkdir -p "$STATE_ROOT"
-LOCAL_LOCK_FD=""
-LOCK_FILE=""
-_local_i=1
-while [ "$_local_i" -le "$LOCAL_N" ]; do
-  LOCK_FILE="$STATE_ROOT/local-slot-${_local_i}.lock"
-  # Rollout: drain old executors before upgrade; N=1 uses local-slot-1.lock, stale legacy local.lock ignored.
-  exec {LOCAL_LOCK_FD}>"$LOCK_FILE" || die "cannot open lock file $LOCK_FILE"
-  if flock -n "$LOCAL_LOCK_FD"; then
-    break
-  fi
-  exec {LOCAL_LOCK_FD}>&-
-  LOCAL_LOCK_FD=""
-  _local_i=$((_local_i + 1))
-done
-if [ "$_local_i" -gt "$LOCAL_N" ]; then
-  die "second local executor denied: all $LOCAL_N local slot(s) held ($STATE_ROOT/local-slot-*.lock); up to $LOCAL_N local executor(s) globally (kill then clear the active run first)"
-fi
-# No explicit unlock: the fd closes (releasing the lock) when the
-# executor exits. The lock file itself stays as a marker.
+# No global parallel cap (local-only-sessions R2, ADR-015): executors run
+# 1-active-per-repo in parallel across repos, bounded by the machine only.
+# The per-repo lock below is the only hard gate (plus the queue running
+# row); the jobs ledger is record-only evidence, never enforcement.
+command -v flock >/dev/null 2>&1 || die "missing flock (util-linux): cannot enforce per-repo lock"
+mkdir -p "$STATE_ROOT" || die "cannot create state root $STATE_ROOT"
 
 WORKSPACE_SLUG="${WORKSPACE_SLUG:-$(workspace_slug "$ROOT")}"
 GH_AGENT_ENV="${GH_AGENT_ENV:-$HOME/.config/$WORKSPACE_SLUG/gh-agent.env}"
@@ -557,7 +518,7 @@ git -C "$REAL_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
   || die "not a git checkout: $REAL_DIR"
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
-# lifetime of the executor (same pattern as local-slot locks). The queue
+# lifetime of the executor. The queue
 # (repo-queue.sh) is the waiting room; this lock is the enforcement:
 # at most one running executor per repo.
 repo_slug() {
@@ -1010,12 +971,12 @@ trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # args above) so this injected config and the stripped env actually
 # reach the model process rather than a reused background service.
 # Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
-# S3: every opencode spawn closes LOCAL_LOCK_FD + REPO_LOCK_FD in the
-# child via redirection (the wrapper keeps its own copies and holds both
-# locks for the whole run; the model child must not inherit — and so
-# cannot release or leak — the lock FDs). Capture pipelines close them
-# on the whole `( opencode | tee )` subshell, so tee cannot inherit
-# them either (an orphaned tee must not wedge the locks).
+# S3: every opencode spawn closes REPO_LOCK_FD in the child via
+# redirection (the wrapper keeps its own copy and holds the lock for the
+# whole run; the model child must not inherit — and so cannot release or
+# leak — the lock FD). Capture pipelines close it on the whole
+# `( opencode | tee )` subshell, so tee cannot inherit it either
+# (an orphaned tee must not wedge the lock).
 rc=0
 # S2 capture (review lanes only, local exec): tee child output to the
 # per-ticket capture file (0600; the state dir is already 0700) so the
@@ -1038,15 +999,15 @@ fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {LOCAL_LOCK_FD}>&- {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
@@ -1119,13 +1080,9 @@ case "$LANE" in
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"
       [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
-      if [ ! -f "$_outcome_file" ]; then
-        printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_outcome_file" 2>/dev/null \
-          || echo "opencode-exec: WARN: could not create $_outcome_file; review outcome for ticket $TICKET not recorded" >&2
-      fi
-      if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" \
-          >>"$_outcome_file" 2>/dev/null; then
+      if ! ledger_append_locked "$_outcome_file" \
+          "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane')" \
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE"; then
         echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
       fi
       if [ "$_row_outcome" = "rejected" ]; then
@@ -1208,15 +1165,11 @@ fi
 # failure warns only (rc preserved) — consumers then simply find no row.
 _dispatch_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
 _dispatch_outcomes_file="$STATE_ROOT/dispatch-outcomes.tsv"
-write_dispatch_outcome() { # <final-rc>: append the one outcomes row
+write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
   local _orc="${1:-$rc}"
-  if [ ! -f "$_dispatch_outcomes_file" ]; then
-    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$_dispatch_outcomes_file" 2>/dev/null \
-      || echo "opencode-exec: WARN: could not create $_dispatch_outcomes_file; run outcome for ticket $TICKET not recorded" >&2
-  fi
-  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head" \
-      >>"$_dispatch_outcomes_file" 2>/dev/null; then
+  if ! ledger_append_locked "$_dispatch_outcomes_file" \
+      "$(printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha')" \
+      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head"; then
     echo "opencode-exec: WARN: could not append run outcome to $_dispatch_outcomes_file for ticket $TICKET; dispatch exit preserved" >&2
   fi
   return 0
@@ -1311,13 +1264,9 @@ if [ -n "$_restored_dirty" ]; then
     _stash_ref="FAILED"
   fi
   _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
-  if [ ! -f "$_df_ledger" ]; then
-    printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc\n' >"$_df_ledger" 2>/dev/null \
-      || echo "opencode-exec: WARN: could not create dirty-finish ledger $_df_ledger for ticket $TICKET; executor exit preserved" >&2
-  fi
-  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc" \
-      >>"$_df_ledger" 2>/dev/null; then
+  if ! ledger_append_locked "$_df_ledger" \
+      "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" \
+      "$_df_ts" "$_df_iso" "$TICKET" "$REAL_DIR" "${_restored_current:--}" "$_stash_ref" "$_df_files" "$rc"; then
     echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
   fi
   dirty_finish_ticket "$_stash_ref"

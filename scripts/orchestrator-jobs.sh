@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Local executor job ledger. Up to LOCAL_MAX_EXECUTORS local executors
-# globally (audit-p0 B3): record refuses beyond the cap (exit 64). Cap
-# resolves SABO_LOCAL_WORKERS (env wins) > LOCAL_MAX_EXECUTORS in
-# workspace.conf > 1 (default 1 = ADR-009 serial semantics); invalid
-# (non-integer/<1) fails closed exit 64. The OS slot locks in
-# opencode-exec.sh remain the hard enforcement; this ledger is the
-# orchestration record the pump checks after spawn.
-# Watchdog-friendly: plain TSV state, `clear` frees slots after a kill,
-# dead-pid rows are pruned automatically on record/list.
+# Local executor job ledger (record-only, local-only-sessions R2): no
+# parallel cap — record never refuses for concurrency, and a ledger WRITE
+# failure warns on stderr and still exits 0 (best-effort evidence, never
+# a refusal). Duplicate job-id re-record is idempotent-ok. Per-repo
+# serialization stays enforcement (queue running row + repo flock in
+# opencode-exec.sh); this ledger is the orchestration record only.
+# Watchdog-friendly: plain TSV state, dead-pid rows are pruned automatically
+# on record/list.
 # Usage:
 #   orchestrator-jobs.sh record --job-id <id> --ticket <short> [--lane <lane>] [--pid <pid>]
 #   orchestrator-jobs.sh list
 #   orchestrator-jobs.sh clear --job-id <id> | --all
 # State: ${ORCHESTRATOR_JOBS_FILE:-<root>/.opencode-exec/orchestrator-jobs.tsv}
-# Exit 64 on policy violation (over local cap), 1 on state misuse.
+# Exit 64 on policy violation (bad record args), 1 on state misuse
+# (list/clear); record write failures exit 0 with a WARN.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -25,29 +25,6 @@ if [ -f "$ROOT/scripts/queue-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$ROOT/scripts/queue-lib.sh"
 fi
-if [ -f "$ROOT/scripts/conf-lib.sh" ]; then
-  # shellcheck disable=SC1091
-  . "$ROOT/scripts/conf-lib.sh"
-fi
-
-# Local cap (audit-p0 B3): SABO_LOCAL_WORKERS env wins, else
-# LOCAL_MAX_EXECUTORS from workspace.conf, else 1. Prints the cap;
-# invalid values print nothing and return 64 (callers fail_policy).
-jobs_local_cap() {
-  local _v=""
-  if [ -n "${SABO_LOCAL_WORKERS:-}" ]; then
-    _v="$SABO_LOCAL_WORKERS"
-  elif type conf_value >/dev/null 2>&1; then
-    _v="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
-  fi
-  case "${_v:-1}" in
-    ''|*[!0-9]*) return 64 ;;
-  esac
-  _v="$((10#${_v:-1}))"
-  [ "$_v" -ge 1 ] || return 64
-  printf '%s' "$_v"
-}
-
 # Liveness for a ledger row: with a recorded starttime, pin pid+starttime
 # (a recycled PID or a zombie reads dead); legacy rows without one fall back
 # to kill -0 plus the zombie check. Rows without a pid stay active (caller
@@ -84,8 +61,8 @@ fail_state() { echo "orchestrator-jobs: ERROR: $*" >&2; exit 1; }
 CMD="$1"; shift
 
 ensure_file() {
-  mkdir -p "$(dirname "$JOBS_FILE")"
-  [ -f "$JOBS_FILE" ] || printf '%s\n' "$HEADER" >"$JOBS_FILE"
+  mkdir -p "$(dirname "$JOBS_FILE")" || return 1
+  [ -f "$JOBS_FILE" ] || printf '%s\n' "$HEADER" >"$JOBS_FILE" || return 1
 }
 
 # Serialize every read-prune-write cycle: two concurrent records must not
@@ -93,11 +70,11 @@ ensure_file() {
 # The ledger directory is created BEFORE the lock file is opened; the header
 # itself is written by ensure_file only after the lock is held, so two
 # concurrent first records cannot truncate each other's rows.
-acquire_lock() {
-  command -v flock >/dev/null 2>&1 || fail_state "missing flock (util-linux): cannot lock jobs ledger"
-  mkdir -p "$(dirname "$JOBS_FILE")"
-  exec {JOBS_LOCK_FD}>"$JOBS_FILE.lock"
-  flock "$JOBS_LOCK_FD" || fail_state "cannot acquire jobs ledger lock"
+acquire_lock() { # nonzero on failure; callers decide (record: WARN+0, list/clear: fail_state)
+  command -v flock >/dev/null 2>&1 || return 1
+  mkdir -p "$(dirname "$JOBS_FILE")" || return 1
+  exec {JOBS_LOCK_FD}>"$JOBS_FILE.lock" || return 1
+  flock "$JOBS_LOCK_FD" || return 1
 }
 
 # Drop rows whose recorded pid is dead (zombie or recycled-PID aware via
@@ -126,7 +103,7 @@ prune_stale() {
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$jid" "$ticket" "$lane" "$pid" "$epoch" "$iso" "${pstart:-}" >>"$tmp"
     fi
   done
-  mv "$tmp" "$JOBS_FILE"
+  mv "$tmp" "$JOBS_FILE" || return 1
 }
 
 active_row() {
@@ -156,31 +133,19 @@ case "$CMD" in
       [[ "$PID" =~ ^[0-9]+$ ]] || fail_policy "--pid must be numeric: $PID"
     fi
     case "$JOB_ID$TICKET$LANE" in *$'\t'*|*$'\n'*) fail_policy "fields must not contain tabs or newlines" ;; esac
-    LOCAL_CAP_RAW="${SABO_LOCAL_WORKERS:-}"
-    if [ -z "$LOCAL_CAP_RAW" ] && type conf_value >/dev/null 2>&1; then
-      LOCAL_CAP_RAW="$(conf_value "$ROOT/scripts/workspace.conf" LOCAL_MAX_EXECUTORS)"
-    fi
-    LOCAL_CAP="$(jobs_local_cap)" || fail_policy "invalid LOCAL_MAX_EXECUTORS '$LOCAL_CAP_RAW' (want integer >=1, or unset for 1)"
-    acquire_lock
-    ensure_file
-    prune_stale
-    EXISTING="$(active_row || true)"
-    ACTIVE_COUNT="$(awk -F'\t' 'NR > 1 && $1 != "" { n++ } END { print n + 0 }' "$JOBS_FILE")"
-    # Idempotency checked against ALL active rows before any cap refusal:
-    # re-recording an existing job succeeds even at the cap (e.g. j2 of 2).
+    # Record-only (R2): no cap refusal ever. Any ledger WRITE failure
+    # (lock/ensure/prune/append) warns on stderr and exits 0 best-effort.
+    record_warn_fail() {
+      echo "orchestrator-jobs: WARN: ledger write failed for job_id=$JOB_ID ticket=$TICKET ($JOBS_FILE); record skipped (best-effort, record-only ledger)" >&2
+      exit 0
+    }
+    acquire_lock || record_warn_fail
+    ensure_file || record_warn_fail
+    prune_stale || record_warn_fail
+    # Idempotency: re-recording an existing job-id is ok (no duplicate row).
     if awk -F'\t' -v j="$JOB_ID" 'NR > 1 && $1 == j { found=1 } END { exit(found ? 0 : 1) }' "$JOBS_FILE"; then
       echo "orchestrator-jobs: record: job_id=$JOB_ID already tracked (idempotent)" >&2
       exit 0
-    fi
-    if [ -n "$EXISTING" ]; then
-      EXISTING_JID="$(printf '%s' "$EXISTING" | cut -f1)"
-      EXISTING_TICKET="$(printf '%s' "$EXISTING" | cut -f2)"
-      if [ "$LOCAL_CAP" = "1" ]; then
-        fail_policy "second local denied: active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
-      fi
-      if [ "$ACTIVE_COUNT" -ge "$LOCAL_CAP" ]; then
-        fail_policy "local executor cap reached ($ACTIVE_COUNT active, cap $LOCAL_CAP): active job_id=$EXISTING_JID ticket=$EXISTING_TICKET; clear it (watchdog: kill then clear) before recording job_id=$JOB_ID ticket=$TICKET"
-      fi
     fi
     TS_EPOCH="$(date +%s)"
     TS_ISO="$(date -u +%FT%TZ)"
@@ -188,11 +153,11 @@ case "$CMD" in
     if [ "$PID" != "-" ] && type proc_state_start >/dev/null 2>&1; then
       PID_START="$(proc_state_start "$PID" 2>/dev/null | awk '{print $2}' || true)"
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$JOB_ID" "$TICKET" "$LANE" "$PID" "$TS_EPOCH" "$TS_ISO" "$PID_START" >>"$JOBS_FILE"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$JOB_ID" "$TICKET" "$LANE" "$PID" "$TS_EPOCH" "$TS_ISO" "$PID_START" >>"$JOBS_FILE" || record_warn_fail
     echo "orchestrator-jobs: recorded job_id=$JOB_ID ticket=$TICKET lane=$LANE"
     ;;
   list)
-    acquire_lock
+    acquire_lock || fail_state "cannot acquire jobs ledger lock"
     ensure_file
     prune_stale
     EXISTING="$(active_row || true)"
@@ -214,7 +179,7 @@ case "$CMD" in
         *) fail_policy "unexpected arg $1" ;;
       esac
     done
-    acquire_lock
+    acquire_lock || fail_state "cannot acquire jobs ledger lock"
     ensure_file
     if [ "$CLEAR_ALL" = "1" ]; then
       # Refuse to free the slot under a live executor; dead rows were the
@@ -228,7 +193,7 @@ case "$CMD" in
       done < <(tail -n +2 "$JOBS_FILE")
       [ -z "$_live" ] || fail_policy "clear --all refused: live job(s) running:$_live (kill then clear by --job-id)"
       printf '%s\n' "$HEADER" >"$JOBS_FILE"
-      echo "orchestrator-jobs: cleared all (slot free)"
+      echo "orchestrator-jobs: cleared all"
       exit 0
     fi
     [ -n "$CLEAR_JID" ] || fail_state "clear needs --job-id <id> or --all"
@@ -239,7 +204,7 @@ case "$CMD" in
     printf '%s\n' "$HEADER" >"$tmp"
     awk -F'\t' -v j="$CLEAR_JID" 'NR == 1 || $1 != j' "$JOBS_FILE" | tail -n +2 >>"$tmp" || true
     mv "$tmp" "$JOBS_FILE"
-    echo "orchestrator-jobs: cleared job_id=$CLEAR_JID (slot free)"
+    echo "orchestrator-jobs: cleared job_id=$CLEAR_JID"
     ;;
   -h|--help|help) usage; exit 64 ;;
   *) fail_policy "unknown command $CMD" ;;

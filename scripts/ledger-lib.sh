@@ -54,7 +54,7 @@
 
 ledger_close_lock_fds() { # close known lock fds in the CURRENT (sub)shell only; parent keeps its own
   local _fd
-  for _fd in "${LEDGER_LOCK_FD:-}" "${LOCAL_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
+  for _fd in "${LEDGER_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
     case "$_fd" in ''|0|1|2|*[!0-9]*) continue ;; esac
     eval "exec ${_fd}>&-" 2>/dev/null || true
   done
@@ -63,7 +63,7 @@ ledger_close_lock_fds() { # close known lock fds in the CURRENT (sub)shell only;
 
 ledger_close_other_lock_fds() { # like ledger_close_lock_fds, but keep LEDGER_LOCK_FD (flock child locks via it)
   local _fd
-  for _fd in "${LOCAL_LOCK_FD:-}" "${REPO_LOCK_FD:-}"; do
+  for _fd in "${REPO_LOCK_FD:-}"; do
     case "$_fd" in ''|0|1|2|*[!0-9]*) continue ;; esac
     eval "exec ${_fd}>&-" 2>/dev/null || true
   done
@@ -145,6 +145,31 @@ ledger_lock_release() {
     LEDGER_LOCK_FD=""
   fi
   return 0
+}
+
+# ledger_append_locked <file> <header> <field>...: append ONE tab-joined
+# row under the per-directory ledger flock (ledger_lock_acquire), creating
+# the parent dir (0700, the state-dir pattern) and the header on first use
+# under the same lock, so parallel writers across repos can never interleave
+# rows or duplicate the header on a fresh file. Nonzero on any failure
+# (mkdir/lock/header/append); the lock is always released. Callers must not
+# already hold the ledger lock.
+ledger_append_locked() {
+  local _file="$1" _header="$2" _dir _row="" _f _rc=0
+  shift 2
+  for _f in "$@"; do _row="${_row:+$_row$'\t'}$_f"; done
+  _dir="$( ledger_close_lock_fds; dirname "$_file" )" || return 1
+  mkdir -p "$_dir" 2>/dev/null || return 1
+  chmod 700 "$_dir" 2>/dev/null || true
+  ledger_lock_acquire "$_file" || return 1
+  if [ ! -f "$_file" ]; then
+    printf '%s\n' "$_header" >"$_file" 2>/dev/null || _rc=1
+  fi
+  if [ "$_rc" -eq 0 ]; then
+    printf '%s\n' "$_row" >>"$_file" 2>/dev/null || _rc=1
+  fi
+  ledger_lock_release
+  return "$_rc"
 }
 
 ledger_index_db_for() { # <logfile>: <dir>/ledger-index.sqlite3
