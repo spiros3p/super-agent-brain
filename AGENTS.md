@@ -10,7 +10,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 |---|---|
 | Boot | `INIT.md` (human-owned; never rewrite without explicit human authorization) |
 | Dispatch, boundaries, loop | `ORCHESTRATOR.md` §Hard boundary, §Mandatory dispatch preflight, §The operating loop |
-| Lane, model, quota, effort, remote lanes | `ROUTING.md` §Routing table, §Lane resolution, §Effort notation, §Quota telemetry |
+| Lane, model, quota, effort | `ROUTING.md` §Routing table, §Lane resolution, §Effort notation, §Quota telemetry |
 | Repeatable ops | `RUNBOOKS.md` |
 | Review anything | `REVIEW.md`; procedure `.agents/skills/ponytail-review/SKILL.md` §4 |
 | Before proposing work | `ATTENTION.md` |

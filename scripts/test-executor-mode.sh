@@ -177,7 +177,7 @@ else
 fi
 
 # 9. No new flags in exec wrappers.
-if grep -q "executor-mode" "$HERE/opencode-exec.sh" "$HERE/remote-opencode-exec.sh"; then
+if grep -q "executor-mode" "$HERE/opencode-exec.sh"; then
   check "no-executor-flag-in-wrappers" "found" "absent"
 else
   check "no-executor-flag-in-wrappers" "absent" "absent"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # owner-confirm.sh - verified owner-confirmation library (audit-p0 G5,
-# P0-7/S6), sourced by opencode-exec.sh and remote-opencode-exec.sh.
+# P0-7/S6), sourced by opencode-exec.sh.
 # Sourced only: function definitions, no exec side effects.
 #
 # owner_confirm_verified <reference> <expected-owner/repo> <ticket> <brief-sha256>
@@ -13,8 +13,7 @@
 #   characters removed BEFORE any sync preamble / lane header / footer
 #   mutation (local: TASK at exec parse; queued pump dispatches: the
 #   brief-file-derived argv string at exec parse -- hash that same
-#   string; remote: the raw --prompt/-- brief text before the lane
-#   header is prepended). Orchestrators derive it from a brief file as
+#   string). Orchestrators derive it from a brief file as
 #   printf '%s' "$(cat brief-file)" | sha256sum (command substitution
 #   strips trailing newlines), so a newline-terminated brief file hashes
 #   identically however it reaches the wrapper; the raw file bytes

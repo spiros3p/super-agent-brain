@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# dispatch-rules.sh - shared dispatch validations for dispatch-guard.sh,
-# opencode-exec.sh and remote-opencode-exec.sh. Sourced only: function
-# definitions, no exec side effects. Each check prints "<prefix> <msg>" to
-# stderr and returns 64 on refusal; the caller decides how to exit (guard
-# fail() and exec die() exit 64, remote exits/returns 64 inline). Callers
-# invoke the checks in their historical order, so multi-failure precedence
-# is unchanged.
+# dispatch-rules.sh - shared dispatch validations for dispatch-guard.sh
+# and opencode-exec.sh. Sourced only: function definitions, no exec side
+# effects. Each check prints "<prefix> <msg>" to stderr and returns 64 on
+# refusal; the caller decides how to exit (guard fail() and exec die() exit
+# 64). Callers invoke the checks in their historical order, so
+# multi-failure precedence is unchanged.
 #
 # Intentional differences (copies had diverged; each caller keeps its own):
 #   caller  difference                                                        why
@@ -16,13 +15,8 @@
 #           check (dr_variant_hash_ok/dr_tsv_safe_ok, exec-only)              so columns must be tab-safe
 #   exec    review-lane refusal message carries ": review runs need          scoped-review protocol owned by
 #           --task-class review" suffix; Scope: check stays in exec         exec (interleaved, see caller)
-#   remote  model messages use "(got '<m>')" form; missing-reason message    remote diagnostics quote the raw
-#           lacks "(use --lane build first)"; extraneous-reason message     --model flag; remote checks reason
-#           lacks the "reason only for ..." suffix                         presence BEFORE task-class checks
 #   guard/  agent check position differs: guard after model shape, exec      historical order preserved by the
 #   exec    before it (dr_agent_ok is a separate call in each caller)        call sites, not unified here
-#   remote  no review/designer/tester pairing (lane allowlist stays in       remote forbids those lanes outright
-#           remote-opencode-exec.sh); no agent check here                    (lane file read happens later)
 
 # --- Routing config: routing.json (repo root) is the ONLY home ----------
 # Orchestrator slug, verified-minimal model, flagship patterns, allowed
@@ -241,12 +235,11 @@ dr_routing_smoke_model() { # full provider/model of the free smoke exception; ""
   return 0
 }
 
-# dr_model_shape_ok <prefix> <guard|exec|remote> <lane> <model>
+# dr_model_shape_ok <prefix> <guard|exec> <lane> <model>
 dr_model_shape_ok() {
   local _p="$1" _style="$2" _lane="$3" _m="$4"
   if [ -z "$_m" ]; then
     case "$_style" in
-      remote) echo "$_p --model needs providerID/id (got '$_m')" >&2 ;;
       *) echo "$_p lane $_lane has no model" >&2 ;;
     esac
     return 64
@@ -255,7 +248,6 @@ dr_model_shape_ok() {
     */*) ;;
     *)
       case "$_style" in
-        remote) echo "$_p --model needs providerID/id (got '$_m')" >&2 ;;
         guard) echo "$_p lane model must be provider/model: $_m" >&2 ;;
         *) echo "$_p model must be provider/model: $_m" >&2 ;;
       esac
@@ -264,7 +256,6 @@ dr_model_shape_ok() {
   case "$_m" in
     *'#'*)
       case "$_style" in
-        remote) echo "$_p model must not contain #variant (got '$_m')" >&2 ;;
         guard) echo "$_p lane model must not contain #variant: $_m" >&2 ;;
         *) echo "$_p model string must not contain #variant: $_m" >&2 ;;
       esac
@@ -273,12 +264,12 @@ dr_model_shape_ok() {
   return 0
 }
 
-# dr_model_provider_ok <prefix> <guard|exec|remote> <model> <custom-providers-csv>
+# dr_model_provider_ok <prefix> <model> <custom-providers-csv>
 # Allowlist + free-smoke exception read from routing.json (cached; missing
 # config = empty allowlist/smoke, so every provider refuses except an
 # explicit custom entry -- fail-closed; see routing section above).
 dr_model_provider_ok() {
-  local _p="$1" _style="$2" _m="$3" _custom="$4" _prov _allowed _smoke _smoke_prov
+  local _p="$1" _m="$2" _custom="$3" _prov _allowed _smoke _smoke_prov
   _dr_routing_load
   _smoke_prov="$_DR_CFG_SMOKE_PROVIDER"
   _smoke=""
@@ -293,19 +284,13 @@ dr_model_provider_ok() {
     [ "$_prov" = "$_allowed" ] && return 0
   done
   if [ "$_prov" = "$_smoke_prov" ]; then
-    case "$_style" in
-      remote) echo "$_p only the free Zen model is allowed (got '$_m')" >&2 ;;
-      *) echo "$_p only the free Zen model is allowed: $_m" >&2 ;;
-    esac
+    echo "$_p only the free Zen model is allowed: $_m" >&2
     return 64
   fi
   case ",$_custom," in
     *",${_prov},"*|*",${_m},"*) return 0 ;;
   esac
-  case "$_style" in
-    remote) echo "$_p unsupported model provider (got '$_m')" >&2 ;;
-    *) echo "$_p unsupported model provider: $_m" >&2 ;;
-  esac
+  echo "$_p unsupported model provider: $_m" >&2
   return 64
 }
 
@@ -321,7 +306,7 @@ dr_agent_ok() {
   return 64
 }
 
-# dr_variant_hash_ok <prefix> <variant> (exec only; guard/remote never checked)
+# dr_variant_hash_ok <prefix> <variant> (exec only; guard never checked)
 dr_variant_hash_ok() {
   case "$2" in
     *'#'*) echo "$1 variant must not contain #: $2" >&2; return 64 ;;
@@ -469,22 +454,16 @@ dr_model_family() {
   esac
 }
 
-# dr_reason_presence_ok <prefix> <guard|exec|remote> <needs> <reason> <lane> <model>
+# dr_reason_presence_ok <prefix> <needs> <reason> <lane> <model>
 dr_reason_presence_ok() {
-  local _p="$1" _style="$2" _needs="$3" _reason="$4" _lane="$5" _m="$6"
+  local _p="$1" _needs="$2" _reason="$3" _lane="$4" _m="$5"
   local _trimmed="${_reason//[[:space:]]/}"
   if [ "$_needs" = "1" ] && [ -z "$_trimmed" ]; then
-    case "$_style" in
-      remote) echo "$_p refusing flagship/architect dispatch without --architect-reason/--flagship-reason: name the build blocker" >&2 ;;
-      *) echo "$_p refusing flagship dispatch without --architect-reason/--flagship-reason: name the build blocker build cannot solve (use --lane build first)" >&2 ;;
-    esac
+    echo "$_p refusing flagship dispatch without --architect-reason/--flagship-reason: name the build blocker build cannot solve (use --lane build first)" >&2
     return 64
   fi
   if [ "$_needs" = "0" ] && [ -n "$_trimmed" ]; then
-    case "$_style" in
-      remote) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m)" >&2 ;;
-      *) echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m): reason only for architect lane or a flagship model (routing.json flagship_models)" >&2 ;;
-    esac
+    echo "$_p refusing --architect-reason/--flagship-reason on non-flagship run (lane=$_lane model=$_m): reason only for architect lane or a flagship model (routing.json flagship_models)" >&2
     return 64
   fi
   return 0
