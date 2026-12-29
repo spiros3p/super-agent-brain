@@ -625,7 +625,7 @@ grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG" || { echo "NOT OK: exec argv 
 if grep -qxF -- "<--owner-confirmation>" "$PUMP_EXEC_ARGS_LOG" && grep -qxF -- "<org/svc-a#1>" "$PUMP_EXEC_ARGS_LOG"; then echo "ok: pump-owner-confirmation-argv"; PASS=$((PASS+1)); fi
 
 # 13. No RAM machinery (R2): a near-zero-memory report no longer parks or
-#     stops the pump — the drain proceeds normally (no 500MB floor).
+#     stops the pump — the drain proceeds normally (no memory floor).
 bash "$Q" enqueue --repo svc-a --ticket mem1 --lane build --task-class build --dir "$TMP/svc-a" --brief "low mem drains" >/dev/null
 LOWFREE_BIN="$TMP/lowfree-bin"
 mkdir -p "$LOWFREE_BIN"

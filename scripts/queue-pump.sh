@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cron entrypoint that drains scripts/repo-queue.sh: each batch collects
 # ALL currently-queued repos (1 active task per repo, in parallel across
-# repos; no global parallel cap and no RAM admission — local-only-sessions
+# repos; no global parallel cap — local-only-sessions
 # R2, ADR-015), barrier-waits the batch, then finalizes each ticket.
 # Non-goals: this pump itself stays SINGLETON (flock below untouched,
 # never parallelized), no two executors ever run in one checkout

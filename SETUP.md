@@ -76,7 +76,6 @@ Follow script phase by phase.
 10. **Optional integrations**:
     - Ask if the user wants to enable any optional integrations:
       - Outbound notifications (`OPERATIONS.md` §Comms & ticket index / `scripts/ticket.sh` via `NOTIFY_WEBHOOK_URL` + `NOTIFY_TOKEN` in `~/.config/<workspace-slug>/agent.env`, or Windmill via the script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env`)
-      - Remote opencode build runner (`.agents/tools/REMOTE_RUNNER.md`)
       - Local SearXNG MCP web search / Google Search Console CLI (`.agents/tools/INTEGRATIONS.md`)
 
 

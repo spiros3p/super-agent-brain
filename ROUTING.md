@@ -88,8 +88,7 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
 - Preflight every dispatch with `scripts/dispatch-guard.sh`.
 - **Architect** always requires `--architect-reason/--flagship-reason` naming blocker normal build cannot solve (regardless which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — supplied reason never launders routine work into flagship run.
 - **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), needs no reason flag. If resolves to `gemini-4-argon`, gemini reason guard applies.
-- **Remote transport**: `build`/`build-fallback` plus read-only `audits`/`architect` (`plan` agent, never push); `review`/`planning`/`decisions`/`designer`/`tester`/`seo`/`smoke` stay local. Push/PR mechanics and dispatch rule: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule. Remote never merges, tags, or targets `production`; `scripts/dispatch-guard.sh` + `scripts/remote-opencode-exec.sh` enforce fail-closed.
-- **Concurrency caps** (audit-p0 B3 / IDEA-069, `DECISIONS/ADR-009-zero-worktree-queued-execution.md` amendment): local executors up to `LOCAL_MAX_EXECUTORS` (`SABO_LOCAL_WORKERS` env wins, default 1 = ADR-009 serial; pump singleton, per-repo serial, zero worktrees unchanged); remote sessions up to `OPENCODE_RUNNER_MAX_CONCURRENT` (unset = uncapped; over-cap refuses, never queues — `.agents/tools/REMOTE_RUNNER.md` §Remote concurrency cap).
+- **Concurrency** (`DECISIONS/ADR-015-local-only-execution.md`): no global cap; max 1 active task per repo, parallel across repos; pump singleton + batch barrier; zero worktrees.
 
 ## Effort notation
 

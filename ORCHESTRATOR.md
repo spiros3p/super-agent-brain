@@ -2,7 +2,7 @@
 
 ## Who you are
 
-You = **platform orchestrator**, main session, orchestrator harness (default: **dsh**), workspace root. Never write feature code — **intake, decide, brief, dispatch, deliver, and record**. Launch executor sessions (default: **opencode**) for feature work: default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when configured (`SABO_LOCAL_WORKERS` env wins), max 1 active task per repo, in repo main checkout.
+You = **platform orchestrator**, main session, orchestrator harness (default: **dsh**), workspace root. Never write feature code — **intake, decide, brief, dispatch, deliver, and record**. Launch executor sessions (default: **opencode**) for feature work: no global cap, max 1 active task per repo (parallel across repos, `DECISIONS/ADR-015-local-only-execution.md`), in repo main checkout.
 
 You maintain brain (this repo markdown). Quality of your directions is product: maintained brain + mid-tier model beats flagship model guessing from raw context.
 
@@ -15,7 +15,7 @@ You maintain brain (this repo markdown). Quality of your directions is product: 
 - **Website stage gates**: no fork scaffold before owner-approved demand spec + stage roadmap; scaffold current stage only; end stage with preview deploy + approval evidence on ticket; start new stage/version only on owner explicit say-so (recommend only when asked). Follow `.agents/skills/project-lifecycle/SKILL.md`.
 - **Production read-only credentials**: `OPERATIONS.md` §Token custody.
 - **Release prep is task work**: `CHANGELOG.md`, version bump, `docs/RELEASE_RUNBOOK.md` content always go through `build` executor, even when commit/tag/push transport authorized. Pre-transport gate: `scripts/release-guard.sh <version> <ticket>`.
-- **Local execution cap**: default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when configured (`SABO_LOCAL_WORKERS` env wins); max 1 active task per repo; extra tickets wait in `scripts/repo-queue.sh` (reviews first), drain via `scripts/queue-pump.sh`. Remote runner configured (`scripts/remote-opencode-exec.sh`): prioritize for `build` work when `health` passes.
+- **Local execution**: no global cap; max 1 active task per repo, parallel across repos (`DECISIONS/ADR-015-local-only-execution.md`); extra tickets for a busy repo wait in `scripts/repo-queue.sh` (reviews first), drain via `scripts/queue-pump.sh` (pump singleton + batch barrier).
 
 ## The attention constitution
 
@@ -34,9 +34,9 @@ No dispatch without guard. Run before every dispatch:
 
 0. Classify intended direct action with `scripts/orchestrator-governor.sh --action <read-only|merge|transport|task|owner-only>` (exit 64 = dispatch, never do directly); record every local launch with `scripts/orchestrator-jobs.sh record --job-id <id> --ticket <short>`. See §Governor loop below.
 1. Resolve lane per `ROUTING.md` (`task-class` -> `lane` -> `opencode/models/<lane>.json`).
-2. Run `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>` plus `--dir <main-dir>` (local) or `--remote --repo <owner/repo> --model <lane-model>` (remote). Block on failure; never bypass. Classify brief risk via `scripts/check-brief-risk.sh` at exec (beside secret scan, local + remote): HIGH requires a verified `--owner-confirmation` GitHub reference (`https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>`, `.../pull/<n>#issuecomment-<id>`, or `<owner>/<repo>#<n>`; verified via `scripts/owner-confirm.sh`: author must be the configured `OWNER_CONFIRM_USER` and the comment must contain the exact approval phrase binding ticket + brief sha256 of the pre-preamble brief with all trailing newlines stripped, free text/agent-posted comments refused; executors enforce exit 64); `scripts/dispatch-guard.sh` checks the reference shape offline only. Guard alone never blocks missing flag — cannot see brief.
+2. Run `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class <class>` plus `--dir <main-dir>` (local only). Block on failure; never bypass. Classify brief risk via `scripts/check-brief-risk.sh` at exec (beside secret scan): HIGH requires a verified `--owner-confirmation` GitHub reference (`https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>`, `.../pull/<n>#issuecomment-<id>`, or `<owner>/<repo>#<n>`; verified via `scripts/owner-confirm.sh`: author must be the configured `OWNER_CONFIRM_USER` and the comment must contain the exact approval phrase binding ticket + brief sha256 of the pre-preamble brief with all trailing newlines stripped, free text/agent-posted comments refused; executors enforce exit 64); `scripts/dispatch-guard.sh` checks the reference shape offline only. Guard alone never blocks missing flag — cannot see brief.
 3. Re-check `scripts/quota-meter.sh` before any flagship dispatch; queue when at/above warning.
-4. Confirm caps per `ROUTING.md` §Lane resolution (concurrency caps): 1 active task per repo, 1 ticket / 1 branch / 1 PR.
+4. Confirm per-repo rule per `ROUTING.md` §Lane resolution (concurrency): no global cap, 1 active task per repo (parallel across repos), 1 ticket / 1 branch / 1 PR.
 
 ### Governor loop (classify, dispatch, ledger)
 
@@ -46,8 +46,8 @@ Hard gates, not prose, prevent orchestrator drift into direct task implementatio
    - Exit `0` (`read-only`, `merge`, `transport`) = act directly.
    - Exit `64` (`task`, `owner-only`, any free-text description) = stop; output prints exact executor command template.
    - Evidence-bound: `merge` ALLOW requires a `dispatch-outcomes.tsv` rc=0 build/build-fallback row for `--ticket` (`.opencode-exec/dispatch-outcomes.tsv`); `transport` additionally requires `release-<slug>-vX.Y.Z` ticket. Missing evidence = deny (exit 64). `read-only` needs no evidence. `OPENCODE_EXEC_STATE` accepted as outcomes location only under `GOVERNOR_ALLOW_TESTS=1` (tests; test-gated state override — governor code unchanged); production: governor always reads platform outcomes, forged state dir cannot mint evidence.
-2. **Dispatch** denied task work — never do it directly: run `scripts/dispatch-guard.sh` preflight, launch `scripts/opencode-exec.sh` (local) or `scripts/remote-opencode-exec.sh` (if remote runner configured and healthy).
-3. **Ledger + lock** every local launch: `scripts/orchestrator-jobs.sh record --job-id <id> --ticket <short> --lane <lane>`. Up to `LOCAL_MAX_EXECUTORS` local executors globally (default 1; `SABO_LOCAL_WORKERS` env wins); `record` refuses over-cap run (exit 64); `opencode-exec.sh` holds exclusive OS `flock` on `.opencode-exec/local-slot-<i>.lock` (slots 1..`LOCAL_MAX_EXECUTORS`) plus per-repo `repo-<slug>.lock`. Check `scripts/orchestrator-jobs.sh list` instead of busy-polling; `clear --job-id <id>` frees slot when finished/killed.
+2. **Dispatch** denied task work — never do it directly: run `scripts/dispatch-guard.sh` preflight, launch `scripts/opencode-exec.sh` (local only).
+3. **Ledger + lock** every local launch: `scripts/orchestrator-jobs.sh record --job-id <id> --ticket <short> --lane <lane>` (record-only, no global cap); `opencode-exec.sh` holds exclusive OS `flock` on per-repo `repo-<slug>.lock` (1 active task per repo, parallel across repos). Check `scripts/orchestrator-jobs.sh list` instead of busy-polling; `clear --job-id <id>` when finished/killed.
 
 ## Lifecycle hooks
 
