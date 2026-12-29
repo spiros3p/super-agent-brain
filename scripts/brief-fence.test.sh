@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/brief-fence.sh: local files only, no network.
+# Covers fence roundtrip, interior tamper, token flip, unclosed begin,
+# end without begin, label mismatch, no-marker passthrough, stdin
+# validation, token shape, usage/missing-file exits.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FENCE="$HERE/brief-fence.sh"
+
+TMP="$(mktemp -d /tmp/brief-fence-test.XXXXXX)"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+PASS=0; FAIL_COUNT=0
+ok() { echo "ok: $1"; PASS=$((PASS+1)); }
+bad() { echo "NOT OK: $1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2' want '$3')"; fi; }
+has() { if grep -qF -- "$3" "$2"; then ok "$1"; else bad "$1 (missing: $3 in $2)"; fi; }
+lacks() { if grep -qF -- "$3" "$2"; then bad "$1 (unexpected: $3 in $2)"; else ok "$1"; fi; }
+
+rc=0
+run_fence() { # <args...>: sets rc, writes $TMP/out $TMP/err
+  rc=0
+  bash "$FENCE" "$@" >"$TMP/out" 2>"$TMP/err" || rc=$?
+}
+run_validate_stdin() { # <file>: validate via stdin, sets rc
+  rc=0
+  bash "$FENCE" --validate - <"$1" >"$TMP/out" 2>"$TMP/err" || rc=$?
+}
+
+printf 'hello fence\nsecond line\n' >"$TMP/plain.txt"
+
+# Roundtrip: fence output validates clean (file and stdin forms).
+run_fence demo "$TMP/plain.txt"
+eq "fence-exit-0" "$rc" "0"
+cp "$TMP/out" "$TMP/fenced.txt"
+run_validate_stdin "$TMP/fenced.txt"
+eq "stdin-roundtrip-validates-0" "$rc" "0"
+run_fence --validate "$TMP/fenced.txt"
+eq "file-roundtrip-validates-0" "$rc" "0"
+
+# Token shape: exactly 20 lowercase hex chars on both marker lines.
+_tok="$(sed -n 's/^----- begin demo \([0-9a-f]*\) -----$/\1/p' "$TMP/fenced.txt")"
+if [[ "$_tok" =~ ^[0-9a-f]{20}$ ]]; then ok "token-shape-20hex"; else bad "token-shape-20hex (got '$_tok')"; fi
+eq "token-is-sha256-prefix" "$_tok" "$(sha256sum "$TMP/plain.txt" | cut -c1-20)"
+# Interior bytes verbatim between the markers.
+if [ "$(sed -n '/^----- begin /{n;p;q}' "$TMP/fenced.txt")" = "hello fence" ] \
+    && [ "$(sed -n '/^second line$/p' "$TMP/fenced.txt")" = "second line" ]; then
+  ok "interior-verbatim"
+else
+  bad "interior-verbatim"
+fi
+
+# Tamper one interior byte -> exit 1 class token-mismatch, no content echo.
+sed 's/second line/second LINE/' "$TMP/fenced.txt" >"$TMP/tampered.txt"
+run_fence --validate "$TMP/tampered.txt"
+eq "tamper-interior-exit-1" "$rc" "1"
+has "tamper-names-label-class" "$TMP/err" "label=demo class=token-mismatch"
+lacks "tamper-no-content-echo" "$TMP/err" "second LINE"
+
+# Flip one token hex char (both markers stay consistent) -> exit 1.
+_tok_bad="$(printf '%s' "${_tok:0:19}"; [ "${_tok:19:1}" = "0" ] && printf '1' || printf '0')"
+sed "s/$_tok/$_tok_bad/g" "$TMP/fenced.txt" >"$TMP/tokenflip.txt"
+run_fence --validate "$TMP/tokenflip.txt"
+eq "token-flip-exit-1" "$rc" "1"
+has "token-flip-class" "$TMP/err" "class=token-mismatch"
+
+# Unclosed begin -> exit 1 class unclosed-begin.
+grep -v '^----- end ' "$TMP/fenced.txt" >"$TMP/unclosed.txt"
+run_fence --validate "$TMP/unclosed.txt"
+eq "unclosed-exit-1" "$rc" "1"
+has "unclosed-class" "$TMP/err" "class=unclosed-begin"
+
+# End without begin -> exit 1 class end-without-begin.
+grep '^----- end ' "$TMP/fenced.txt" >"$TMP/lonely-end.txt"
+run_fence --validate "$TMP/lonely-end.txt"
+eq "end-without-begin-exit-1" "$rc" "1"
+has "end-without-begin-class" "$TMP/err" "class=end-without-begin"
+
+# Label mismatch between begin and end -> exit 1 class label-mismatch.
+sed 's/^----- end demo /----- end other /' "$TMP/fenced.txt" >"$TMP/labelmismatch.txt"
+run_fence --validate "$TMP/labelmismatch.txt"
+eq "label-mismatch-exit-1" "$rc" "1"
+has "label-mismatch-class" "$TMP/err" "class=label-mismatch"
+
+# Begin/end token disagreement -> exit 1 class token-mismatch.
+sed "s/^----- end demo $_tok /----- end demo ${_tok_bad} /" "$TMP/fenced.txt" >"$TMP/tokendisagree.txt"
+run_fence --validate "$TMP/tokendisagree.txt"
+eq "token-disagree-exit-1" "$rc" "1"
+has "token-disagree-class" "$TMP/err" "class=token-mismatch"
+
+# No markers at all -> exit 0 (opt-in quoting).
+printf 'plain brief text\nno fences here\n' >"$TMP/nofence.txt"
+run_fence --validate "$TMP/nofence.txt"
+eq "no-markers-exit-0" "$rc" "0"
+
+# Fence in the middle of a larger brief validates; two fences too.
+{ printf 'orders first\n'; cat "$TMP/fenced.txt"; printf 'orders after\n'; } >"$TMP/embedded.txt"
+run_fence --validate "$TMP/embedded.txt"
+eq "embedded-fence-exit-0" "$rc" "0"
+{ cat "$TMP/fenced.txt"; printf 'between\n'; cat "$TMP/fenced.txt"; } >"$TMP/twofences.txt"
+run_fence --validate "$TMP/twofences.txt"
+eq "two-fences-exit-0" "$rc" "0"
+
+# No-trailing-newline source still roundtrips.
+printf 'no trailing newline' >"$TMP/nonl.txt"
+run_fence demo "$TMP/nonl.txt"
+eq "nonl-fence-exit-0" "$rc" "0"
+cp "$TMP/out" "$TMP/nonl-fenced.txt"
+run_fence --validate "$TMP/nonl-fenced.txt"
+eq "nonl-roundtrip-exit-0" "$rc" "0"
+
+# Usage / infra exits are 2 (fail-closed), never 1.
+run_fence demo "$TMP/does-not-exist.txt"
+eq "missing-file-exit-2" "$rc" "2"
+run_fence --validate "$TMP/does-not-exist.txt"
+eq "validate-missing-file-exit-2" "$rc" "2"
+run_fence 'bad label!' "$TMP/plain.txt"
+eq "bad-label-exit-2" "$rc" "2"
+run_fence
+eq "no-args-exit-2" "$rc" "2"
+run_fence --validate
+eq "validate-no-file-exit-2" "$rc" "2"
+
+echo "---"
+echo "passed: $PASS, failed expectations: $FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

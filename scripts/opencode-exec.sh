@@ -156,6 +156,11 @@ Notes:
     (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
     wrapper rc (after scripted-commit mapping + restore outcome) and
     the pre-restore head.
+  * trust+fence: the wrapper injects scripts/trust-preamble.txt
+    verbatim before the sync preamble on every dispatch and validates
+    hash-fenced quoting in the original brief pre-exec
+    (scripts/brief-fence.sh); a tampered/unclosed fence dies 64,
+    no fences present is fine.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/runs/<queue_slug(repo)>__<ticket>/
 EOF
 }
@@ -655,6 +660,26 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
   die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
 fi
 
+# Fence lint (deerflow-port S2): validate hash-fenced quoting in the
+# ORIGINAL brief beside the secret/risk scans, before any preamble
+# injection (BRIEF_SHA256 below stays the hash of the original brief).
+# Tampered/unclosed fences refuse dispatch; no fences is fine. The
+# validator's stderr names label+class only (no brief content echoed).
+BRIEF_FENCE="$ROOT/scripts/brief-fence.sh"
+[ -x "$BRIEF_FENCE" ] || die "missing brief fence validator: $BRIEF_FENCE"
+_fence_rc=0
+_fence_out="$(printf '%s' "$TASK" | bash "$BRIEF_FENCE" --validate - 2>&1)" || _fence_rc=$?
+[ "$_fence_rc" -eq 0 ] \
+  || die "brief fence validation failed (brief-fence.sh exit $_fence_rc): $_fence_out"
+# Trust preamble (S2): single home scripts/trust-preamble.txt, injected
+# verbatim before the sync preamble at assembly below (after this
+# validation and after BRIEF_SHA256, so the hash is unchanged). Missing
+# or unreadable text dies 64 fail-closed on every dispatch.
+TRUST_FILE="$ROOT/scripts/trust-preamble.txt"
+[ -r "$TRUST_FILE" ] || die "missing trust preamble: $TRUST_FILE"
+TRUST_BLOCK="$(cat "$TRUST_FILE"; printf x)" || die "cannot read trust preamble: $TRUST_FILE"
+TRUST_BLOCK="${TRUST_BLOCK%x}"
+
 # Risk lint: pipe the brief through check-brief-risk.sh beside the secret
 # scan; HIGH requires a verified --owner-confirmation GitHub reference
 # (recorded in last-run only).
@@ -823,11 +848,11 @@ RUNTIME_FACTS="$(build_runtime_facts || true)"
 # EXIT trap armed at branch-attach restores the start branch).
 RUNTIME_FACTS="$(printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all)"
 if [ "$AGENT" = "plan" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
 elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
 else
-  TASK="[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
 fi
 
 # (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)

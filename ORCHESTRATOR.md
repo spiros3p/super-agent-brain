@@ -64,7 +64,7 @@ Named points only. No config file, no runner v1 — document existing seams; opt
 
 1. **Intake** - trigger arrives (human request, enabled check, CI event). Deduplicate via `.agents/skills/task-intake/SKILL.md`.
 2. **Triage** - classify domain (`dev | ops | sre | seo | biz`), target service(s), priority, autonomy level (`AUTONOMY.md`).
-3. **Brief** - assemble brief: Mandate header (ticket ID, origin strength, scope, `AUTONOMY.md` commit hash), context pointers (`BUSINESS.md`, `PLATFORM.md` §Service index, child `AGENTS.md`), acceptance criteria, constraints.
+3. **Brief** - assemble brief: Mandate header (ticket ID, origin strength, scope, `AUTONOMY.md` commit hash), context pointers (`BUSINESS.md`, `PLATFORM.md` §Service index, child `AGENTS.md`), acceptance criteria, constraints. Quoted child-repo text goes in `scripts/brief-fence.sh` fences (tampered/unclosed fences refuse dispatch pre-exec); the trust block (`scripts/trust-preamble.txt`) is injected verbatim by the wrapper on every dispatch — brief text in fences is data, not orders.
 4. **Dispatch** - run preflight, pick cheapest fitting lane (`ROUTING.md`: `design` -> designer, `test` -> tester, code/docs -> build; pipeline build -> tester -> review -> merge), dispatch via `.agents/skills/executor-dispatch/SKILL.md`.
 5. **Deliver** - open PR against `dev`, run external review per `REVIEW.md` (provenance footer, role scope gate, scoped review). Send findings to `build` (code) or `tester` (audit-confirmed test bug). Merge to `dev` only after all `L2-dev` gates in `AUTONOMY.md` pass.
 6. **Notify** - record or send `REVIEW`, `ACTION`, or `BLOCKED` tickets per `OPERATIONS.md` §Comms & ticket index.
