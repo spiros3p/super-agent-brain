@@ -25,7 +25,8 @@
 #   non-SUCCESS state, pending entry, or null/missing conclusion/state is
 #   NOT green. Empty or missing rollup is NOT green (missing CI, never green).
 #   Named required checks (S2): when PR_MERGE_REQUIRED_CHECKS is non-empty
-#   (env wins when set; otherwise the commented-form workspace.conf key
+#   (non-whitespace env wins; set-but-empty/whitespace env falls back to
+#   the commented-form workspace.conf key
 #   `# PR_MERGE_REQUIRED_CHECKS=a,b` via conf-lib conf_value), every listed
 #   context (CheckRun name / StatusContext context) must additionally be
 #   present with conclusion/state SUCCESS — SKIPPED/NEUTRAL/absent refuse.
@@ -33,9 +34,12 @@
 #   keeps the legacy predicate above unchanged.
 #
 # prgate_review_outcome <state-dir> <ticket> <head-sha>
-#   Exit 0 and print the model iff <state-dir>/review-outcomes.tsv has an
-#   "ok" row for ticket + head_sha (columns: ts_epoch ts_iso ticket
-#   head_sha outcome model lane). Prints nothing and exits 1 otherwise.
+#   Exit 0 and print the model iff the LATEST row (file order) for
+#   ticket + head_sha in <state-dir>/review-outcomes.tsv is "ok"
+#   (columns: ts_epoch ts_iso ticket head_sha outcome model lane).
+#   A later rejected/other row supersedes an earlier ok (and a later ok
+#   re-review supersedes an earlier rejected). Prints nothing and
+#   exits 1 otherwise.
 
 _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # conf-lib (conf_value) for the named-checks config below. pr-merge.sh /
@@ -47,8 +51,10 @@ if ! declare -F conf_value >/dev/null 2>&1; then
   . "$_PRGATE_DIR/conf-lib.sh" 2>/dev/null || true
 fi
 
-prgate_required_checks() { # print raw PR_MERGE_REQUIRED_CHECKS (env when set, else workspace.conf)
-  if [ -n "${PR_MERGE_REQUIRED_CHECKS+x}" ]; then
+prgate_required_checks() { # print raw PR_MERGE_REQUIRED_CHECKS (non-empty env wins, else workspace.conf)
+  # Set-but-empty/whitespace env is treated as unset (falls back to conf);
+  # explicit disable is only unset env + empty/absent conf value.
+  if [ -n "${PR_MERGE_REQUIRED_CHECKS+x}" ] && [ -n "${PR_MERGE_REQUIRED_CHECKS//[[:space:]]/}" ]; then
     printf '%s' "$PR_MERGE_REQUIRED_CHECKS"
     return 0
   fi
@@ -132,14 +138,14 @@ raise SystemExit(0)
 PY
 }
 
-prgate_review_outcome() { # <state-dir> <ticket> <head-sha>: print model on ok row
+prgate_review_outcome() { # <state-dir> <ticket> <head-sha>: print model iff latest matching row is ok
   local _dir="${1:-}" _ticket="${2:-}" _sha="${3:-}" _f _m
   _f="$_dir/review-outcomes.tsv"
   [ -n "$_dir" ] && [ -n "$_ticket" ] && [ -n "$_sha" ] && [ -f "$_f" ] || return 1
   _m="$(awk -F'\t' -v t="$_ticket" -v s="$_sha" '
     NR==1 && $1=="ts_epoch" { next }
-    $3==t && $4==s && $5=="ok" { m=$6 }
-    END { print m }
+    $3==t && $4==s { outcome=$5; m=$6 }
+    END { if (outcome=="ok") print m }
   ' "$_f")"
   [ -n "$_m" ] || return 1
   printf '%s\n' "$_m"

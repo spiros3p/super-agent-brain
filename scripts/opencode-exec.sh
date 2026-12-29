@@ -16,15 +16,16 @@
 #   at completion (pre-restore), else no review-outcomes row + FAIL.
 #   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
 #   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
-# - Per-run outcomes (ALL lanes): one row appended post-run to
-#   $STATE_ROOT/dispatch-outcomes.tsv
+# - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
+#   point to $STATE_ROOT/dispatch-outcomes.tsv
 #   (ts_epoch ts_iso ticket lane repo rc head_sha; repo = dispatch-log
-#   col10 derivation). rc is the exec rc AFTER S1 integrity + marker
-#   logic but BEFORE the scripted-commit wrapper mapping (_scripted_exit
-#   21/22/23/24 is not the outcome rc). Head is captured after the
-#   scripted-commit block but BEFORE the restore checkout, because the
-#   restore moves HEAD to the base branch and would lose the build
-#   commit; review heads are likewise captured pre-restore.
+#   col10 derivation). rc is the FINAL wrapper rc: after S1 integrity +
+#   marker logic, after the scripted-commit wrapper mapping
+#   (_scripted_exit 21/22/23/24 becomes the outcome rc when exec rc==0),
+#   and after any restore-failure exit mapping. Head is captured into a
+#   var after the scripted-commit block but BEFORE the restore checkout,
+#   because the restore moves HEAD to the base branch and would lose the
+#   build commit; review heads are likewise captured pre-restore.
 set -euo pipefail
 
 # SEARXNG_URL is env-only: unset stays unset (no host-local default baked
@@ -118,6 +119,13 @@ Notes:
     spawn) so the injected config + stripped env actually reach the model
     process instead of a background service reusing first-start config/env.
   * --auto only approves asks; it never overrides an explicit deny.
+  * review lanes must end captured output with exactly
+    SABO_RESULT status=approved|rejected head=<40hex> as the LAST
+    non-empty line (head = reviewed HEAD at completion, pre-restore);
+    every run appends one dispatch-outcomes.tsv row
+    (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
+    wrapper rc (after scripted-commit mapping + restore outcome) and
+    the pre-restore head.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
 EOF
 }
@@ -1064,7 +1072,7 @@ case "$LANE" in
     _capture_file="${REVIEW_CAPTURE_FILE-$STATE/review-output.txt}"
     _marker_line=""
     if [ -r "$_capture_file" ]; then
-      _marker_line="$(awk 'NF { line=$0 } END { print line }' "$_capture_file" 2>/dev/null || true)"
+      _marker_line="$(awk '{sub(/\r$/,"")} NF { line=$0 } END { print line }' "$_capture_file" 2>/dev/null || true)"
     fi
     _marker_line="${_marker_line%$'\r'}"
     _verdict=""; _verdict_head=""
@@ -1164,29 +1172,31 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     esac
   fi
 fi
-# Per-run outcomes (S2, ALL lanes): append one row to
-# $STATE_ROOT/dispatch-outcomes.tsv AFTER the final exec rc is determined
-# (post-integrity, post-marker; for editing lanes this rc is the exec rc
-# BEFORE the scripted-commit wrapper mapping above — _scripted_exit
-# 21/22/23/24 never becomes the outcome rc). Head is captured HERE:
-# after any scripted commit (so a build row binds the committed head)
-# but BEFORE the restore checkout below, which moves HEAD to the base
-# branch and would lose it (same pre-restore rule as review outcomes).
-# Consumed by dispatch-guard.sh --batch (smoke) and
-# orchestrator-governor.sh (merge/transport), fail-closed on rc/=0 rows
-# only. Single printf append; header created on first use. Append
+# Per-run outcomes (S2, ALL lanes): capture HEAD HERE (pre-restore var,
+# after any scripted commit so a build row binds the committed head) and
+# append the row at the FINAL exit points below with the FINAL wrapper
+# rc (post-integrity, post-marker, after the scripted-commit mapping
+# _scripted_exit 21/22/23/24, and after restore-failure mapping). The
+# restore checkout below moves HEAD to the base branch, so the row must
+# use this captured var. Consumed by dispatch-guard.sh --batch (smoke)
+# and orchestrator-governor.sh (merge/transport), fail-closed on rc/=0
+# rows only. Single printf append; header created on first use. Append
 # failure warns only (rc preserved) — consumers then simply find no row.
 _dispatch_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
 _dispatch_outcomes_file="$STATE_ROOT/dispatch-outcomes.tsv"
-if [ ! -f "$_dispatch_outcomes_file" ]; then
-  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$_dispatch_outcomes_file" 2>/dev/null \
-    || echo "opencode-exec: WARN: could not create $_dispatch_outcomes_file; run outcome for ticket $TICKET not recorded" >&2
-fi
-if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$rc" "$_dispatch_head" \
-    >>"$_dispatch_outcomes_file" 2>/dev/null; then
-  echo "opencode-exec: WARN: could not append run outcome to $_dispatch_outcomes_file for ticket $TICKET; dispatch exit preserved" >&2
-fi
+write_dispatch_outcome() { # <final-rc>: append the one outcomes row
+  local _orc="${1:-$rc}"
+  if [ ! -f "$_dispatch_outcomes_file" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$_dispatch_outcomes_file" 2>/dev/null \
+      || echo "opencode-exec: WARN: could not create $_dispatch_outcomes_file; run outcome for ticket $TICKET not recorded" >&2
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head" \
+      >>"$_dispatch_outcomes_file" 2>/dev/null; then
+    echo "opencode-exec: WARN: could not append run outcome to $_dispatch_outcomes_file for ticket $TICKET; dispatch exit preserved" >&2
+  fi
+  return 0
+}
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.
@@ -1304,17 +1314,23 @@ if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; t
     # Preserve a nonzero executor rc (restore failure must not mask it);
     # rc==0 still surfaces the restore failure, or the G7 scripted
     # outcome (22/23/24 via _scripted_exit; credential-blocked never
-    # reaches restore because the tree stays dirty).
+    # reaches restore because the tree stays dirty). The outcomes row
+    # carries this same final rc.
     if [ "$rc" -ne 0 ]; then
-      exit "$rc"
+      _final_rc="$rc"
+    elif [ "$_scripted_exit" -ne 0 ]; then
+      _final_rc="$_scripted_exit"
+    else
+      _final_rc=1
     fi
-    if [ "$_scripted_exit" -ne 0 ]; then
-      exit "$_scripted_exit"
-    fi
-    exit 1
+    write_dispatch_outcome "$_final_rc"
+    exit "$_final_rc"
   fi
 fi
 if [ "$rc" -eq 0 ] && [ "$_scripted_exit" -ne 0 ]; then
-  exit "$_scripted_exit"
+  _final_rc="$_scripted_exit"
+else
+  _final_rc="$rc"
 fi
-exit "$rc"
+write_dispatch_outcome "$_final_rc"
+exit "$_final_rc"

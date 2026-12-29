@@ -32,6 +32,10 @@ for gt in windmill-users release-app-admin-v0.16.0 release-app-v0.16.0 release-m
 done
 printf '1763630000\t2026-11-20T00:00:00Z\tbuild\tbuild\topencode-go/muse-ember-1.1\thigh\tlogonly-1\tbuild\t-\n' >>"$OPENCODE_EXEC_STATE/dispatch-log.tsv"
 printf '1763630000\t2026-11-20T00:00:00Z\tfailoutcome-1\tbuild-fallback\t-\t1\tabc123\n' >>"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
+# Effective-rc fixtures: credential-blocked build (final wrapper rc 1) and
+# push-failed build (final rc 23) outcomes must not mint governor evidence.
+printf '1763630000\t2026-11-20T00:00:00Z\tcredfail-1\tbuild\t-\t1\tabc123\n' >>"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
+printf '1763630000\t2026-11-20T00:00:00Z\tpushfail-1\tbuild\t-\t23\tabc123\n' >>"$OPENCODE_EXEC_STATE/dispatch-outcomes.tsv"
 
 PASS=0; FAIL_COUNT=0
 expect_exit() { # <name> <want-exit> [pattern] <args...>
@@ -104,6 +108,10 @@ expect_exit "merge-logonly-build-denied" 64 pat:"no successful build outcome evi
   bash "$GOVERNOR" --action merge --ticket logonly-1
 expect_exit "merge-rc1-outcome-denied" 64 pat:DENY \
   bash "$GOVERNOR" --action merge --ticket failoutcome-1
+expect_exit "merge-credblock-rc1-denied" 64 pat:"no successful build outcome evidence for ticket credfail-1" \
+  bash "$GOVERNOR" --action merge --ticket credfail-1
+expect_exit "merge-pushfail-rc23-denied" 64 pat:"no successful build outcome evidence for ticket pushfail-1" \
+  bash "$GOVERNOR" --action merge --ticket pushfail-1
 # 6b4. transport without ticket denied at the evidence gate.
 expect_exit "transport-no-ticket-denied" 64 pat:evidence \
   bash "$GOVERNOR" --action transport

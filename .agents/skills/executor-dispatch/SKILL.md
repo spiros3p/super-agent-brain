@@ -95,10 +95,12 @@ description: >
    `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
    read (reviewer cannot run `git diff`; PR pointer alone useless). Output
    contract: `.agents/skills/ponytail-review/SKILL.md` §4. Verdict marker
-   is machine-read (S2): the review MUST end output with exactly
+   is machine-read (S2): the brief must include the exact reviewed HEAD
+   (40-hex) plus the marker format instruction, and the review MUST end
+   output with exactly
    `SABO_RESULT status=approved head=<40hex>` or
    `SABO_RESULT status=rejected head=<40hex>` as the LAST non-empty line
-   (nothing after it; head = reviewed HEAD) — `scripts/opencode-exec.sh`
+   (nothing after it; head = that exact 40-hex HEAD from the brief) — `scripts/opencode-exec.sh`
    tees capture to `review-output.txt` and refuses to record an outcome
    (FAIL, rc 1) on missing/malformed/mismatched marker, records
    `rejected` (rc 0 + WARN, merge refused) on a rejected verdict. Reviewer: external

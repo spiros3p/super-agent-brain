@@ -124,6 +124,7 @@ stub-s2-nomarker.sh
 stub-s2-mid.sh
 stub-s2-mismatch.sh
 stub-s2-blank.sh
+stub-s2-crlf.sh
 ticket-stub.sh
 ticket-stub.log
 stub-dirty.sh
@@ -979,6 +980,14 @@ if [ "$_scred_rc" -eq 1 ] && [ "$(cur "$SVC")" = "opencode/t-scripted-cred" ] \
 else
   echo "NOT OK: credential-block rc=$_scred_rc branch=[$(cur "$SVC")] ref=[$_cred_ref] stash:"; git -C "$SVC" stash list; echo "ticket log:"; cat "$TICKET_STUB_LOG"; echo "stderr:"; cat "$TMP/scripted-cred.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# Effective rc (S2 fix): the dispatch-outcomes row carries the FINAL
+# wrapper rc (credential block = 1), so governor evidence denies it.
+_cred_drc="$(awk -F'\t' -v t="t-scripted-cred" '$3==t {print $6}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+if [ -n "$_cred_drc" ] && [ "$_cred_drc" != "0" ]; then
+  echo "ok: credential-block-outcome-rc-nonzero"; PASS=$((PASS+1))
+else
+  echo "NOT OK: credential-block outcome rc=[$_cred_drc] (want nonzero)"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 rm -f "$SVC/planted-secret.txt"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-cred >/dev/null 2>&1 || true
@@ -1071,6 +1080,13 @@ if [ "$_s23_rc" -eq 23 ] && [ "$(cur "$SVC")" = "main" ] && [ -n "$_s23_tip" ] &
   echo "ok: scripted-wrapper-exit-23"; PASS=$((PASS+1))
 else
   echo "NOT OK: scripted-23 rc=$_s23_rc branch=[$(cur "$SVC")] tip=[$_s23_tip] base=[$_base23] msg=[$_s23_msg] stderr:"; cat "$TMP/scripted-23.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# Effective rc (S2 fix): push-fail outcome row carries final rc 23.
+_s23_drc="$(awk -F'\t' -v t="t-scripted-23" '$3==t {print $6}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+if [ "$_s23_drc" = "23" ]; then
+  echo "ok: scripted-23-outcome-rc23"; PASS=$((PASS+1))
+else
+  echo "NOT OK: scripted-23 outcome rc=[$_s23_drc] (want 23)"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-23 >/dev/null 2>&1 || true
@@ -1781,7 +1797,12 @@ cat >"$TMP/stub-s2-blank.sh" <<'EOF'
 printf 'SABO_RESULT status=approved head=%s\n\n\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
-chmod +x "$TMP/stub-s2-approved.sh" "$TMP/stub-s2-rejected.sh" "$TMP/stub-s2-nomarker.sh" "$TMP/stub-s2-mid.sh" "$TMP/stub-s2-mismatch.sh" "$TMP/stub-s2-blank.sh"
+cat >"$TMP/stub-s2-crlf.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SABO_RESULT status=approved head=%s\r\n\r\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+chmod +x "$TMP/stub-s2-approved.sh" "$TMP/stub-s2-rejected.sh" "$TMP/stub-s2-nomarker.sh" "$TMP/stub-s2-mid.sh" "$TMP/stub-s2-mismatch.sh" "$TMP/stub-s2-blank.sh" "$TMP/stub-s2-crlf.sh"
 s2_run() { # <stub> <ticket>: sets s2_rc (review dispatch)
   local _stub="$1" _t="$2"
   git -C "$SVC" checkout -q main 2>/dev/null || true
@@ -1867,6 +1888,15 @@ else
   echo "NOT OK: s2-blank rc=$s2_rc outcome=[$(s2_outcome t-s2-blank)] stderr:"; cat "$TMP/t-s2-blank.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" branch -D opencode/t-s2-blank >/dev/null 2>&1 || true
+# CRLF marker + blank CRLF line: CR stripped before the NF test, so the
+# marker is still the last non-empty line -> approved ok.
+s2_run stub-s2-crlf.sh t-s2-crlf
+if [ "$s2_rc" -eq 0 ] && [ "$(s2_outcome t-s2-crlf)" = "ok" ]; then
+  echo "ok: s2-marker-crlf-blank-line-ok"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s2-crlf rc=$s2_rc outcome=[$(s2_outcome t-s2-crlf)] stderr:"; cat "$TMP/t-s2-crlf.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-s2-crlf >/dev/null 2>&1 || true
 # build lane needs no marker: rc0, no capture file, dispatch outcome rc0
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s2-build >/dev/null 2>&1 || true

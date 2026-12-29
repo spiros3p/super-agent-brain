@@ -2264,6 +2264,19 @@ set +e
 prgate_review_outcome "$Tstate" trevf1 wronghead >/dev/null 2>&1; _oc=$?
 set -e
 check "prgate-outcome-head-mismatch-rc" "$_oc" "1"
+# 23b2. Latest matching verdict wins (file order): ok -> rejected refuses;
+# rejected -> ok (re-review approve) passes with the latest model.
+_latest_state="$(mktemp -d)"
+printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_latest_state/review-outcomes.tsv"
+printf '1700000100\t2026-01-01T00:01:40Z\tlt1\tlatestsha\tok\tmodel/ok\t\n' >>"$_latest_state/review-outcomes.tsv"
+printf '1700000101\t2026-01-01T00:01:41Z\tlt1\tlatestsha\trejected\tmodel/rej\t\n' >>"$_latest_state/review-outcomes.tsv"
+set +e
+prgate_review_outcome "$_latest_state" lt1 latestsha >/dev/null 2>&1; _oc=$?
+set -e
+check "prgate-latest-rejected-refuses" "$_oc" "1"
+printf '1700000102\t2026-01-01T00:01:42Z\tlt1\tlatestsha\tok\tmodel/ok2\t\n' >>"$_latest_state/review-outcomes.tsv"
+check "prgate-latest-ok-rereview-passes" "$(prgate_review_outcome "$_latest_state" lt1 latestsha)" "model/ok2"
+rm -rf "$_latest_state"
 
 # 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).
 export FAKE_SHA="deadbeef"
@@ -2414,6 +2427,24 @@ out="$(unset PR_MERGE_REQUIRED_CHECKS; PR_GATE_WORKSPACE_CONF="$Tworking/prgate-
 set -e
 check "named-required-conf-file-skipped-refused" "$code" "1"
 rm -f "$FAKE_DIR/rollup-325"
+# 23h3. Set-but-empty/whitespace env falls back to conf (treated as unset):
+# conf requires file-ci, rollup SKIPPED -> refuse (both spellings).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-326"
+printf 'dev' >"$FAKE_DIR/base-326"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-326"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='' PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 326 2>&1)"; code=$?
+set -e
+check "named-required-empty-env-falls-back-conf-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-326"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-327"
+printf 'dev' >"$FAKE_DIR/base-327"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-327"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='   ' PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 327 2>&1)"; code=$?
+set -e
+check "named-required-ws-env-falls-back-conf-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-327"
 
 # 23i. G1 fix, production-path outcomes state-dir: WITHOUT
 # ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is found
