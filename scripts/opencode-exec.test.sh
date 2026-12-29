@@ -42,10 +42,13 @@ EOF
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-missing|git@example.com:org/svc-missing.git\n' >"$TMP/scripts/workspace.conf"
 
 # Stub opencode: log argv, change nothing (clean tree, stays on ticket branch).
+# Also records child-env seams (S1): GH_TOKEN presence + OPENCODE_CONFIG_CONTENT.
 cat >"$TMP/stub-opencode.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
 printf 'env lane=%s role=%s agent=%s\n' "${OPENCODE_LANE:-}" "${OPENCODE_ROLE:-}" "${OPENCODE_AGENT:-}" >>"${STUB_LOG:?missing STUB_LOG}"
+if [ -n "${GH_TOKEN:-}" ]; then printf 'env_gh_token=present\n' >>"${STUB_LOG:?missing STUB_LOG}"; else printf 'env_gh_token=absent\n' >>"${STUB_LOG:?missing STUB_LOG}"; fi
+printf 'env_config=%s\n' "${OPENCODE_CONFIG_CONTENT:-ABSENT}" >>"${STUB_LOG:?missing STUB_LOG}"
 exit 0
 EOF
 chmod +x "$TMP/stub-opencode.sh" "$TMP/scripts/"*.sh
@@ -101,6 +104,14 @@ stub.log
 auth.json
 fakebin/
 fakebin-status/
+fakebin-snap/
+fakebin-preuntracked/
+fakebin-w8/
+stub-preuntracked.sh
+stub-cafe.sh
+stub-quote.sh
+stub-linkdir.sh
+stub-attention-append.sh
 ticket-stub.sh
 ticket-stub.log
 stub-dirty.sh
@@ -406,7 +417,12 @@ git -C "$SVC" branch -D opencode/t-restore-fail >/dev/null 2>&1 || true
 
 # (m) E4 dirty finish: leftovers are stashed under a ticket-named stash,
 # ledgered (dirty-finishes.tsv), ACTION-ticketed via ticket.sh, the start
-# branch is restored, and the executor exit code is preserved exactly.
+# branch is restored. S1: a plan stub that dirties the tree now fails the
+# post-run integrity check (rc 0 -> 1, FAIL printed, ledger exec_rc=1).
+# (The integrity snapshot is now a HEAD/content digest; behavior here is
+# unchanged -- see w5/w6 for the already-dirty / pre-existing-untracked
+# content cases a bare porcelain listing missed.)
+# before the dirty-finish stash path still runs.
 cat >"$TMP/ticket-stub.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${TICKET_STUB_LOG:?missing TICKET_STUB_LOG}"
@@ -429,7 +445,8 @@ else
   dirty_rc=$?
 fi
 _stash_ref_now="$(git -C "$SVC" rev-parse 'stash@{0}' 2>/dev/null || true)"
-if [ "$dirty_rc" -eq 0 ] && [ "$(cur "$SVC")" = "main" ] \
+if [ "$dirty_rc" -eq 1 ] && [ "$(cur "$SVC")" = "main" ] \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/dirty-finish.err" \
     && grep -qF "WARN" "$TMP/dirty-finish.err" && grep -qF "stashed as $_stash_ref_now" "$TMP/dirty-finish.err" \
     && [ -n "$_stash_ref_now" ] \
     && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-dirty-finish"; then
@@ -449,7 +466,7 @@ _row_ref="$(printf '%s\n' "$_row" | awk -F'\t' '{print $6}')"
 _row_files="$(printf '%s\n' "$_row" | awk -F'\t' '{print $7}')"
 _row_rc="$(printf '%s\n' "$_row" | awk -F'\t' '{print $8}')"
 if [ "$_row_ticket" = "t-dirty-finish" ] && [ "$_row_dir" = "$SVC" ] && [ "$_row_branch" = "opencode/t-dirty-finish" ] \
-    && [ "$_row_ref" = "$_stash_ref_now" ] && [ "$_row_files" = "1" ] && [ "$_row_rc" = "0" ]; then
+    && [ "$_row_ref" = "$_stash_ref_now" ] && [ "$_row_files" = "1" ] && [ "$_row_rc" = "1" ]; then
   echo "ok: dirty-finish-ledger-row-fields"; PASS=$((PASS+1))
 else
   echo "NOT OK: dirty-finish ledger row wrong [$_row] want ref=$_stash_ref_now"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -489,8 +506,10 @@ git -C "$SVC" stash drop >/dev/null 2>&1 || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-dirty-rc7 >/dev/null 2>&1 || true
 
-# (m3) E1/E4: exempt-only dirt (ATTENTION.md at the platform root) after a
-# run does NOT stash, ledger, or ticket; the branch restores as before.
+# (m3) E1/E4+S1: exempt-only dirt (ATTENTION.md at the platform root) after a
+# plan run does NOT stash, ledger, or ticket (dirty_lines exemption) and the
+# branch restores, but the content-digest integrity snapshot ignores
+# nothing, so the run FAILs (rc 1, FAIL printed) with the dirt left in place.
 cat >"$TMP/stub-attention.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'run-attention-dirt\n' >>ATTENTION.md
@@ -505,7 +524,8 @@ if OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-attent
 else
   exempt_rc=$?
 fi
-if [ "$exempt_rc" -eq 0 ] && [ "$(cur "$TMP")" = "main" ] \
+if [ "$exempt_rc" -eq 1 ] && [ "$(cur "$TMP")" = "main" ] \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/exempt-finish.err" \
     && [ -z "$(git -C "$TMP" stash list)" ] \
     && ! grep -qF "brain-exempt" "$TMP/state/dirty-finishes.tsv" 2>/dev/null \
     && ! grep -qF "brain-exempt" "$TICKET_STUB_LOG"; then
@@ -544,6 +564,7 @@ if [ "$plat_df_rc" -eq 7 ] && [ "$(cur "$TMP")" = "main" ] \
     && [ ! -e "$TMP/real-untracked.txt" ] \
     && [ -n "$_plat_stash_ref" ] && [ "$_plat_row_ref" = "$_plat_stash_ref" ] && [ "$_plat_row_rc" = "7" ] \
     && git -C "$TMP" stash list | grep -qF "sabo dirty-finish ticket=brain-dirty-exempt" \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/platform-dirty-finish.err" \
     && grep -qF "dirty-finish ticket=brain-dirty-exempt stash=$_plat_stash_ref" "$TICKET_STUB_LOG"; then
   echo "ok: platform-dirty-finish-exempt-stays-real-stashed-rc7"; PASS=$((PASS+1))
 else
@@ -564,6 +585,7 @@ PATH="$TMP/fakebin:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCOD
     bash "$EXEC" --lane plan --ticket t-restore-dirty7 --dir "$SVC" --task-class planning -- "restore failure after dirty stash preserves rc" >/dev/null 2>"$TMP/restore-dirty7.err" || restore_dirty_rc=$?
 _row_rd_rc="$(awk -F'\t' -v t="t-restore-dirty7" '$3==t {print $8}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
 if [ "$restore_dirty_rc" -eq 7 ] \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/restore-dirty7.err" \
     && grep -qF "could not restore branch main" "$TMP/restore-dirty7.err" \
     && grep -qF "stashed as" "$TMP/restore-dirty7.err" \
     && [ "$_row_rd_rc" = "7" ] \
@@ -839,8 +861,9 @@ if grep -qF "t-build-nooutcome" "$TMP/state/review-outcomes.tsv" 2>/dev/null; th
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-build-nooutcome >/dev/null 2>&1 || true
 
-# (r2) G1 residual: ticket branch HEAD ahead of base at review completion ->
-# outcome head_sha is the branch tip (captured pre-restore), not the base tip.
+# (r2) S1 supersedes the old G1 residual case: a plan/review stub that
+# commits (HEAD moves) now FAILs post-run integrity (rc 1, FAIL printed),
+# writes NO outcome row, and the moved commit stays on the ticket branch.
 cat >"$TMP/stub-commit.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'ahead\n' >>file.txt
@@ -858,9 +881,10 @@ review ahead check" >/dev/null 2>"$TMP/rev-ahead.err" || ahead_rc=$?
 _branch_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-rev-ahead 2>/dev/null || true)"
 _base_tip="$(git -C "$SVC" rev-parse refs/heads/main 2>/dev/null || true)"
 _outcome_sha="$(awk -F'\t' -v t="t-rev-ahead" '$3==t {print $4}' "$TMP/state/review-outcomes.tsv" 2>/dev/null || true)"
-if [ "$ahead_rc" -eq 0 ] && [ -n "$_branch_tip" ] && [ "$_branch_tip" != "$_base_tip" ] \
-    && [ "$_outcome_sha" = "$_branch_tip" ] && [ "$(cur "$SVC")" = "main" ]; then
-  echo "ok: review-outcome-head-is-branch-tip-ahead-of-base"; PASS=$((PASS+1))
+if [ "$ahead_rc" -eq 1 ] && [ -n "$_branch_tip" ] && [ "$_branch_tip" != "$_base_tip" ] \
+    && [ -z "$_outcome_sha" ] && [ "$(cur "$SVC")" = "main" ] \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/rev-ahead.err"; then
+  echo "ok: review-ahead-commit-fails-integrity-no-outcome"; PASS=$((PASS+1))
 else
   echo "NOT OK: review-ahead rc=$ahead_rc outcome_sha=[$_outcome_sha] branch_tip=[$_branch_tip] base_tip=[$_base_tip] branch=[$(cur "$SVC")] stderr:"; cat "$TMP/rev-ahead.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
@@ -947,9 +971,9 @@ rm -f "$SVC/planted-secret.txt"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-cred >/dev/null 2>&1 || true
 
-# (s3) G7 plan lane never commits: plan stub edits a file -> helper is
-# not called, branch tip stays at base tip, nothing pushed, and the
-# leftover takes the existing dirty-finish stash path.
+# (s3) G7+S1 plan lane never commits: plan stub edits a file -> helper is
+# not called, branch tip stays at base tip, nothing pushed, the leftover
+# takes the dirty-finish stash path, and integrity FAILs the run (rc 1).
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
 git --git-dir="$TMP/github/org/svc-a.git" branch -D opencode/t-scripted-plan >/dev/null 2>&1 || true
@@ -961,7 +985,8 @@ else
   _splan_rc=$?
 fi
 _plan_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-plan 2>/dev/null || true)"
-if [ "$_splan_rc" -eq 0 ] && [ "$_plan_tip" = "$_base_tip" ] && [ "$(cur "$SVC")" = "main" ] \
+if [ "$_splan_rc" -eq 1 ] && [ "$_plan_tip" = "$_base_tip" ] && [ "$(cur "$SVC")" = "main" ] \
+    && grep -qF "FAIL: plan lane post-run integrity" "$TMP/scripted-plan.err" \
     && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-plan >/dev/null \
     && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-plan"; then
   echo "ok: plan-lane-never-commits"; PASS=$((PASS+1))
@@ -1372,6 +1397,338 @@ if grep -qF "'opencode-go'" "$STUB_LOG"; then echo "NOT OK: orchestrator fact le
 rm -rf "$TMP/dsh"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-facts-orch-q >/dev/null 2>&1 || true
+
+# (w) S1 plan lockdown: (a) plan child gets shell-deny OPENCODE_CONFIG_CONTENT
+# and no GH_TOKEN; build child gets no config injection and no GH_TOKEN
+# (stub-opencode.sh records both child-env seams; wrapper retains GH_TOKEN).
+git -C "$SVC" checkout -q main 2>/dev/null || true
+: >"$STUB_LOG"
+if GH_TOKEN="stub-token-123" OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-s1-plan-env --dir "$SVC" --task-class planning -- "s1 plan env check" >/dev/null 2>"$TMP/s1-plan-env.err"; then
+  echo "ok: s1-plan-env-run"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-plan-env run failed:"; cat "$TMP/s1-plan-env.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+_cfg="$(grep '^env_config=' "$STUB_LOG" || true)"
+if grep -qF "env_gh_token=absent" "$STUB_LOG"; then echo "ok: s1-plan-child-no-gh-token"; PASS=$((PASS+1)); else echo "NOT OK: s1 plan child GH_TOKEN present [$_cfg]"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# Exact injected config (full-string equality): grep denied (env contents
+# unreachable via read-deny + shell-deny + grep-deny); webfetch/websearch
+# allowed for audit/research lanes; read env-deny with .env.example
+# re-allowed; glob/skill/question allowed; shell/edit denied.
+_EXPECTED_CFG='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}'
+if grep -qxF "env_config=$_EXPECTED_CFG" "$STUB_LOG"; then
+  echo "ok: s1-plan-config-exact"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1 plan config not exact [$_cfg] want env_config=$_EXPECTED_CFG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent plan"; then
+  echo "ok: s1-plan-spawn-standalone"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1 plan spawn argv missing --standalone:"; head -n 1 "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-plan-env >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if GH_TOKEN="stub-token-123" OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-s1-build-env --dir "$SVC" --task-class build -- "s1 build env check" >/dev/null 2>"$TMP/s1-build-env.err"; then
+  echo "ok: s1-build-env-run"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-build-env run failed:"; cat "$TMP/s1-build-env.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "env_gh_token=absent" "$STUB_LOG" && grep -qxF "env_config=ABSENT" "$STUB_LOG"; then echo "ok: s1-build-child-no-token-no-config"; PASS=$((PASS+1)); else echo "NOT OK: s1 build child env wrong:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent build"; then
+  echo "ok: s1-build-spawn-standalone"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1 build spawn argv missing --standalone:"; head -n 1 "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-build-env >/dev/null 2>&1 || true
+
+# (w2) S1 (b) review stub edits a tracked file -> rc nonzero, FAIL, no ok row.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-edit >/dev/null 2>&1 || true
+s1_edit_rc=0
+OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-edit --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 edit check" >/dev/null 2>"$TMP/s1-edit.err" || s1_edit_rc=$?
+if [ "$s1_edit_rc" -ne 0 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-edit.err" \
+    && ! awk -F'\t' -v t="t-s1-edit" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null; then
+  echo "ok: s1-review-edit-fails-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-edit rc=$s1_edit_rc stderr:"; cat "$TMP/s1-edit.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-edit >/dev/null 2>&1 || true
+
+# (w3) S1 (c) review stub that only prints -> rc0 + ok outcome row as before.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-clean >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-clean --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 clean check" >/dev/null 2>"$TMP/s1-clean.err"; then
+  echo "ok: s1-review-clean-rc0"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-clean run failed:"; cat "$TMP/s1-clean.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if awk -F'\t' -v t="t-s1-clean" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null; then
+  echo "ok: s1-review-clean-outcome-row"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-clean missing ok outcome row"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-clean >/dev/null 2>&1 || true
+
+# (w4) S1 (d) review stub moving HEAD (commit) -> rc nonzero, no outcome.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-head >/dev/null 2>&1 || true
+s1_head_rc=0
+OPENCODE_BIN="$TMP/stub-commit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-head --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 head check" >/dev/null 2>"$TMP/s1-head.err" || s1_head_rc=$?
+if [ "$s1_head_rc" -ne 0 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-head.err" \
+    && ! awk -F'\t' -v t="t-s1-head" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null; then
+  echo "ok: s1-review-head-move-fails-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-head rc=$s1_head_rc stderr:"; cat "$TMP/s1-head.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-head >/dev/null 2>&1 || true
+
+# (w5) content-aware digest: ATTENTION.md already dirty BEFORE dispatch
+# (platform-root exempt, so dispatch proceeds) and the plan stub appends
+# to it. A bare porcelain snapshot still reads " M ATTENTION.md" pre/post
+# and would miss this; the `git diff --binary HEAD` content digest must
+# catch it -> rc 1, FAIL printed, no ok outcome row, exempt dirt left.
+cat >"$TMP/stub-attention-append.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'snapshot-append-dirt\n' >>ATTENTION.md
+exit 0
+EOF
+chmod +x "$TMP/stub-attention-append.sh"
+git -C "$TMP" checkout -q main 2>/dev/null || true
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+# Fixture root accumulated untracked stub scripts from earlier sections;
+# remove non-ignored untracked files so the ONLY dirt left is the exempt
+# ATTENTION.md append below (ignored fixtures/stubs survive `clean -fd`).
+git -C "$TMP" clean -fdq 2>/dev/null || true
+printf 'pre-existing-attention-dirt\n' >>"$TMP/ATTENTION.md"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-attention >/dev/null 2>&1 || true
+s1_attn_rc=0
+OPENCODE_BIN="$TMP/stub-attention-append.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-attention --dir "$TMP" --task-class review -- "Scope: svc-a file.txt
+s1 pre-dirty attention content check" >/dev/null 2>"$TMP/s1-attention.err" || s1_attn_rc=$?
+if [ "$s1_attn_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-attention.err" \
+    && ! awk -F'\t' -v t="t-s1-attention" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$TMP")" = "main" ] \
+    && grep -qF "pre-existing-attention-dirt" "$TMP/ATTENTION.md" \
+    && grep -qF "snapshot-append-dirt" "$TMP/ATTENTION.md"; then
+  echo "ok: s1-predirty-attention-append-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-attention rc=$s1_attn_rc branch=[$(cur "$TMP")] stderr:"; cat "$TMP/s1-attention.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+git -C "$TMP" branch -D opencode/t-s1-attention >/dev/null 2>&1 || true
+git -C "$TMP" checkout -q main 2>/dev/null || true
+
+# (w6) content-aware digest: a pre-existing untracked file (present at
+# snapshot time) modified by the plan stub -> FAIL rc 1, no outcome.
+# The pre-exec dirty gate refuses any untracked file a test plants
+# before dispatch, so a git shim plants the file at branch-attach
+# (`checkout -b`), i.e. post-gate / pre-snapshot -- exactly the
+# snapshot's "pre-existing untracked" point. The stub then appends.
+cat >"$TMP/stub-preuntracked.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'stub-modified-untracked\n' >>pre-untracked.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-preuntracked.sh"
+mkdir -p "$TMP/fakebin-preuntracked"
+cat >"$TMP/fakebin-preuntracked/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-untracked"*) printf 'orig-untracked\n' >"$SVC/pre-untracked.txt" ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-preuntracked/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-untracked >/dev/null 2>&1 || true
+rm -f "$SVC/pre-untracked.txt"
+s1_untr_rc=0
+PATH="$TMP/fakebin-preuntracked:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-preuntracked.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-untracked --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 pre-existing untracked content check" >/dev/null 2>"$TMP/s1-untracked.err" || s1_untr_rc=$?
+if [ "$s1_untr_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-untracked.err" \
+    && ! awk -F'\t' -v t="t-s1-untracked" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-preexisting-untracked-modified-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-untracked rc=$s1_untr_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-untracked.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -f "$SVC/pre-untracked.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-untracked >/dev/null 2>&1 || true
+
+# (w7) snapshot failure aborts BEFORE spawn: a one-shot git shim fails
+# the 2nd `status --porcelain` call (the 1st is the pre-exec dirty gate;
+# the snapshot takes exactly one status call, before `trap - EXIT` is
+# cleared). Expect: nonzero rc (64), executor stub never ran (log
+# absent/empty), checkout back on the base/start branch, and the
+# ticket branch this run created deleted by the pre-exec trap.
+mkdir -p "$TMP/fakebin-snap"
+cat >"$TMP/fakebin-snap/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"status --porcelain"*)
+    _n=0
+    if [ -r "$TMP/fakebin-snap/counter" ]; then _n="\$(cat "$TMP/fakebin-snap/counter")"; fi
+    _n=\$((_n + 1))
+    printf '%s' "\$_n" >"$TMP/fakebin-snap/counter"
+    if [ "\$_n" -eq 2 ]; then echo "fake-git: one-shot status failure" >&2; exit 128; fi
+    ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-snap/git"
+rm -f "$TMP/fakebin-snap/counter"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-snapfail >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+snapfail_rc=0
+PATH="$TMP/fakebin-snap:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-s1-snapfail --dir "$SVC" --task-class planning -- "s1 snapshot failure check" >/dev/null 2>"$TMP/s1-snapfail.err" || snapfail_rc=$?
+if [ "$snapfail_rc" -eq 64 ] && grep -qF "plan pre-run snapshot failed" "$TMP/s1-snapfail.err" \
+    && [ ! -s "$STUB_LOG" ] && [ "$(cur "$SVC")" = "main" ] \
+    && ! git -C "$SVC" rev-parse --verify --quiet "refs/heads/opencode/t-s1-snapfail" >/dev/null 2>&1; then
+  echo "ok: s1-snapshot-failure-aborts-pre-spawn-restores-base"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-snapfail rc=$snapfail_rc branch=[$(cur "$SVC")] stub_log=[$(cat "$STUB_LOG" 2>/dev/null)] stderr:"; cat "$TMP/s1-snapfail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-snapfail >/dev/null 2>&1 || true
+rm -f "$TMP/fakebin-snap/counter"
+
+# (w8) MUST-FIX: NUL-safe untracked digest incl. symlinks. Under the old
+# porcelain-text digest, git C-quotes non-ASCII / quote-bearing untracked
+# paths (café.txt, quote"x.txt), so both snapshots hashed the quoted form
+# as MISSING and stub modifications were invisible; an untracked dir's
+# symlink retarget was invisible too (`find -type f` skipped links).
+# Each case: pre-existing untracked path planted at `checkout -b` via a
+# git shim (w6 pattern: post-dirty-gate / pre-snapshot), modified by the
+# stub -> FAIL rc 1, no ok outcome row.
+mkdir -p "$TMP/fakebin-w8"
+# w8-cafe: 'café.txt' (UTF-8; git quotes it in plain porcelain output).
+cat >"$TMP/stub-cafe.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'stub-modified-cafe\n' >>'café.txt'
+exit 0
+EOF
+chmod +x "$TMP/stub-cafe.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-cafe"*) printf 'orig-cafe\n' >"$SVC/café.txt" ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-cafe >/dev/null 2>&1 || true
+rm -f "$SVC/café.txt"
+s1_cafe_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-cafe.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-cafe --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 cafe untracked content check" >/dev/null 2>"$TMP/s1-cafe.err" || s1_cafe_rc=$?
+if [ "$s1_cafe_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-cafe.err" \
+    && ! awk -F'\t' -v t="t-s1-cafe" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-cafe-untracked-modified-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-cafe rc=$s1_cafe_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-cafe.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -f "$SVC/café.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-cafe >/dev/null 2>&1 || true
+
+# w8-quote: 'quote"x.txt' (embedded double quote; git C-quotes it too).
+cat >"$TMP/stub-quote.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'stub-modified-quote\n' >>'quote"x.txt'
+exit 0
+EOF
+chmod +x "$TMP/stub-quote.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-quote"*) printf 'orig-quote\n' >"$SVC"/'quote"x.txt' ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-quote >/dev/null 2>&1 || true
+rm -f "$SVC/quote\"x.txt"
+s1_quote_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-quote.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-quote --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 quote untracked content check" >/dev/null 2>"$TMP/s1-quote.err" || s1_quote_rc=$?
+if [ "$s1_quote_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-quote.err" \
+    && ! awk -F'\t' -v t="t-s1-quote" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-quote-untracked-modified-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-quote rc=$s1_quote_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-quote.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -f "$SVC/quote\"x.txt"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-quote >/dev/null 2>&1 || true
+
+# w8-linkdir: untracked dir holding a symlink; stub retargets the link
+# (regular files untouched) -> LINK line changes -> FAIL rc 1, no outcome.
+cat >"$TMP/stub-linkdir.sh" <<'EOF'
+#!/usr/bin/env bash
+ln -sfn target-b.txt linkdir/link.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-linkdir.sh"
+cat >"$TMP/fakebin-w8/git" <<FAKEGIT
+#!/usr/bin/env bash
+case "\$*" in
+  *"checkout -b opencode/t-s1-linkdir"*)
+    mkdir -p "$SVC/linkdir"
+    printf 'orig-a\n' >"$SVC/linkdir/target-a.txt"
+    printf 'orig-b\n' >"$SVC/linkdir/target-b.txt"
+    ln -sfn target-a.txt "$SVC/linkdir/link.txt"
+    ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAKEGIT
+chmod +x "$TMP/fakebin-w8/git"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-linkdir >/dev/null 2>&1 || true
+rm -rf "$SVC/linkdir"
+s1_linkdir_rc=0
+PATH="$TMP/fakebin-w8:$PATH" OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-linkdir.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-linkdir --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s1 linkdir untracked symlink check" >/dev/null 2>"$TMP/s1-linkdir.err" || s1_linkdir_rc=$?
+if [ "$s1_linkdir_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/s1-linkdir.err" \
+    && ! awk -F'\t' -v t="t-s1-linkdir" '$3==t && $5=="ok" {found=1} END {exit !found}' "$TMP/state/review-outcomes.tsv" 2>/dev/null \
+    && [ "$(cur "$SVC")" = "main" ]; then
+  echo "ok: s1-linkdir-symlink-retarget-fails-integrity-no-outcome"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s1-linkdir rc=$s1_linkdir_rc branch=[$(cur "$SVC")] stderr:"; cat "$TMP/s1-linkdir.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" stash drop >/dev/null 2>&1 || true
+rm -rf "$SVC/linkdir"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-linkdir >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

@@ -91,7 +91,15 @@ Notes:
   * --model/--agent overrides are rejected (exit 64); model/agent are
     lane-derived from opencode/models/<lane>.json.
   * build lanes use the build agent; review/planning/decision/audit lanes use
-    the read-only plan agent (edit and bash denied).
+    the read-only plan agent (edit denied built-in, shell denied via injected
+    OPENCODE_CONFIG_CONTENT, sensitive env reads denied with shell+grep also
+    denied so env contents are unreachable; read/glob/skill/question and
+    webfetch/websearch allowed; reviewers navigate via the brief's diff/file
+    list + read/glob since grep is denied; post-run HEAD/content-digest
+    integrity check fails a plan run that changed the checkout).
+  * all lanes spawn with `opencode run --standalone` (private server per
+    spawn) so the injected config + stripped env actually reach the model
+    process instead of a background service reusing first-start config/env.
   * --auto only approves asks; it never overrides an explicit deny.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/<ticket>/
 EOF
@@ -841,9 +849,9 @@ ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
 ledger_lock_release
 
 if [ -n "$VARIANT" ]; then
-  args=(run --agent "$AGENT" -m "${MODEL}#${VARIANT}")
+  args=(run --standalone --agent "$AGENT" -m "${MODEL}#${VARIANT}")
 else
-  args=(run --agent "$AGENT" -m "$MODEL")
+  args=(run --standalone --agent "$AGENT" -m "$MODEL")
 fi
 [ "$AUTO" = "1" ] && args+=(--auto)
 if [ -n "$SESSION_ID" ]; then
@@ -854,9 +862,134 @@ fi
 args+=("$TASK")
 
 cd "$REAL_DIR"
+# Plan-lane lockdown (sonnet-phase1 S1): content-aware snapshot after the
+# sync preamble/branch-attach (clean tree already enforced pre-attach,
+# exempt-aware) and immediately before spawn. The digest covers HEAD, a
+# streamed sha256 of `git diff --binary HEAD` (staged+unstaged tracked,
+# incl. already-dirty exempt files such as ATTENTION.md), and the sha256
+# of every untracked path from `git status --porcelain -z` ?? records
+# (NUL-safe: no C-quoting blind spot; rename/copy source records skipped;
+# sorted; symlinks hash as `LINK <rel> -> <target>` lines; a path truly
+# absent between listing and hashing hashes as a MISSING marker).
+# The post-run check recomputes the same digest and fails on any drift --
+# a bare porcelain listing cannot see appends to an already-dirty or
+# already-untracked file, the content digest can. Wrapper state under
+# .opencode-exec postdates this only via the gitignored state dir, which
+# porcelain already excludes. Prints the digest; nonzero on any git /
+# hash failure (exactly one `status --porcelain -z` call per snapshot).
+plan_snapshot_digest() {
+  local _d="$1" _head="" _diff_hash="" _out="" _h="" _f="" _rel="" _nentries=0
+  local _status_file="" _paths_file="" _sorted_file="" _rec="" _xy="" _path="" _target="" _skip_next=0
+  _head="$(git -C "$_d" rev-parse HEAD 2>/dev/null)" || return 1
+  _diff_hash="$(git -C "$_d" diff --binary HEAD 2>/dev/null | sha256sum 2>/dev/null)" || return 1
+  _diff_hash="${_diff_hash%% *}"
+  [ -n "$_diff_hash" ] || return 1
+  _status_file="$(mktemp 2>/dev/null)" || return 1
+  _paths_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file"; return 1; }
+  _sorted_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file" "$_paths_file"; return 1; }
+  if ! git -C "$_d" status --porcelain -z >"$_status_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
+  fi
+  # -z records are NUL-separated `XY <path>` with no C-quoting; a rename/copy
+  # record (R/C in XY) is followed by a bare source-path record: skip it.
+  # Only ?? paths are collected.
+  while IFS= read -r -d '' _rec || [ -n "${_rec:-}" ]; do
+    if [ "$_skip_next" -eq 1 ]; then _skip_next=0; continue; fi
+    _xy="${_rec:0:2}"
+    case "$_xy" in *R*|*C*) _skip_next=1 ;; esac
+    if [ "$_xy" = '??' ]; then
+      printf '%s\0' "${_rec:3}" >>"$_paths_file" \
+        || { rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1; }
+    fi
+  done <"$_status_file"
+  if ! LC_ALL=C sort -z "$_paths_file" >"$_sorted_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
+  fi
+  rm -f "$_status_file" "$_paths_file"
+  while IFS= read -r -d '' _path || [ -n "${_path:-}" ]; do
+    [ -n "$_path" ] || continue
+    if [ -L "$_d/$_path" ]; then
+      _target="$(readlink "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+      _out="${_out}LINK ${_path} -> ${_target}"$'\n'
+    elif [ -f "$_d/$_path" ]; then
+      _h="$(sha256sum "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+      _out="${_out}${_path} ${_h%% *}"$'\n'
+    elif [ -d "$_d/$_path" ]; then
+      _nentries=0
+      while IFS= read -r -d '' _f; do
+        _rel="${_f#"$_d"/}"
+        if [ -L "$_f" ]; then
+          _target="$(readlink "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}LINK ${_rel} -> ${_target}"$'\n'
+        else
+          _h="$(sha256sum "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}${_rel} ${_h%% *}"$'\n'
+        fi
+        _nentries=$((_nentries + 1))
+      done < <(find "$_d/$_path" \( -type f -o -type l \) -print0 2>/dev/null | LC_ALL=C sort -z 2>/dev/null)
+      if [ "$_nentries" -eq 0 ]; then
+        _out="${_out}${_path} MISSING"$'\n'
+      fi
+    else
+      _out="${_out}${_path} MISSING"$'\n'
+    fi
+  done <"$_sorted_file"
+  rm -f "$_sorted_file"
+  printf 'HEAD %s\nDIFF %s\nUNTRACKED\n%s' "$_head" "$_diff_hash" "$_out" \
+    | sha256sum 2>/dev/null | awk '{print $1}'
+}
+# Snapshot BEFORE `trap - EXIT` is cleared: a snapshot failure dies here
+# (exit 64) while the pre-exec EXIT trap is still armed, so the trap
+# restores the start/base branch and deletes a branch this run created --
+# the executor is never spawned on an unverifiable tree.
+PLAN_PRE_DIGEST=""; PLAN_PRE_OK=0
+if [ "$AGENT" = "plan" ]; then
+  if PLAN_PRE_DIGEST="$(plan_snapshot_digest "$REAL_DIR")"; then
+    PLAN_PRE_OK=1
+  fi
+  if [ "$PLAN_PRE_OK" -ne 1 ]; then
+    die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
+  fi
+fi
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# Token hygiene + permission injection: GH_TOKEN is stripped from the
+# model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
+# for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
+# denying shell/edit/grep via "*" plus explicit shell/edit/grep denies,
+# allowing read/glob/skill/question/webfetch/websearch, with sensitive
+# env reads denied after the read allow (nested read object preserves
+# rule order; verified on opencode v2.6.7 `debug agents --standalone`:
+# injected rules land last, last-match-wins, *.env.example re-allowed
+# after the env denies). With read env-deny + shell deny + grep deny,
+# env-file contents are unreachable to a plan model; the tradeoff is
+# reviewers navigate by the brief's diff/file list + read/glob instead
+# of grep. All spawns pass --standalone (private server per spawn, see
+# args above) so this injected config and the stripped env actually
+# reach the model process rather than a reused background service.
+# Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
 rc=0
-"$OPENCODE_BIN" "${args[@]}" || rc=$?
+if [ "$AGENT" = "plan" ]; then
+  OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+    env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" || rc=$?
+else
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" || rc=$?
+fi
+# Post-run integrity for plan lanes (S1, item 3): before the review
+# outcome-row block and the restore flow; a moved HEAD or changed
+# content digest (tracked diff and/or pre-existing untracked contents)
+# fails the run (nonzero rc, original nonzero preserved), writes no
+# outcome row, and never scripted-commits (plan already excluded).
+if [ "$AGENT" = "plan" ]; then
+  _plan_post_digest=""; _plan_post_ok=0
+  if _plan_post_digest="$(plan_snapshot_digest "$REAL_DIR" 2>/dev/null)"; then
+    _plan_post_ok=1
+  fi
+  if [ "$PLAN_PRE_OK" -ne 1 ] || [ "$_plan_post_ok" -ne 1 ] \
+     || [ "$_plan_post_digest" != "$PLAN_PRE_DIGEST" ]; then
+    echo "opencode-exec: FAIL: plan lane post-run integrity check failed for ticket $TICKET in $REAL_DIR (content digest pre=${PLAN_PRE_DIGEST:-unknown} post=${_plan_post_digest:-unknown}; HEAD/diff/untracked snapshot differs from pre-run); plan runs must not modify the checkout; no review outcome recorded" >&2
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+  fi
+fi
 # Transcript sweep at rest (audit-p0 A1): immediately after the session
 # completes — success or failure — before every post-exec restore/exit
 # path below, so no exit branch (review-outcome, scripted-commit, restore
