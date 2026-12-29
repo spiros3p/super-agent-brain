@@ -310,6 +310,13 @@ cmd_fetch() {
     *) echo "remote-opencode-exec: --model needs providerID/id (got '$model')" >&2; exit 64 ;;
   esac
   check_model_allowed "$model" || exit 64
+  # S4: fetch has no ticket/brief to bind a confirmation to (the hash
+  # binds ticket + raw brief text, scripts/owner-confirm.sh), so a
+  # supplied --owner-confirmation can never satisfy verification here.
+  if [ -n "$REMOTE_OWNER_CONFIRMATION" ]; then
+    echo "remote-opencode-exec: refusing --owner-confirmation on fetch: no ticket/brief to bind (confirmation binds configured owner + ticket + brief sha256; use run)" >&2
+    exit 64
+  fi
   local variant
   variant="$(resolve_variant "$variant_flag" "")"
   check_prompt_for_secrets "Run fetch-repo $repo $ref and reply with printed directory" || exit 64

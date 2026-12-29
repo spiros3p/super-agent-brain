@@ -14,7 +14,7 @@ trap cleanup EXIT INT TERM
 mkdir -p "$TMP/scripts" "$TMP/svc-a" "$TMP/svc-b"
 cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
-printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
+printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n# OWNER_CONFIRM_USER=test-owner\n' >"$TMP/scripts/workspace.conf"
 git init -q "$TMP/svc-a" 2>/dev/null
 git init -q "$TMP/svc-b" 2>/dev/null
 
@@ -202,21 +202,53 @@ done
 # org/repo#0 offline exit 64.
 cp "$HERE/owner-confirm.sh" "$HERE/dispatch-guard.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/ledger-lib.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
-printf '#!/usr/bin/env bash\necho "$@" >>"%s/gh-stub.log"\n' "$TMP" >"$TMP/gh-stub.sh"
+export GH_STUB_LOG="$TMP/gh-stub.log"
+cat >"$TMP/gh-stub.sh" <<'STUBEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${GH_STUB_LOG:?missing GH_STUB_LOG}"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json,os; print(json.dumps({"user": {"login": os.environ.get("STUB_OC_LOGIN", "test-owner")}, "body": os.environ.get("STUB_OC_BODY"), "title": os.environ.get("STUB_OC_TITLE", "")}))'
+elif [ "${STUB_OC_BODY+x}" = "x" ]; then
+  jq -n --arg l "${STUB_OC_LOGIN:-test-owner}" --arg b "$STUB_OC_BODY" --arg t "${STUB_OC_TITLE:-}" '{user: {login: $l}, body: $b, title: $t}'
+else
+  jq -n --arg l "${STUB_OC_LOGIN:-test-owner}" --arg t "${STUB_OC_TITLE:-}" '{user: {login: $l}, body: null, title: $t}'
+fi
+STUBEOF
 chmod +x "$TMP/gh-stub.sh"
 # shellcheck disable=SC1091
 . "$TMP/scripts/owner-confirm.sh"
+oc_zero_hash="$(printf '%s' 'oc-zero-brief' | sha256sum | awk '{print $1}')"
 oc_zero_rc=0; : >"$TMP/gh-stub.log"
-OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/repo#0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/repo#0" "org/repo" t-oc "$oc_zero_hash" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
 if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-shorthand-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-shorthand rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_zero_rc=0; : >"$TMP/gh-stub.log"
-OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "https://github.com/org/repo/issues/5#issuecomment-0" "org/repo" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
+OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "https://github.com/org/repo/issues/5#issuecomment-0" "org/repo" t-oc "$oc_zero_hash" >/dev/null 2>"$TMP/oc-zero.err" || oc_zero_rc=$?
 if [ "$oc_zero_rc" -ne 0 ] && [ ! -s "$TMP/gh-stub.log" ] && grep -qF "unverified format" "$TMP/oc-zero.err"; then echo "ok: oc-lib-zero-comment-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-zero-comment rc=$oc_zero_rc log=[$(cat "$TMP/gh-stub.log")] err:"; cat "$TMP/oc-zero.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 oc_zero_rc=0
 bash "$TMP/scripts/dispatch-guard.sh" --lane build --ticket abc-123 --task-class build --dir "$TMP/svc-a" --owner-confirmation "org/repo#0" >/dev/null 2>"$TMP/oc-zero-guard.err" || oc_zero_rc=$?
 if [ "$oc_zero_rc" -eq 64 ] && grep -qF "must be a verified GitHub reference" "$TMP/oc-zero-guard.err"; then echo "ok: guard-zero-shorthand-refused-64"; PASS=$((PASS+1)); else echo "NOT OK: guard-zero-shorthand rc=$oc_zero_rc err:"; cat "$TMP/oc-zero-guard.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 expect_fail "owner-confirmation-tab" "must not contain" enqueue --repo svc-a --ticket hc-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\tb')"
 expect_fail "owner-confirmation-newline" "must not contain" enqueue --repo svc-a --ticket hc-3 --lane build --task-class build --dir "$TMP/svc-a" --brief "x" --owner-confirmation "$(printf 'a\nb')"
+# 28c. Canonical queued hash (S4 MUST): a newline-terminated brief file
+# enqueued via --brief-file (stored .brief + args) hashes with ALL
+# trailing newlines stripped -- printf '%s' "$(cat brief-file)" (the
+# queued pump/supervisor $(cat) derivation) -- and that normalized hash
+# is the one owner-confirm verification accepts; the raw file-bytes
+# hash (trailing newlines kept) refuses.
+printf 'queued brief line1\nline2\n\n\n' >"$TMP/brief-nl.txt"
+printf '%s' "$(cat "$TMP/brief-nl.txt")" >"$TMP/brief-nl.norm"
+_nl_norm_hash="$(printf '%s' "$(cat "$TMP/brief-nl.txt")" | sha256sum | awk '{print $1}')"
+_nl_raw_hash="$(sha256sum "$TMP/brief-nl.txt" | awk '{print $1}')"
+expect_pass "enqueue-brief-file-trailing-newlines" enqueue --repo svc-a --ticket hc-4 --lane build --task-class build --dir "$TMP/svc-a" --brief-file "$TMP/brief-nl.txt" --owner-confirmation "org/svc-a#1"
+if cmp -s "$TMP/brief-nl.norm" "$TMP/state/queue/svc-a__hc-4.brief" && grep -qxF -- "--owner-confirmation" "$TMP/state/queue/svc-a__hc-4.args" && grep -qxF -- "org/svc-a#1" "$TMP/state/queue/svc-a__hc-4.args"; then echo "ok: queued-brief-stored-normalized-args-round-trip"; PASS=$((PASS+1)); else echo "NOT OK: queued brief/args normalization wrong"; cat "$TMP/state/queue/svc-a__hc-4.args" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_nl_rc=0; export STUB_OC_LOGIN="test-owner" STUB_OC_TITLE=""
+export STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_norm_hash")"
+ROOT="$TMP" OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/svc-a#1" "org/svc-a" hc-4 "$_nl_norm_hash" >/dev/null 2>"$TMP/oc-nl.err" || oc_nl_rc=$?
+if [ "$oc_nl_rc" -eq 0 ] && [ "$_nl_norm_hash" != "$_nl_raw_hash" ]; then echo "ok: queued-canonical-hash-accepted"; PASS=$((PASS+1)); else echo "NOT OK: queued-canonical-hash rc=$oc_nl_rc err:"; cat "$TMP/oc-nl.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_nl_rc=0; export STUB_OC_BODY="$(printf '%s-%s ticket=%s brief-%s=%s' SABO APPROVE hc-4 sha256 "$_nl_raw_hash")"
+ROOT="$TMP" OWNER_CONFIRM_GH_BIN="$TMP/gh-stub.sh" owner_confirm_verified "org/svc-a#1" "org/svc-a" hc-4 "$_nl_norm_hash" >/dev/null 2>"$TMP/oc-nl-raw.err" || oc_nl_rc=$?
+export STUB_OC_BODY=""
+if [ "$oc_nl_rc" -ne 0 ] && grep -qF "missing required approval phrase" "$TMP/oc-nl-raw.err"; then echo "ok: queued-raw-bytes-hash-refused"; PASS=$((PASS+1)); else echo "NOT OK: queued-raw-bytes-hash rc=$oc_nl_rc err:"; cat "$TMP/oc-nl-raw.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
 # 29. Finding 11: .blocked removed on requeue, finish (from blocked), and
 # enqueue replacing a done row.

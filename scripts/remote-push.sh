@@ -263,6 +263,21 @@ cmd_run() {
   full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$prompt")" || exit 64
   full_prompt="$full_prompt
 Work only in this main checkout directory. Do not stage, commit, or push; leave changes uncommitted (the wrapper scripted-pushes post-session)."
+  # S4 owner-confirmation binding (scripts/owner-confirm.sh header):
+  # hash the brief text with ALL trailing newlines stripped ($prompt,
+  # before the lane header in $full_prompt) once; every later
+  # check_prompt_risk in this run -- raw prompt, header-augmented
+  # prompt, fixed internal prompts -- verifies against this same
+  # ticket+hash binding.
+  REMOTE_CONFIRM_TICKET="$ticket_flag"
+  REMOTE_CONFIRM_BRIEF_SHA256=""
+  if [ -n "$REMOTE_OWNER_CONFIRMATION" ]; then
+    command -v sha256sum >/dev/null 2>&1 || { echo "remote-opencode-exec: cannot compute brief sha256 (sha256sum missing) for --owner-confirmation ticket $ticket_flag" >&2; exit 64; }
+    local _h_in="$prompt"
+    while [[ $_h_in == *$'\n' ]]; do _h_in="${_h_in::-1}"; done
+    REMOTE_CONFIRM_BRIEF_SHA256="$(printf '%s' "$_h_in" | sha256sum | awk '{print $1}')"
+    [[ "$REMOTE_CONFIRM_BRIEF_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "remote-opencode-exec: cannot compute brief sha256 for --owner-confirmation ticket $ticket_flag; refusing" >&2; exit 64; }
+  fi
   check_prompt_for_secrets "$prompt" || exit 64
   check_prompt_risk "$prompt" || exit 64
   check_prompt_for_secrets "$full_prompt" || exit 64
