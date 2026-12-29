@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ledger-lib.sh - dispatch-ledger rotation + ticket index (audit-p0 B8,
-# IDEA-066/P1-5 PF3). Single home for the two append-only ledgers that
-# share <state>/dispatch-log.tsv: opencode-exec.sh (12 cols, +risk).
+# IDEA-066/P1-5 PF3). Single home for the append-only dispatch ledger at
+# <state>/dispatch-log.tsv: opencode-exec.sh (12 cols, +risk; local writer only).
 # Historical 11-col rows from the deleted writer remain readable.
 # Sourced by the writer and by the lane-check readers; sourcing defines
 # functions only (no side effects). repo-queue.tsv is NOT rotated here.

@@ -95,7 +95,7 @@ fi
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
 # Lane-derived model/agent: lane file is the source. --agent/--model rejected.
-[ -z "$MODEL_OVERRIDE" ] || fail "refusing --model override ($MODEL_OVERRIDE): model is lane-derived from opencode/models/$LANE.json; lane-derived dispatch never passes --model"
+[ -z "$MODEL_OVERRIDE" ] || fail "refusing --model override ($MODEL_OVERRIDE): model is lane-derived from opencode/models/$LANE.json; local never passes --model"
 [ -z "$AGENT_OVERRIDE" ] || fail "refusing --agent override ($AGENT_OVERRIDE): agent is lane-derived from opencode/models/$LANE.json"
 
 LANE_FILE="$ROOT/opencode/models/$LANE.json"

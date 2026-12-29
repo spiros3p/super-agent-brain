@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local executor mode: opencode-web STOPPED via supervisor, local executor is
 # ephemeral `opencode run`. code-server is not touched by this script
-# (status read only). Remote allows build plus read-only audits/architect.
+# (status read only).
 # Never starts opencode-web. Never touches code-server (status read only).
 # Supervisor command (audit-p0 A2): SUPERVISOR_CMD from scripts/workspace.conf
 # (commented-form key via conf-lib conf_value; env SUPERVISOR_CMD overrides

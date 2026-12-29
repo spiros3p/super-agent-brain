@@ -1528,6 +1528,52 @@ if grep -qF "facts-token-9999" "$TMP/state/t-facts-leak/last-run.txt"; then echo
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-facts-leak >/dev/null 2>&1 || true
 
+# (v3) endpoint origin sanitizer edge cases, re-pointed at
+# OPENCODE_GO_USAGE_URL (deleted runner-endpoint cases adapted):
+# loopback-looking path stripped, uppercase scheme/host lowercased,
+# bracketed IPv6 preserved, non-numeric port stripped.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+: >"$STUB_LOG"
+if OPENCODE_GO_USAGE_URL="https://usage.example/127.0.0.1" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-path --dir "$SVC" --task-class planning -- "facts loopback path check" >/dev/null 2>"$TMP/facts-lb-path.err"; then
+  echo "ok: facts-lb-path-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-path run failed:"; cat "$TMP/facts-lb-path.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.usage=https://usage.example' "facts-lb-path-sanitized"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-path >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_GO_USAGE_URL="HTTP://LOCALHOST:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-upper --dir "$SVC" --task-class planning -- "facts loopback uppercase check" >/dev/null 2>"$TMP/facts-lb-upper.err"; then
+  echo "ok: facts-lb-upper-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-upper run failed:"; cat "$TMP/facts-lb-upper.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.usage=http://localhost:4096' "facts-lb-upper-sanitized"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-upper >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_GO_USAGE_URL="http://[::1]:4096" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-lb-v6 --dir "$SVC" --task-class planning -- "facts loopback ipv6 check" >/dev/null 2>"$TMP/facts-lb-v6.err"; then
+  echo "ok: facts-lb-v6-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-lb-v6 run failed:"; cat "$TMP/facts-lb-v6.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.usage=http://[::1]:4096' "facts-lb-v6-sanitized"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-lb-v6 >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+if OPENCODE_GO_USAGE_URL="https://usage.example:notaport/v1/usage" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-facts-badport --dir "$SVC" --task-class planning -- "facts non-numeric port check" >/dev/null 2>"$TMP/facts-badport.err"; then
+  echo "ok: facts-badport-run (exit 0)"; PASS=$((PASS+1))
+else
+  echo "NOT OK: facts-badport run failed:"; cat "$TMP/facts-badport.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+f_has "$STUB_LOG" 'endpoint.usage=https://usage.example' "facts-badport-sanitized"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-facts-badport >/dev/null 2>&1 || true
+
 # (v4) orchestrator YAML values are unquoted and comment-stripped
 # (audit-p0 A4 review Should-fix 2): single-quoted provider, double-quoted
 # model with a trailing comment -> clean orchestrator.model fact.
