@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pre-push gate (owner directive 2026-12-29): a direct push to `main` runs
+# the same checks CI runs for PRs into main — locally, before the push —
+# and aborts the push on any failure. Fix findings, then push again.
+#
+# Scope: only refs/heads/main pushes are gated; all other refs pass through
+# (feature/epic branches are verified locally per house workflow and in CI
+# at the PR-to-main stage). Activation: `git config core.hooksPath .githooks`
+# in this clone — `scripts/init.sh` (via `./scripts/sabo init`) sets it
+# automatically; `scripts/doctor.sh` verifies it. Emergency bypass:
+# `git push --no-verify` (deliberate only).
+set -u
+
+gate_main=0
+while read -r _local_ref _local_sha _remote_ref _remote_sha; do
+  if [ "$_remote_ref" = "refs/heads/main" ] && [ "$_local_sha" != "0000000000000000000000000000000000000000" ]; then
+    gate_main=1
+  fi
+done
+[ "$gate_main" -eq 1 ] || exit 0
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
+cd "$ROOT" || exit 1
+
+echo "pre-push: direct push to main — running CI-equivalent local gate"
+fail=0
+
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh || fail=1
+else
+  echo "pre-push: WARN shellcheck not on PATH — skipping (CI still gates PRs to main)" >&2
+fi
+
+for f in scripts/*.sh scripts/sabo scripts/tests/*.sh; do
+  bash -n "$f" || { echo "pre-push: FAIL bash -n $f" >&2; fail=1; }
+done
+
+python3 -m py_compile scripts/*.py || { echo "pre-push: FAIL py_compile scripts/*.py" >&2; fail=1; }
+
+if [ "$fail" -eq 0 ]; then
+  bash scripts/run-tests.sh || fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-push: FAIL — push to main aborted; fix findings above and re-push (emergency bypass: git push --no-verify)" >&2
+  exit 1
+fi
+echo "pre-push: PASS — gate green, push proceeds"
+exit 0

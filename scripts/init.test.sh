@@ -253,6 +253,23 @@ eq "bootstrap-doctor-fail-exit" "$rc" "0"
 has "bootstrap-doctor-ran" "$TMP/boot2.out" "doctor-ran"
 has "bootstrap-doctor-warn" "$TMP/boot2.out" "WARN: doctor.sh failed"
 
+# 8. Pre-push gate activation (owner directive 2026-12-29): a git-repo
+# workspace shipping .githooks/pre-push gets core.hooksPath set by a real
+# init; --dry-run prints intent only and sets nothing.
+WS2="$TMP/ws-hooks"
+mkdir -p "$WS2/.githooks" "$WS2/svc"
+cp "$HERE/../.githooks/pre-push" "$WS2/.githooks/pre-push"
+git init -q "$WS2"
+git init -q "$WS2/svc"
+run_init --dir "$WS2" --dry-run
+eq "hooks-dryrun-exit" "$rc" "0"
+has "hooks-dryrun-intent" "$TMP/out" "would activate pre-push gate"
+eq "hooks-dryrun-unset" "$(git -C "$WS2" config --get core.hooksPath 2>/dev/null || true)" ""
+run_init --dir "$WS2"
+eq "hooks-init-exit" "$rc" "0"
+has "hooks-activated-printed" "$TMP/out" "activated pre-push gate"
+eq "hooks-path-set" "$(git -C "$WS2" config --get core.hooksPath 2>/dev/null || true)" "$WS2/.githooks"
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

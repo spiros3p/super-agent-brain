@@ -274,6 +274,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
     scaffold_scope_for "$DIR/${NAMES[$i]}" 1
     i=$((i + 1))
   done
+  if [ -f "$DIR/.githooks/pre-push" ]; then
+    echo "would activate pre-push gate: git config core.hooksPath $DIR/.githooks (direct main pushes run the CI-equivalent local suite)"
+  fi
   echo "Dry run: nothing written."
   exit 0
 fi
@@ -319,6 +322,17 @@ while [ "$i" -lt "${#NAMES[@]}" ]; do
   scaffold_scope_for "$DIR/${NAMES[$i]}" 0
   i=$((i + 1))
 done
+
+# Pre-push gate activation (owner directive 2026-12-29): when this workspace
+# ships the tracked .githooks/pre-push and DIR is a git repo, point
+# core.hooksPath at it so direct pushes to main run the CI-equivalent local
+# suite before leaving the machine. Idempotent; dry-run prints intent only.
+if [ -f "$DIR/.githooks/pre-push" ] && git -C "$DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  if ! git -C "$DIR" config core.hooksPath "$DIR/.githooks"; then
+    echo "init.sh: ERROR: cannot set core.hooksPath in $DIR" >&2; exit 1
+  fi
+  echo "activated pre-push gate: core.hooksPath=$DIR/.githooks (direct main pushes run CI-equivalent local checks; bypass: git push --no-verify)"
+fi
 
 echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
 

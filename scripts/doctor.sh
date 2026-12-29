@@ -145,6 +145,19 @@ for key in user.name user.email; do
   fi
 done
 
+# --- Pre-push gate activation (.githooks/pre-push via core.hooksPath). ---
+if ! command -v git >/dev/null 2>&1; then
+  add_check WARN "prepush-hook" "git missing; cannot verify core.hooksPath"
+else
+  _hp="$(git -C "$ROOT" config --get core.hooksPath 2>/dev/null || true)"
+  case "$_hp" in
+    "$ROOT/.githooks"|".githooks") add_check PASS "prepush-hook" "core.hooksPath=$_hp (direct main pushes gated locally)" ;;
+    "") add_check WARN "prepush-hook" "core.hooksPath unset: direct main pushes ungated; run scripts/init.sh or git config core.hooksPath .githooks" ;;
+    *) add_check FAIL "prepush-hook" "core.hooksPath=$_hp (want $ROOT/.githooks)" ;;
+  esac
+  unset _hp
+fi
+
 # --- workspace.conf exists and parses (WORKSPACE_SLUG via conf_value). ---
 CONF_FILE="$ROOT/scripts/workspace.conf"
 if [ ! -f "$CONF_FILE" ]; then

@@ -50,6 +50,9 @@ for a in "$@"; do
     user.email)
       if [ "${FAKE_GIT_EMAIL+x}" = x ]; then printf '%s\n' "$FAKE_GIT_EMAIL"; else echo "test@example.invalid"; fi
       exit 0 ;;
+    core.hooksPath)
+      if [ "${FAKE_HOOKS_PATH+x}" = x ]; then printf '%s\n' "$FAKE_HOOKS_PATH"; fi
+      exit 0 ;;
   esac
 done
 exit 0
@@ -205,6 +208,20 @@ PATH="$BIN_OK" DOCTOR_ROOT="$FIX" FAKE_GIT_NAME="" FAKE_GIT_EMAIL="test@example.
   "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
 eq "git-identity-exit" "$rc" "1"
 has "git-identity-fail" "$TMP/out" "git-user.name"
+
+# 12b. Pre-push hook: unset hooksPath WARNs (direct main pushes ungated);
+# correctly set PASSes; wrong value FAILs.
+FIX="$TMP/fix-hooks"; make_fixture "$FIX" match
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+has "prepush-unset-warn" "$TMP/out" "prepush-hook"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" FAKE_HOOKS_PATH="$FIX/.githooks" "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+has "prepush-set-pass" "$TMP/out" "direct main pushes gated locally"
+rc=0
+PATH="$BIN_OK" DOCTOR_ROOT="$FIX" FAKE_HOOKS_PATH="/somewhere/else" "$REAL_BASH" "$DOCTOR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "prepush-wrong-exit" "$rc" "1"
+has "prepush-wrong-fail" "$TMP/out" "(want $FIX/.githooks)"
 
 # 13. Core script not executable: FAIL naming it.
 FIX="$TMP/fix-noexec"; make_fixture "$FIX" match

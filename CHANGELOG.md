@@ -4,6 +4,14 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.5.1] - 2026-12-29
+
+### Changed
+
+- Smoke lane moved from free-Zen to the Go subscription model (`opencode-go/deepseek-v4.1-flash`, variant `max`) — the free endpoint stopped accepting calls. `routing.json` smoke exception + ROUTING table updated.
+- CI workflow: GitHub-hosted `ubuntu-latest` (self-hosted runner unavailable for this repo), runs only on PRs targeting `main`; credential-scanner false-positive class remains local-gated (see below).
+- Pre-push gate for direct pushes to `main`: tracked `.githooks/pre-push` runs the CI-equivalent local checks (shellcheck when present, bash syntax, py_compile, full `run-tests.sh`) and aborts the push on failure. `scripts/init.sh` activates `core.hooksPath` automatically on init (fresh clones following the quickstart get it with no extra step); `scripts/doctor.sh` verifies activation (`prepush-hook` check). Emergency bypass: `git push --no-verify`.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
