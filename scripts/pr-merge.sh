@@ -191,13 +191,12 @@ merge_log_file() {
 }
 
 merge_outcomes_state_dir() {
-  # review-outcomes.tsv aligns with its writer (opencode-exec.sh), which
-  # honors OPENCODE_EXEC_STATE unconditionally:
-  # ${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}. role_state_dir is NOT
-  # used here (it sees the env only under ROLE_SCOPE_ALLOW_TESTS, so in
-  # production it read the default dir while the writer wrote to the alt
-  # dir). Dispatch-log resolution above stays on role_state_dir unchanged.
-  printf '%s' "${OPENCODE_EXEC_STATE:-$ROOT_REPO/.opencode-exec}"
+  # Outcomes/log state-env gating (sonnet-phase1 S3): OPENCODE_EXEC_STATE
+  # is honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1 (role_state_dir, the
+  # same rule the governor mirrors); in production both outcomes and log
+  # resolve to the default <root>/.opencode-exec dir, so an alt-state
+  # env can never inject evidence into a production merge.
+  role_state_dir "$ROOT_REPO/.opencode-exec"
 }
 
 log_has_review_ticket() { # <ticket>: true when dispatch-log has a review-lane row

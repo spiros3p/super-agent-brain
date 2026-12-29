@@ -38,6 +38,32 @@ fi
 DIR="$(cd "$DIR" && pwd)" || { echo "init.sh: ERROR: cannot enter dir: $DIR" >&2; exit 1; }
 SLUG="$(basename "$DIR")"
 
+# Scope scaffold source (sonnet-phase1 S3): template shipped beside this
+# script's tree (scripts/../templates/). Resolved from BASH_SOURCE so a
+# copied init.sh without its templates/ sibling degrades to a warning.
+INIT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCOPE_TEMPLATE="$INIT_SCRIPT_DIR/../templates/opencode-scope.json"
+
+scaffold_scope_for() { # <child-dir> <dry-run 0|1>: copy template when absent; never overwrite
+  local dest="$1/.opencode-scope.json"
+  if [ -e "$dest" ]; then
+    if [ "$2" = "1" ]; then
+      echo "would leave existing scope config untouched: $dest"
+    else
+      echo "scope config exists, leaving untouched: $dest"
+    fi
+    return 0
+  fi
+  if [ "$2" = "1" ]; then
+    echo "would scaffold $dest from templates/opencode-scope.json (commit it to the base branch: role-scope reads the base ref via API, so it must land on base to govern PRs)"
+  elif [ -f "$SCOPE_TEMPLATE" ]; then
+    cp "$SCOPE_TEMPLATE" "$dest" || { echo "init.sh: ERROR: cannot write $dest" >&2; return 1; }
+    echo "scaffolded $dest from templates/opencode-scope.json - commit it to the base branch (role-scope reads the base ref via API, so it must land on base to govern PRs)"
+  else
+    echo "init.sh: WARN: scope template not found ($SCOPE_TEMPLATE); skipping scaffold for $dest" >&2
+  fi
+}
+
 CONF_DIR="$DIR/scripts"
 CONF="$CONF_DIR/workspace.conf"
 GITIGNORE="$DIR/.gitignore"
@@ -173,6 +199,20 @@ trap 'rm -f "$NEWCONF"' EXIT
   printf '# prefix followed by supervisorctl) — write it in commented form:\n'
   printf '# "# SUPERVISOR_CMD=...".\n'
   printf '# SUPERVISOR_CMD=\n'
+  printf '# Named required merge checks for scripts/pr-gate.sh (commented-form key,\n'
+  printf '# last non-empty wins): comma-separated check contexts that must each be\n'
+  printf '# present with conclusion/state SUCCESS (SKIPPED/NEUTRAL/absent refuse).\n'
+  printf '# Example: PR_MERGE_REQUIRED_CHECKS=required-ci. A non-empty,\n'
+  printf '# non-whitespace PR_MERGE_REQUIRED_CHECKS env var wins; set-but-empty or\n'
+  printf '# whitespace-only env falls back to this conf value; explicit disable is\n'
+  printf '# only unset env plus this key left empty/absent (legacy predicate).\n'
+  printf '# PR_MERGE_REQUIRED_CHECKS=\n'
+  printf '# GitHub login of the human owner for HIGH-risk owner confirmation\n'
+  printf '# (scripts/owner-confirm.sh): a HIGH brief proceeds only when a comment/\n'
+  printf '# issue by exactly this login (case-sensitive) contains the exact\n'
+  printf '# approval phrase binding ticket + brief sha256 (printf %%s of the raw\n'
+  printf '# brief | sha256sum); unset/empty refuses fail-closed before any gh call.\n'
+  printf '# OWNER_CONFIRM_USER=\n'
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
   printf '# Blank lines and # comments are ignored.\n'
@@ -229,6 +269,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     echo "would append: (nothing)"
   fi
+  i=0
+  while [ "$i" -lt "${#NAMES[@]}" ]; do
+    scaffold_scope_for "$DIR/${NAMES[$i]}" 1
+    i=$((i + 1))
+  done
   echo "Dry run: nothing written."
   exit 0
 fi
@@ -265,6 +310,16 @@ else
   echo ".gitignore unchanged: $GITIGNORE"
 fi
 
+# Scope scaffold (S3): child repos lacking .opencode-scope.json get the
+# template copy (never overwrite an existing one); the printed
+# commit-to-base instruction matters because role-scope.sh reads the
+# base ref via API — an uncommitted scaffold governs nothing.
+i=0
+while [ "$i" -lt "${#NAMES[@]}" ]; do
+  scaffold_scope_for "$DIR/${NAMES[$i]}" 0
+  i=$((i + 1))
+done
+
 echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
 
 # Owner-run ruleset offer (audit-p0 G4, printed only — init never prompts
@@ -291,7 +346,7 @@ cat <<'JSON'
   "enforcement": "active",
   "conditions": {
     "ref_name": {
-      "include": ["refs/heads/main"],
+      "include": ["refs/heads/main", "refs/heads/dev"],
       "exclude": []
     }
   },
@@ -318,6 +373,7 @@ cat <<'JSON'
   "bypass_actors": []
 }
 JSON
+echo "Notes: the required status check context \"offline-suite\" is a placeholder - adjust-per-repo: replace it with this repo's required check context before posting;"
 echo "Notes: raise required_approving_review_count to 1 when reviews become GitHub approvals;"
 echo "for owner emergencies add a bypass actor (type RepositoryRole or Team, actor_id of the owner)"
 echo "to bypass_actors, or toggle enforcement off in repo Settings > Rules > Rulesets."

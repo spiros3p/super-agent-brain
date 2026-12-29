@@ -29,12 +29,19 @@ check_prompt_for_secrets() {
 CHECK_RISK="$SCRIPT_DIR/check-brief-risk.sh"
 REMOTE_OWNER_CONFIRMATION=""
 REMOTE_CONFIRM_REPO=""
+REMOTE_CONFIRM_TICKET=""
+REMOTE_CONFIRM_BRIEF_SHA256=""
 # Risk scan beside the secret scan at every prompt site (audit-p0 G5):
 # run check-brief-risk.sh on the same prompt text. Scanner missing or
 # error -> abort 64 fail-closed. HIGH requires a verified
 # --owner-confirmation GitHub reference for --repo (scripts/
 # owner-confirm.sh); a supplied confirmation is verified at any level.
-# MED proceeds with a WARN note; LOW proceeds.
+# MED proceeds with a WARN note; LOW proceeds. S4 binding: verification
+# passes REMOTE_CONFIRM_TICKET + REMOTE_CONFIRM_BRIEF_SHA256 (set by
+# cmd_run from the raw --prompt/-- brief text before the lane header is
+# prepended -- see scripts/owner-confirm.sh header for the canonical
+# hash); internal fixed prompts re-verify against that same binding,
+# never against their own text.
 check_prompt_risk() {
   local text="${1:-}"
   if [ ! -f "$CHECK_RISK" ]; then
@@ -53,8 +60,8 @@ check_prompt_risk() {
       echo "remote-opencode-exec: cannot determine repo for verification; refusing --owner-confirmation unverified" >&2
       return 64
     fi
-    if ! ( close_lock_fds_in_child; owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO" ); then
-      echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a verified GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO)" >&2
+    if ! ( close_lock_fds_in_child; owner_confirm_verified "$REMOTE_OWNER_CONFIRMATION" "$REMOTE_CONFIRM_REPO" "$REMOTE_CONFIRM_TICKET" "$REMOTE_CONFIRM_BRIEF_SHA256" ); then
+      echo "remote-opencode-exec: refusing unverified --owner-confirmation: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for $REMOTE_CONFIRM_REPO) authored by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=$REMOTE_CONFIRM_BRIEF_SHA256" >&2
       return 64
     fi
   fi
@@ -63,7 +70,7 @@ check_prompt_risk() {
     MED) echo "remote-opencode-exec: WARN: prompt risk=MED ($out); proceeding" >&2 ;;
     HIGH)
       if [ -z "$REMOTE_OWNER_CONFIRMATION" ]; then
-        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' with a verified GitHub reference (free text refused)" >&2
+        echo "remote-opencode-exec: refusing HIGH-risk prompt ($out): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing a comment by the configured OWNER_CONFIRM_USER containing SABO-APPROVE ticket=$REMOTE_CONFIRM_TICKET brief-sha256=${REMOTE_CONFIRM_BRIEF_SHA256:-<sha256-of-canonical-brief>} (free text refused)" >&2
         return 64
       fi
       echo "remote-opencode-exec: NOTE: prompt risk=HIGH proceeding with verified owner confirmation ($out)" >&2 ;;
@@ -392,6 +399,31 @@ log_dispatch() {
     without_lock_fds rm -f "$_row_tmp"
   fi
   ledger_lock_release
+}
+
+
+# Per-run outcome row (S2, remote): append one row to
+# <state>/dispatch-outcomes.tsv in the SAME format as local
+# opencode-exec.sh (ts_epoch ts_iso ticket lane repo rc head_sha;
+# repo = owner/repo), so orchestrator-governor.sh evidence works for
+# remote build runs too. Called only from remote-push.sh push-flow
+# terminal points: rc=0 at push-verified success (head = pushed sha),
+# rc=1 on blocked/push-fail (head = local clone HEAD when the clone is
+# readable locally, else the helper-printed local sha for push-fail,
+# else empty). Best-effort: never changes the caller's rc/flow.
+log_outcome() {
+  local ticket="${1:-}" lane="${2:-}" repo="${3:-}" rc="${4:-1}" head="${5:-}"
+  local st="" f=""
+  st="$(state_dir_of)"
+  f="$st/dispatch-outcomes.tsv"
+  without_lock_fds mkdir -p "$st" 2>/dev/null || return 0
+  if [ ! -f "$f" ]; then
+    printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$f" 2>/dev/null || return 0
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(date +%s)" "$(date -u +%FT%TZ)" "$ticket" "$lane" "$repo" "$rc" "$head" \
+    >>"$f" 2>/dev/null || true
+  return 0
 }
 
 

@@ -2264,6 +2264,19 @@ set +e
 prgate_review_outcome "$Tstate" trevf1 wronghead >/dev/null 2>&1; _oc=$?
 set -e
 check "prgate-outcome-head-mismatch-rc" "$_oc" "1"
+# 23b2. Latest matching verdict wins (file order): ok -> rejected refuses;
+# rejected -> ok (re-review approve) passes with the latest model.
+_latest_state="$(mktemp -d)"
+printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_latest_state/review-outcomes.tsv"
+printf '1700000100\t2026-01-01T00:01:40Z\tlt1\tlatestsha\tok\tmodel/ok\t\n' >>"$_latest_state/review-outcomes.tsv"
+printf '1700000101\t2026-01-01T00:01:41Z\tlt1\tlatestsha\trejected\tmodel/rej\t\n' >>"$_latest_state/review-outcomes.tsv"
+set +e
+prgate_review_outcome "$_latest_state" lt1 latestsha >/dev/null 2>&1; _oc=$?
+set -e
+check "prgate-latest-rejected-refuses" "$_oc" "1"
+printf '1700000102\t2026-01-01T00:01:42Z\tlt1\tlatestsha\tok\tmodel/ok2\t\n' >>"$_latest_state/review-outcomes.tsv"
+check "prgate-latest-ok-rereview-passes" "$(prgate_review_outcome "$_latest_state" lt1 latestsha)" "model/ok2"
+rm -rf "$_latest_state"
 
 # 23c. G1 pr-merge gate: red / pending / empty rollup refused (exit 1, named).
 export FAKE_SHA="deadbeef"
@@ -2366,12 +2379,80 @@ set -e
 check "merge-g1-skipped-neutral-green" "$code" "0"
 rm -f "$FAKE_DIR/rollup-311"
 
-# 23i. G1 fix, production-path outcomes state-dir: WITHOUT
-# ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is found
-# (writer-aligned: opencode-exec.sh honors the env unconditionally), and a
-# default-dir outcome does NOT satisfy when alt is set. Dispatch-log
-# resolution stays role_state_dir (here: the default dir), so the real
-# default state files are backed up and restored around both runs.
+# 23h2. S2 named required checks: PR_MERGE_REQUIRED_CHECKS contexts must
+# be present SUCCESS (SKIPPED/absent refuse); unset keeps legacy SKIPPED
+# green; whitespace/empty entries trimmed; workspace.conf commented form
+# read via conf_value (PR_GATE_WORKSPACE_CONF seam).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-321"
+printf 'dev' >"$FAKE_DIR/base-321"
+printf '%s' '[{"name":"required-ci","conclusion":"SKIPPED"},{"name":"other","conclusion":"SUCCESS"}]' >"$FAKE_DIR/rollup-321"
+: >"$FAKE_LOG"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='required-ci' main_pr_merge o/r 321 2>&1)"; code=$?
+set -e
+check "named-required-skipped-refused" "$code" "1"
+case "$out" in *"CI not green"*) check "named-required-skipped-message" "yes" "yes" ;; *) check "named-required-skipped-message" "$out" "*CI not green*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "named-required-skipped-no-merge" "merged" "not-merged"; else check "named-required-skipped-no-merge" "yes" "yes"; fi
+rm -f "$FAKE_DIR/rollup-321"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-322"
+printf 'dev' >"$FAKE_DIR/base-322"
+printf '%s' '[{"name":"required-ci","conclusion":"SUCCESS"},{"name":"other","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-322"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS=' required-ci , , ' main_pr_merge o/r 322 2>&1)"; code=$?
+set -e
+check "named-required-success-pass-trimmed" "$code" "0"
+rm -f "$FAKE_DIR/rollup-322"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-323"
+printf 'dev' >"$FAKE_DIR/base-323"
+printf '%s' '[{"name":"required-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-323"
+set +e
+out="$(unset PR_MERGE_REQUIRED_CHECKS; main_pr_merge o/r 323 2>&1)"; code=$?
+set -e
+check "unnamed-legacy-skipped-pass" "$code" "0"
+rm -f "$FAKE_DIR/rollup-323"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-324"
+printf 'dev' >"$FAKE_DIR/base-324"
+printf '%s' '[{"name":"other","conclusion":"SUCCESS"}]' >"$FAKE_DIR/rollup-324"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='required-ci' main_pr_merge o/r 324 2>&1)"; code=$?
+set -e
+check "named-required-absent-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-324"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-325"
+printf 'dev' >"$FAKE_DIR/base-325"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-325"
+printf '# PR_MERGE_REQUIRED_CHECKS=file-ci\n' >"$Tworking/prgate-test.conf"
+set +e
+out="$(unset PR_MERGE_REQUIRED_CHECKS; PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 325 2>&1)"; code=$?
+set -e
+check "named-required-conf-file-skipped-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-325"
+# 23h3. Set-but-empty/whitespace env falls back to conf (treated as unset):
+# conf requires file-ci, rollup SKIPPED -> refuse (both spellings).
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-326"
+printf 'dev' >"$FAKE_DIR/base-326"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-326"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='' PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 326 2>&1)"; code=$?
+set -e
+check "named-required-empty-env-falls-back-conf-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-326"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-327"
+printf 'dev' >"$FAKE_DIR/base-327"
+printf '%s' '[{"name":"file-ci","conclusion":"SKIPPED"}]' >"$FAKE_DIR/rollup-327"
+set +e
+out="$(PR_MERGE_REQUIRED_CHECKS='   ' PR_GATE_WORKSPACE_CONF="$Tworking/prgate-test.conf" main_pr_merge o/r 327 2>&1)"; code=$?
+set -e
+check "named-required-ws-env-falls-back-conf-refused" "$code" "1"
+rm -f "$FAKE_DIR/rollup-327"
+
+# 23i. S3 state-env gating (production-path outcomes state-dir): WITHOUT
+# ROLE_SCOPE_ALLOW_TESTS, an OPENCODE_EXEC_STATE=<alt> outcome row is NOT
+# honored (outcomes resolve to the default dir, which here has no ok
+# row -> refuse); WITH the flag the alt-state row is found and stamps
+# the merge. Dispatch-log resolution is role_state_dir either way, so
+# the real default state files are backed up and restored around both
+# runs; the alt dir also gets a dispatch-log copy for the flagged run.
 _prod_default_state="$(cd "$HERE/.." && pwd -P)/.opencode-exec"
 _prod_bak="$Tworking/prod-default-backup"
 _prod_dir_existed=0; if [ -d "$_prod_default_state" ]; then _prod_dir_existed=1; fi
@@ -2395,37 +2476,36 @@ trap '_prod_restore; rm -rf "$Tworking"' EXIT INT TERM
 mkdir -p "$_prod_default_state"
 cp "$Tstate/dispatch-log.tsv" "$_prod_default_state/dispatch-log.tsv"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_prod_default_state/review-outcomes.tsv"
-printf '1700000040\t2026-01-01T00:00:40Z\tt1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview\n' >>"$_prod_default_state/review-outcomes.tsv"
 _alt_outcomes="$Tworking/alt-outcomes"; mkdir -p "$_alt_outcomes"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_alt_outcomes/review-outcomes.tsv"
 printf '1700000041\t2026-01-01T00:00:41Z\tt1\tdeadbeef\tok\topencode-go/claude-haiku-5-5\treview\n' >>"$_alt_outcomes/review-outcomes.tsv"
+cp "$Tstate/dispatch-log.tsv" "$_alt_outcomes/dispatch-log.tsv"
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-312"
 printf 'dev' >"$FAKE_DIR/base-312"
 : >"$FAKE_LOG"
 set +e
 out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_alt_outcomes"; main_pr_merge o/r 312 2>&1)"; code=$?
 set -e
-check "merge-prod-outcomes-alt-found" "$code" "0"
-case "$(cat "$FAKE_DIR/edited-body-312")" in
-  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-prod-outcomes-alt-model-stamped" "yes" "yes" ;;
-  *) check "merge-prod-outcomes-alt-model-stamped" "$(cat "$FAKE_DIR/edited-body-312")" "*claude-haiku-5-5*" ;;
-esac
-case "$(cat "$FAKE_DIR/edited-body-312")" in
-  *"minimax-m3.1-flash"*) check "merge-prod-outcomes-default-model-ignored" "leaked" "ignored" ;;
-  *) check "merge-prod-outcomes-default-model-ignored" "yes" "yes" ;;
-esac
-_empty_alt="$Tworking/alt-empty"; mkdir -p "$_empty_alt"
+check "merge-prod-outcomes-alt-ignored-without-flag" "$code" "1"
+case "$out" in *"no ok review outcome"*) check "merge-prod-outcomes-alt-ignored-msg" "yes" "yes" ;; *) check "merge-prod-outcomes-alt-ignored-msg" "$out" "*no ok review outcome*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "merge-prod-outcomes-alt-no-merge-without-flag" "merged" "not-merged"; else check "merge-prod-outcomes-alt-no-merge-without-flag" "yes" "yes"; fi
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-313"
 printf 'dev' >"$FAKE_DIR/base-313"
 : >"$FAKE_LOG"
 set +e
-out="$(unset ROLE_SCOPE_ALLOW_TESTS; export OPENCODE_EXEC_STATE="$_empty_alt"; main_pr_merge o/r 313 2>&1)"; code=$?
+out="$(export ROLE_SCOPE_ALLOW_TESTS=1; export OPENCODE_EXEC_STATE="$_alt_outcomes"; main_pr_merge o/r 313 2>&1)"; code=$?
 set -e
-check "merge-prod-outcomes-default-no-satisfy" "$code" "1"
-case "$out" in *"no ok review outcome"*) check "merge-prod-outcomes-default-no-satisfy-msg" "yes" "yes" ;; *) check "merge-prod-outcomes-default-no-satisfy-msg" "$out" "*no ok review outcome*" ;; esac
-if grep -q "pr merge" "$FAKE_LOG"; then check "merge-prod-outcomes-default-no-merge" "merged" "not-merged"; else check "merge-prod-outcomes-default-no-merge" "yes" "yes"; fi
+check "merge-test-outcomes-alt-found-with-flag" "$code" "0"
+case "$(cat "$FAKE_DIR/edited-body-313")" in
+  *"Reviewer: opencode / plan / opencode-go/claude-haiku-5-5"*) check "merge-test-outcomes-alt-model-stamped" "yes" "yes" ;;
+  *) check "merge-test-outcomes-alt-model-stamped" "$(cat "$FAKE_DIR/edited-body-313")" "*claude-haiku-5-5*" ;;
+esac
+case "$(cat "$FAKE_DIR/edited-body-313")" in
+  *"minimax-m3.1-flash"*) check "merge-test-outcomes-default-model-ignored" "leaked" "ignored" ;;
+  *) check "merge-test-outcomes-default-model-ignored" "yes" "yes" ;;
+esac
 _prod_restore
-rm -rf "$_alt_outcomes" "$_empty_alt" "$_prod_bak"
+rm -rf "$_alt_outcomes" "$_prod_bak"
 rm -rf "$Trole"
 
 rm -rf "$Tstate"

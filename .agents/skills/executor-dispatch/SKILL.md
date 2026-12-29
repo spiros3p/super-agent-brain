@@ -33,7 +33,7 @@ description: >
    <class>` plus dir/remote flags; block on failure.
    Smoke then batch: new scope runs `smoke` first, then the batch with
    `--batch`; the guard requires a `smoke` row for the ticket before batch.
-2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused). Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
+2. **Remote-first preflight**: run `scripts/remote-opencode-exec.sh health` twice (2 attempts x 5s). If it passes, dispatch remote (`run <owner/repo> [ref] --ticket <short> --model <lane-file-.model> -- "<brief>"`); mechanics, lanes, push/PR rules, `--no-push`, session-age cap: `.agents/tools/REMOTE_RUNNER.md` §Dispatch rule + §API contract (exact) + `ROUTING.md` §Lane resolution. Remote passes exact lane-file `.model` as `--model`, never `--agent`; guard requires equality (exit 64 on mismatch/missing). Every remote run carries mandatory main-dir prep (fetch, clean check, safe-attach; refusal = strict final line `SABO_RESULT status=blocked reason=<token>`). HIGH-risk briefs require a verified `--owner-confirmation` GitHub reference (free text refused): the reference must be a comment/issue authored personally by the configured owner (`OWNER_CONFIRM_USER` in `scripts/workspace.conf`, exact case-sensitive login; unset refuses fail-closed) containing the exact phrase `SABO-APPROVE ticket=<ticket> brief-sha256=<hex>` where hex = sha256 over the brief text with trailing newlines removed (orchestrator: `printf '%s' "$(cat brief-file)" | sha256sum`; computed before dispatch, same brief string passed after `--`). The OWNER must post that comment personally — agent-posted comments never satisfy (author != owner), and the orchestrator must never post as the owner; any existing issue/comment without the exact phrase does not count. Reviews stay local. Fall back local only on unreachable/auth failure; never both priority for one ticket. Guard first: `scripts/dispatch-guard.sh --remote --repo <owner/repo> --model <lane-file-.model>`. Local cap (step 3) still holds.
 3. **Queue the ticket + local cap (local resource guard)**:
    default 1 local executor globally, up to `LOCAL_MAX_EXECUTORS` when
    configured (`SABO_LOCAL_WORKERS` env wins); max 1 active task per repo. Enqueue
@@ -94,7 +94,16 @@ description: >
    Brief: anchored `Scope:` line + frozen acceptance criteria per
    `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
    read (reviewer cannot run `git diff`; PR pointer alone useless). Output
-   contract: `.agents/skills/ponytail-review/SKILL.md` §4. Reviewer: external
+   contract: `.agents/skills/ponytail-review/SKILL.md` §4. Verdict marker
+   is machine-read (S2): the brief must include the exact reviewed HEAD
+   (40-hex) plus the marker format instruction, and the review MUST end
+   output with exactly
+   `SABO_RESULT status=approved head=<40hex>` or
+   `SABO_RESULT status=rejected head=<40hex>` as the LAST non-empty line
+   (nothing after it; head = that exact 40-hex HEAD from the brief) — `scripts/opencode-exec.sh`
+   tees capture to `review-output.txt` and refuses to record an outcome
+   (FAIL, rc 1) on missing/malformed/mismatched marker, records
+   `rejected` (rc 0 + WARN, merge refused) on a rejected verdict. Reviewer: external
    chain, different family, skip matching rung (`REVIEW.md` §Reviewer
    selection). Findings → `build` fix work; re-review only if structural. If
    review killed: retry chain, then BLOCKED; never substitute builder. CI green.

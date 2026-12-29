@@ -46,6 +46,9 @@ done
 # Stub executor-mode: always healthy (no real slot probing here).
 cat >"$TMP/scripts/executor-mode.sh" <<'EOF'
 #!/usr/bin/env bash
+if [ -n "${PUMP_MODE_FAIL_FILE:-}" ] && [ -f "$PUMP_MODE_FAIL_FILE" ] && [ "${1:-}" = "ensure-local" ]; then
+  echo "executor-mode stub: ensure-local refused" >&2; exit 1
+fi
 case "${1:-}" in
   ensure-local|stop-local) exit 0 ;;
   *) echo "executor-mode stub: unknown command ${1:-}" >&2; exit 1 ;;
@@ -136,6 +139,30 @@ if [ -n "${PUMP_REFUSE_FILE:-}" ] && [ -f "$PUMP_REFUSE_FILE" ] && [ "${1:-}" = 
   echo "orchestrator-jobs stub: refused (second local)" >&2; exit 64
 fi
 exec bash "$(dirname "${BASH_SOURCE[0]}")/orchestrator-jobs.real.sh" "$@"
+EOF
+# Stub quota-meter (S3 quota refresh): writes a fresh low-percent
+# snapshot to --snapshot FILE; fails (writes nothing) when
+# $QUOTA_METER_FAIL_FILE exists.
+cat >"$TMP/scripts/quota-meter.sh" <<'EOF'
+#!/usr/bin/env bash
+snap=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --snapshot) snap="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "${QUOTA_METER_FAIL_FILE:-}" ] && [ -f "$QUOTA_METER_FAIL_FILE" ]; then
+  echo "quota-meter stub: transport fail" >&2; exit 4
+fi
+[ -n "$snap" ] || { echo "quota-meter stub: no --snapshot path" >&2; exit 4; }
+mkdir -p "$(dirname "$snap")" || exit 4
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '%s\t2026-12-27T00:00:00Z\trolling\t10\t-\tok\n' "$(date +%s)"
+} >"$snap" || exit 4
+exit "${QUOTA_METER_EXIT:-0}"
 EOF
 chmod +x "$TMP/scripts/"*.sh
 
@@ -335,7 +362,10 @@ bash "$Q" enqueue --repo svc-a --ticket rr1 --lane build --task-class build --di
 export PUMP_REFUSE_FILE="$TMP/refuse-record"
 export PUMP_EXEC_PIDFILE="$TMP/rr1.pid"
 : >"$PUMP_REFUSE_FILE"; rm -f "$PUMP_EXEC_PIDFILE"
-PUMP_EXEC_SLEEP=30 expect_pass "pump-record-refused-stops" bash "$PUMP" --root "$TMP" --max 1
+refuse_rc=0
+PUMP_EXEC_SLEEP=30 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-record-refused-stops.err" || refuse_rc=$?
+[ "$refuse_rc" = "1" ] || { echo "NOT OK: pump-record-refused-stops want pump rc1 (got $refuse_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$refuse_rc" = "1" ]; then echo "ok: pump-record-refused-exit1"; PASS=$((PASS+1)); fi
 # The refusal is instant, so the group kill can land before the stub's
 # first line runs; the recorded --pid in the jobs log is the spawned child.
 rr_pid="$(grep -- "--ticket rr1" "$PUMP_JOBS_LOG" | grep -o -- '--pid [0-9]*' | tail -n 1 | awk '{print $2}')"
@@ -352,6 +382,22 @@ rm -f "$PUMP_REFUSE_FILE"
 unset PUMP_REFUSE_FILE PUMP_EXEC_PIDFILE
 expect_pass "pump-post-refusal-drains" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a rr1)" = "done" ] || { echo "NOT OK: rr1 not done after refusal cleared"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 10b. ensure-local failure (S3 infra exit): stub executor-mode refuses
+# ensure-local -> pump requeues the ticket and exits 1; after the stub
+# heals, the next pump drains it done.
+bash "$Q" enqueue --repo svc-a --ticket ef1 --lane build --task-class build --dir "$TMP/svc-a" --brief "ensure-local fail" >/dev/null
+export PUMP_MODE_FAIL_FILE="$TMP/mode-fail"
+: >"$PUMP_MODE_FAIL_FILE"
+ef_rc=0
+bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-ensure-local-fail.err" || ef_rc=$?
+[ "$ef_rc" = "1" ] || { echo "NOT OK: pump-ensure-local-fail want pump rc1 (got $ef_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$ef_rc" = "1" ]; then echo "ok: pump-ensure-local-exit1"; PASS=$((PASS+1)); fi
+[ "$(row_status svc-a ef1)" = "queued" ] || { echo "NOT OK: ef1 not requeued after ensure-local fail (got [$(row_status svc-a ef1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$PUMP_MODE_FAIL_FILE"
+unset PUMP_MODE_FAIL_FILE
+expect_pass "pump-post-ensure-local-drains" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a ef1)" = "done" ] || { echo "NOT OK: ef1 not done after ensure-local healed"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 11. malformed args files block without exec: missing args, blank line.
 bash "$Q" enqueue --repo svc-a --ticket bad1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no args" >/dev/null
@@ -774,6 +820,52 @@ if [ -e "$MARKS/mempar-b.start" ]; then echo "NOT OK: mempar-b spawned despite m
 sed -i '/^# LOCAL_WORKER_RAM_EST_MB=/d' "$TMP/scripts/workspace.conf"
 expect_pass "pump-mem-est-drain-leftover" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-b mempar-b)" = "done" ] || { echo "NOT OK: mempar-b leftover not drained (got [$(row_status svc-b mempar-b)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+
+# 16. Quota snapshot refresh before drain (S3): a stale snapshot is
+# refreshed by the stub meter (snapshot rewritten fresh) before the
+# drain; a failing meter warns and the drain continues fail-open
+# (ticket still finishes, stale snapshot left byte-identical).
+QREF_SNAP="$TMP/quota-refresh.tsv"
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '1\t2026-01-01T00:00:00Z\trolling\t97\t-\tok\n'
+} >"$QREF_SNAP"
+expect_pass "pump-quota-refresh-stale" env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" bash "$PUMP" --root "$TMP"
+if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-refresh-writes-fresh"; PASS=$((PASS+1)); else echo "NOT OK: quota-refresh left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if awk -F'\t' '$4 == 10 { found = 1 } END { exit !found }' "$QREF_SNAP"; then echo "ok: pump-quota-refresh-stub-row"; PASS=$((PASS+1)); else echo "NOT OK: refreshed snapshot lacks stub meter row"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '1\t2026-01-01T00:00:00Z\trolling\t97\t-\tok\n'
+} >"$QREF_SNAP"
+QREF_BEFORE="$(sha256sum "$QREF_SNAP" | cut -d' ' -f1)"
+export QUOTA_METER_FAIL_FILE="$TMP/quota-meter-fail"
+: >"$QUOTA_METER_FAIL_FILE"
+bash "$Q" enqueue --repo svc-a --ticket qref1 --lane build --task-class build --dir "$TMP/svc-a" --brief "meter fail continues" >/dev/null
+qref_rc=0
+env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" bash "$PUMP" --root "$TMP" --max 1 >"$TMP/pump-quota-meter-fail.out" 2>"$TMP/pump-quota-meter-fail.err" || qref_rc=$?
+[ "$qref_rc" = "0" ] || { echo "NOT OK: pump-quota-meter-fail want rc0 fail-open (got $qref_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$qref_rc" = "0" ] && grep -qF "WARN" "$TMP/pump-quota-meter-fail.err"; then echo "ok: pump-quota-meter-fail-continues"; PASS=$((PASS+1)); else echo "NOT OK: meter-fail continue lacked rc0+WARN:"; cat "$TMP/pump-quota-meter-fail.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+[ "$(row_status svc-a qref1)" = "done" ] || { echo "NOT OK: qref1 should drain done despite meter fail (got [$(row_status svc-a qref1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+QREF_AFTER="$(sha256sum "$QREF_SNAP" | cut -d' ' -f1)"
+[ "$QREF_AFTER" = "$QREF_BEFORE" ] || { echo "NOT OK: failing meter must leave stale snapshot byte-identical"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$QUOTA_METER_FAIL_FILE"
+unset QUOTA_METER_FAIL_FILE
+
+# 16b. Meter exits 2 (>=80%) / 3 (>=95%) AFTER writing the snapshot are
+# success: snapshot fresh, and NO 'refresh failed' warning.
+for qcode in 2 3; do
+  {
+    printf '# quota-snapshot\t1\n'
+    printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+    printf '1\t2026-01-01T00:00:00Z\trolling\t97\t-\tok\n'
+  } >"$QREF_SNAP"
+  qref_rc=0
+  env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" QUOTA_METER_EXIT="$qcode" bash "$PUMP" --root "$TMP" >"$TMP/pump-quota-exit$qcode.out" 2>"$TMP/pump-quota-exit$qcode.err" || qref_rc=$?
+  if [ "$qref_rc" = "0" ] && ! grep -qF "refresh failed" "$TMP/pump-quota-exit$qcode.err"; then echo "ok: pump-quota-exit$qcode-no-refresh-failed-warning"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode want rc0 + no 'refresh failed' warning (rc=$qref_rc):"; cat "$TMP/pump-quota-exit$qcode.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+  if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-exit$qcode-snapshot-fresh"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+done
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

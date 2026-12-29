@@ -263,6 +263,21 @@ cmd_run() {
   full_prompt="$(remote_task_prompt_of "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$prompt")" || exit 64
   full_prompt="$full_prompt
 Work only in this main checkout directory. Do not stage, commit, or push; leave changes uncommitted (the wrapper scripted-pushes post-session)."
+  # S4 owner-confirmation binding (scripts/owner-confirm.sh header):
+  # hash the brief text with ALL trailing newlines stripped ($prompt,
+  # before the lane header in $full_prompt) once; every later
+  # check_prompt_risk in this run -- raw prompt, header-augmented
+  # prompt, fixed internal prompts -- verifies against this same
+  # ticket+hash binding.
+  REMOTE_CONFIRM_TICKET="$ticket_flag"
+  REMOTE_CONFIRM_BRIEF_SHA256=""
+  if [ -n "$REMOTE_OWNER_CONFIRMATION" ]; then
+    command -v sha256sum >/dev/null 2>&1 || { echo "remote-opencode-exec: cannot compute brief sha256 (sha256sum missing) for --owner-confirmation ticket $ticket_flag" >&2; exit 64; }
+    local _h_in="$prompt"
+    while [[ $_h_in == *$'\n' ]]; do _h_in="${_h_in::-1}"; done
+    REMOTE_CONFIRM_BRIEF_SHA256="$(printf '%s' "$_h_in" | sha256sum | awk '{print $1}')"
+    [[ "$REMOTE_CONFIRM_BRIEF_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "remote-opencode-exec: cannot compute brief sha256 for --owner-confirmation ticket $ticket_flag; refusing" >&2; exit 64; }
+  fi
   check_prompt_for_secrets "$prompt" || exit 64
   check_prompt_risk "$prompt" || exit 64
   check_prompt_for_secrets "$full_prompt" || exit 64
@@ -340,6 +355,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   [ -n "$summary" ] || summary="$ticket_flag"
   push_msg="$(close_lock_fds_in_child; do_push_commit "$dir" "$ticket_flag" "$lane" "$model" "$variant" "$summary")" || {
     local push_code=$?
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 ""
     if [ "$push_code" -eq 2 ]; then
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason blocked)"
     else
@@ -354,6 +370,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
   # marker line (prose ignored); any marker sha is OPTIONAL and IGNORED.
   if ! parsed_push="$(close_lock_fds_in_child; require_final_result "$push_msg" "$ticket_flag" "$LAST_PUSH_SID")"; then
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 ""
     return 1
   fi
   pstatus_push="$(result_value_of "$parsed_push" status || true)"
@@ -367,6 +384,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     printf '%s\n' "$push_msg" >&2
     echo "remote-opencode-exec: BLOCKED push (session $LAST_PUSH_SID, reason=$(result_value_of "$parsed_push" reason || true))" >&2
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 ""
     return 1
   fi
   # Wrapper branch-name enforcement (not just the prompt text): the
@@ -376,6 +394,7 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     printf '%s\n' "$push_msg" >&2
     echo "remote-opencode-exec: BLOCKED push (wrong branch in finish reply, session $LAST_PUSH_SID)" >&2
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 ""
     return 1
   fi
   # Scripted push in the local clone (audit-p0 G7). The pushed sha comes
@@ -391,6 +410,10 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     sc_out="$(close_lock_fds_in_child; scripted_remote_push "$clone_dir" "$branch" "$ticket_flag" "$(close_lock_fds_in_child; scripted_commit_message_of "$lane" "$ticket_flag")")" || sc_rc=$?
   fi
   push_sha="$sc_out"
+  # Blocked/push-fail outcome head: local clone HEAD when readable locally
+  # (empty otherwise; push-fail prefers the helper-printed local sha).
+  local clone_head=""
+  clone_head="$(close_lock_fds_in_child; git -C "$clone_dir" rev-parse HEAD 2>/dev/null || true)"
   case "$sc_rc" in
     0) ;;
     10)
@@ -402,20 +425,24 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
       printf '%s\n' "$push_msg" >&2
       echo "remote-opencode-exec: BLOCKED push (credential-blocked, session $LAST_PUSH_SID, clone $clone_dir; a range-scan block leaves its local commit unpushed in the clone); session reply preserved above and in log" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "$clone_head"
       return 1 ;;
     22)
       printf '%s\n' "$push_msg" >&2
       echo "remote-opencode-exec: BLOCKED push (wrong branch, scripted commit refused branch in clone $clone_dir, session $LAST_PUSH_SID)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "$clone_head"
       return 1 ;;
     23)
       echo "remote-opencode-exec: ERROR push failed (session $LAST_PUSH_SID): local commit ${push_sha:-unknown} on $branch in $clone_dir exists and is not pushed" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "push-failed ${push_sha:-unknown}")"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "${push_sha:-$clone_head}"
       return 1 ;;
     *)
       printf '%s\n' "$push_msg" >&2
       echo "remote-opencode-exec: ERROR scripted push failed (exit $sc_rc, session $LAST_PUSH_SID, clone $clone_dir)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "${push_sha:-$clone_head}"
       return 1 ;;
   esac
   # Remote verification: the scripted pushed SHA must equal
@@ -424,15 +451,20 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     printf '%s\n' "$push_msg" >&2
     echo "remote-opencode-exec: BLOCKED push (remote ref mismatch for $branch sha $push_sha, session $LAST_PUSH_SID)" >&2
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 "${push_sha:-$clone_head}"
     return 1
   fi
+  # Push verified against the remote ref, but no terminal outcome row
+  # yet: rc=0 is appended only after a non-empty PR URL is confirmed
+  # below; every post-push failure exit appends rc=1 (head=push_sha)
+  # first, so exactly one terminal outcome row lands per run.
   pr_base="dev"
-  pr_base_check "$pr_base" || exit 64
+  pr_base_check "$pr_base" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
   pr_head="$branch"
   pr_title="$(close_lock_fds_in_child; push_title_of "$lane" "$ticket_flag" "$summary")"
   pr_body="Remote $lane build for ticket $ticket_flag (session $sid, finish session $LAST_PUSH_SID; scripted push by wrapper). Branch $branch SHA $push_sha."
-  check_prompt_for_secrets "$pr_title $pr_body" || exit 64
-  check_prompt_risk "$pr_title $pr_body" || exit 64
+  check_prompt_for_secrets "$pr_title $pr_body" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
+  check_prompt_risk "$pr_title $pr_body" || { log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"; exit 64; }
   pr_url="$(close_lock_fds_in_child; pr_url_for_head "$repo" "$pr_head" 2>/dev/null || true)"
   if [ -z "$pr_url" ]; then
     local pr_code=0
@@ -440,14 +472,19 @@ Work only in this main checkout directory. Do not stage, commit, or push; leave 
     if [ "$pr_code" -ne 0 ]; then
       echo "remote-opencode-exec: PR creation failed for $pr_head (pr-create exit $pr_code)" >&2
       log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+      log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"
       return 1
     fi
   fi
   if [ -z "$pr_url" ]; then
     echo "remote-opencode-exec: BLOCKED push (PR creation failed for $pr_head)" >&2
     log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason push-blocked)"
+    log_outcome "$ticket_flag" "$lane" "$repo" 1 "$push_sha"
     return 1
   fi
+  # Non-empty PR URL confirmed (reused or just created): the single
+  # terminal rc=0 outcome row (head = pushed sha) — governor evidence.
+  log_outcome "$ticket_flag" "$lane" "$repo" 0 "$push_sha"
   printf 'branch %s sha %s\nPR %s\n' "$branch" "$push_sha" "$pr_url"
   log_dispatch "$lane" "$agent" "$model" "$variant" "$header_ticket" "$task_class" "$(remote_run_reason "pushed $push_sha $pr_url")"
   write_last_run "$header_ticket" "$LAST_PUSH_SID" "$lane" "$agent" "$model" "$variant" "$dir" "$task_class"

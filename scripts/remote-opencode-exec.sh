@@ -91,7 +91,7 @@ usage() {
   cat <<'EOF'
 usage:
   remote-opencode-exec.sh health
-  remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name] [--owner-confirmation <reference>]
+  remote-opencode-exec.sh fetch <owner/repo> [ref] --model provider/id [--variant name]
   remote-opencode-exec.sh run <owner/repo> [ref] --ticket <short> --model provider/id [--variant name] [--no-push] [--owner-confirmation <reference>] (--prompt <text> | -- <text>)
   remote-opencode-exec.sh review-handoff <session-id> <directory>
 

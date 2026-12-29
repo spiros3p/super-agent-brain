@@ -12,7 +12,7 @@
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
 - **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
-  - Review, planning, decision, audit lanes use built-in `plan` agent (edit and bash denied).
+  - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `opencode-exec.sh` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question + webfetch/websearch allowed, so reviewers navigate via the brief's diff/file list; post-run HEAD/content-digest integrity check (tracked diff + untracked contents) fails a plan run that changed the checkout; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
   - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both stay local (never remote).
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
@@ -43,6 +43,8 @@
 ## Verified-minimal profile
 
 Definition: every routing-table lane resolves to the dsh orchestrator model `opencode-go/deepseek-v4.1-flash` (high); fallback chains unchanged per lane (Fallback 1 / queue in the routing table above). Smoke lane is the exception — stays free-Zen `opencode/deepseek-v4.1-flash-free`, covered by the network probe, not the minimal profile. Use for new clones / endpoint verification; richer per-lane routing above stays default. Orchestrator loop already defaults to this model, so the profile lists the opencode lanes only. Opt-in endpoint probe (manual, unauthenticated; any HTTP status = reachable; unset = offline, unchanged): `ALLOW_NETWORK=1 bash scripts/check-model-routing.sh`. Probe endpoints and overrides live in that checker.
+
+This profile maps every lane (including review) to one model and is therefore NOT cross-family-diversity-compliant — endpoint-verification profile only; shipped defaults (routing table) remain the diversity-checked configuration.
 
 | Lane | Minimal model |
 |---|---|

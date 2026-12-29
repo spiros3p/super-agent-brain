@@ -7,6 +7,9 @@
 HERE="$(dirname "$0")"
 # shellcheck disable=SC1091
 source "$HERE/tests/remote-harness.sh"
+# Isolate dispatch-outcomes.tsv (log_outcome) from the real state dir;
+# suites that assert on state files export their own temp dir locally.
+OPENCODE_EXEC_STATE="$(mktemp -d)"; export OPENCODE_EXEC_STATE
 
 # 31. Remote build main-dir flow: branch naming, ref default, fixed prompt,
 # path parse + verify. All offline (no runner contact).
@@ -861,9 +864,9 @@ g7_setup() { # <root>
   git -C "$G7_CLONE" push -q -u origin main
   git -C "$G7_CLONE" checkout -qb opencode/t1
 }
-g7_run() { # <state-dir> <marker> ; prints cmd_run exit code
+g7_run() { # <state-dir> <marker> [scripted-push-rc] [pr-create-rc] ; prints cmd_run exit code
   (
-    export RUN_WT_STATE="$1" G7_MARKER="$2"
+    export RUN_WT_STATE="$1" G7_MARKER="$2" OPENCODE_EXEC_STATE="$1"
     export OPENCODE_REMOTE_LOCAL_CLONE_DIR="$G7_CLONE"
     acquire_repo_lock() { return 0; }
     load_password() { return 0; }
@@ -891,7 +894,11 @@ g7_run() { # <state-dir> <marker> ; prints cmd_run exit code
     remote_sha_of() { git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || printf ''; }
     pr_url_for_head() { printf ''; }
     mkdir -p "$RUN_WT_STATE/bin"
-    printf '#!/usr/bin/env bash\nprintf "https://github.com/owner/repo/pull/999"\n' >"$RUN_WT_STATE/bin/pr-create.sh"
+    if [ "${4:-0}" != "0" ]; then
+      printf '#!/usr/bin/env bash\nexit %s\n' "$4" >"$RUN_WT_STATE/bin/pr-create.sh"
+    else
+      printf '#!/usr/bin/env bash\nprintf "https://github.com/owner/repo/pull/999"\n' >"$RUN_WT_STATE/bin/pr-create.sh"
+    fi
     chmod +x "$RUN_WT_STATE/bin/pr-create.sh"
     SCRIPT_DIR="$RUN_WT_STATE/bin" cmd_run "owner/repo" --ticket t1 --model opencode-go/minimax-m3.1-flash -- "do the thing" >"$RUN_WT_STATE/out.txt" 2>&1
     printf '%s' "$?" >"$RUN_WT_STATE/code.txt"
@@ -914,6 +921,14 @@ case "$(cat "$g7_state1/reason.txt")" in
   *"$_g7_tip1"*pull/999*) check "g7-nosha-logs-tip-and-pr" "yes" "yes" ;;
   *) check "g7-nosha-logs-tip-and-pr" "$(cat "$g7_state1/reason.txt")" "*tip*pr*" ;;
 esac
+# S2 remote outcome: pushed+verified success appends rc=0 row
+# (repo=owner/repo, head=pushed sha), parseable by awk columns.
+check "g7-nosha-outcome-rc0-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t {print $5","$6","$7}' "$g7_state1/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "owner/repo,0,$_g7_tip1"
+check "g7-nosha-outcome-single-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t {n++} END {print n+0}' "$g7_state1/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "1"
 rm -rf "$g7_root1" "$g7_state1"
 # Case 2: stale sha field in marker is ignored (real tip verified).
 g7_root2="$(mktemp -d)"; g7_setup "$g7_root2"
@@ -946,6 +961,13 @@ if git --git-dir="$G7_BARE" rev-parse --verify --quiet refs/heads/opencode/t1 >/
 check "g7-cred-nothing-pushed" "$_g7_pushed" "no"
 if git -C "$G7_CLONE" diff --cached --quiet; then _g7_staged=clean; else _g7_staged=staged; fi
 check "g7-cred-unstaged-restored" "$_g7_staged" "clean"
+# S2 remote outcome (blocked choice: rc=1 row, never an rc=0 row).
+check "g7-cred-outcome-rc1-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t {print $6}' "$g7_state3/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "1"
+check "g7-cred-outcome-no-rc0-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t && $6=="0" {n++} END {print n+0}' "$g7_state3/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "0"
 rm -rf "$g7_root3" "$g7_state3"
 
 # Case 4: stubbed helper outcomes (scripted_remote_push seam): 10 maps
@@ -973,6 +995,9 @@ for _g7_sc in 10 22 23 24; do
       check "g7-stub23-exit-one" "$_g7_sc_code" "1"
       case "$_g7_sc_out" in *"ERROR push failed"*"abcdef0123456789abcdef0123456789abcdef01"*) check "g7-stub23-message" "yes" "yes" ;; *) check "g7-stub23-message" "$_g7_sc_out" "*push failed*sha*" ;; esac
       case "$_g7_sc_reason" in *"push-failed abcdef0123456789abcdef0123456789abcdef01"*) check "g7-stub23-reason" "yes" "yes" ;; *) check "g7-stub23-reason" "$_g7_sc_reason" "*push-failed*" ;; esac
+      check "g7-stub23-outcome-rc1-row" \
+        "$(awk -F'\t' -v t="t1" '$3==t {print $6","$7}' "$g7_state_sc/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+        "1,abcdef0123456789abcdef0123456789abcdef01"
       ;;
     24)
       check "g7-stub24-exit-one" "$_g7_sc_code" "1"
@@ -982,5 +1007,25 @@ for _g7_sc in 10 22 23 24; do
   esac
   rm -rf "$g7_root_sc" "$g7_state_sc"
 done
+
+# Case 5: pr-create fails (exit 7) AFTER a verified push -> wrapper
+# nonzero, exactly one terminal outcome row rc=1 head=pushed sha,
+# NO rc=0 row (rc=0 only after a non-empty PR URL is confirmed).
+g7_root5="$(mktemp -d)"; g7_setup "$g7_root5"
+printf 'work5\n' >>"$G7_CLONE/file.txt"
+g7_state5="$(mktemp -d)"
+set +e; g7_run "$g7_state5" "$(printf 'did work\nSABO_RESULT status=done branch=opencode/t1')" "" 7; set -e
+_g7_tip5="$(git --git-dir="$G7_BARE" rev-parse refs/heads/opencode/t1 2>/dev/null || true)"
+check "g7-prfail-exit-one" "$(cat "$g7_state5/code.txt")" "1"
+check "g7-prfail-outcome-rc1-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t {print $6","$7}' "$g7_state5/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "1,$_g7_tip5"
+check "g7-prfail-outcome-no-rc0-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t && $6=="0" {n++} END {print n+0}' "$g7_state5/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "0"
+check "g7-prfail-outcome-single-row" \
+  "$(awk -F'\t' -v t="t1" '$3==t {n++} END {print n+0}' "$g7_state5/dispatch-outcomes.tsv" 2>/dev/null || true)" \
+  "1"
+rm -rf "$g7_root5" "$g7_state5"
 
 remote_test_finish
