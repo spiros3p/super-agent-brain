@@ -96,7 +96,8 @@ description: >
     `.opencode-exec/sessions/<queue_slug(repo)>__<role>/` (0700, auth symlink
     refreshed per dispatch); smoke stays ephemeral; an explicit `--session-id`
     wins over the generated id; last-run records `session=ses_... created` vs
-    `continued` — delete the role dir to reset (next dispatch recreates it).
+    `continued` for the generated id (explicit `--session-id` records
+    `session=<id> explicit` only) — delete the role dir to reset (next dispatch recreates it).
     It runs the built-in `build` agent with `--auto`.
     Track the job id; never block the loop polling it. Do not use `dsh-exec.sh`.
     Do not start `opencode-web`. Never touch `code-server`. Queued tickets
@@ -115,7 +116,7 @@ description: >
     Like build, review sessions persist per (repo x review) — `review-fallback`
     shares the review session; continuity across rounds/tickets is intentional
     (ADR-015, mitigated by the head-bound verdict marker + per-run S1 digest);
-    delete `.opencode-exec/sessions/<repo>__review/` to reset.
+    delete `.opencode-exec/sessions/<queue_slug(repo)>__review/` to reset.
    Brief: anchored `Scope:` line + frozen acceptance criteria per
    `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
    read (reviewer cannot run `git diff`; PR pointer alone useless). Output

@@ -72,6 +72,7 @@ ROLE=""
 ROLE_DIR=""
 ROLE_SESSION_ID=""
 SESSION_CREATED=0
+EFFECTIVE_SESSION_ID=""
 TITLE=""
 ARCHITECT_REASON=""
 OWNER_CONFIRMATION=""
@@ -94,7 +95,7 @@ options:
   --variant <name>        override the lane variant
   --session-id <id>       resume an existing opencode session (wins over
                           the generated per-(repo x role) session id)
-  --title <text>          session title
+  --title <text>          session title (smoke lane only)
   --architect-reason <text> required for --lane architect or any resolved
                           model matching a flagship pattern in
                           routing.json flagship_models (any lane):
@@ -469,6 +470,15 @@ TASK="$*"
 [ -n "$DIR" ] || die "--dir is required"
 [ -n "$TASK" ] || die "task is required (use -- before the brief)"
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || die "ticket must be kebab-case, dots allowed for versions: $TICKET"
+# 'sessions' is the role-session state root ($STATE_ROOT/sessions/<role>...):
+# as a ticket it would collide with that root and the transcript sweep
+# would descend into role dirs. Refuse fail-closed before any state setup.
+[ "$TICKET" = "sessions" ] && die "ticket name sessions is reserved for role-session state root"
+# --title is smoke-only: persistent lanes continue via --session (explicit
+# --session-id or the generated per-(repo x role) id), never a fresh title.
+if [ -n "$TITLE" ] && [ "$LANE" != "smoke" ]; then
+  die "--title is smoke-only (persistent lanes use --session)"
+fi
 _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
@@ -820,7 +830,16 @@ else
   ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
   MODEL_STATE="$ROLE_DIR"
-  [ -e "$ROLE_DIR/session-created" ] || SESSION_CREATED=1
+  [ -f "$ROLE_DIR/session-created" ] || SESSION_CREATED=1
+fi
+# Effective session id (single source for the last-run header, the spawn
+# --session arg, and the post-run NOTE): explicit --session-id wins, else
+# the generated per-(repo x role) id; empty only for smoke without an
+# explicit id (header records '-', spawn uses --title).
+if [ -n "$SESSION_ID" ]; then
+  EFFECTIVE_SESSION_ID="$SESSION_ID"
+elif [ "$LANE" != "smoke" ]; then
+  EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
 fi
 mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # 0700 session storage at rest (audit-p0 A1): tighten the per-ticket dir,
@@ -830,13 +849,12 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
-# Session-creation marker (R3): a fresh role dir records session-created
-# pre-spawn; the post-run last-run NOTE reads created vs continued from
-# SESSION_CREATED. A marker write failure warns only (outcome unchanged).
-if [ "$SESSION_CREATED" = "1" ]; then
-  : >"$ROLE_DIR/session-created" 2>/dev/null \
-    || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
-fi
+# Session-creation marker (R3): written immediately before spawn (below,
+# after the plan snapshot and all pre-spawn checks) so a pre-spawn failure
+# never leaves a false marker claiming this run created the session. The
+# post-run last-run NOTE reads created vs continued from SESSION_CREATED
+# (re-derived at write time); a write failure warns only, outcome unchanged,
+# and the note still treats the run as created.
 
 export XDG_DATA_HOME="$MODEL_STATE/data"
 export XDG_STATE_HOME="$MODEL_STATE/state"
@@ -864,7 +882,7 @@ OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"
 export OPENCODE_ORCHESTRATOR_VARIANT
 
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
-  "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
+  "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${EFFECTIVE_SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
   | secret_redact_all >"$STATE/last-run.txt"
 printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
 if [ -n "$OWNER_CONFIRMATION" ]; then
@@ -902,14 +920,12 @@ else
   args=(run --standalone --agent "$AGENT" -m "$MODEL")
 fi
 [ "$AUTO" = "1" ] && args+=(--auto)
-if [ -n "$SESSION_ID" ]; then
-  # Explicit --session-id wins over the generated role session (R3).
-  args+=(--session "$SESSION_ID")
-elif [ "$LANE" != "smoke" ]; then
-  # Persistent role session (R3): deterministic id, continues across
-  # tickets in the role-dir model DB; --title path is smoke-only now.
-  args+=(--session "$ROLE_SESSION_ID")
+if [ -n "$EFFECTIVE_SESSION_ID" ]; then
+  # Explicit --session-id wins over the generated role session (R3); the
+  # effective id is the single source computed at state setup.
+  args+=(--session "$EFFECTIVE_SESSION_ID")
 else
+  # Smoke only (validated above): ephemeral per-ticket session via --title.
   args+=(--title "$TITLE")
 fi
 args+=("$TASK")
@@ -1045,6 +1061,21 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     REVIEW_CAPTURE_FILE=""
   fi
 fi
+# Session-creation marker (R3): immediately before spawn, after the plan
+# snapshot and all pre-spawn checks, so earlier failures (dirty tree,
+# snapshot failure, ...) leave no false marker. Re-derived here: a regular
+# marker file means the role session was already created by an earlier run
+# (continued); anything else is treated as created by this run. A write
+# failure warns only (outcome unchanged) and still counts as created.
+if [ "$LANE" != "smoke" ]; then
+  if [ -f "$ROLE_DIR/session-created" ]; then
+    SESSION_CREATED=0
+  else
+    SESSION_CREATED=1
+    : >"$ROLE_DIR/session-created" 2>/dev/null \
+      || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
+  fi
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
@@ -1086,15 +1117,20 @@ if [ -n "${RUNTIME_FACTS:-}" ]; then
   printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append runtime facts to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
-# Session-creation NOTE (R3): append created/continued for the effective
-# session id (explicit --session-id wins, else the generated role id) —
-# same redacted append pattern as runtime facts; failure warns only and
-# never changes the dispatch outcome/rc. Smoke has no persistent session.
+# Session-creation NOTE (R3): append the note for the effective session
+# id — generated id: created/continued by the marker; explicit
+# --session-id: 'explicit' only (no created/continued claim). Same
+# redacted append pattern as runtime facts; failure warns only and never
+# changes the dispatch outcome/rc. Smoke has no persistent session: no note.
 if [ "$LANE" != "smoke" ]; then
-  _session_note_id="${SESSION_ID:-$ROLE_SESSION_ID}"
-  _session_note_word="continued"
-  [ "$SESSION_CREATED" = "1" ] && _session_note_word="created"
-  printf 'session=%s %s\n' "$_session_note_id" "$_session_note_word" \
+  if [ -n "$SESSION_ID" ]; then
+    _session_note_word="explicit"
+  elif [ "$SESSION_CREATED" = "1" ]; then
+    _session_note_word="created"
+  else
+    _session_note_word="continued"
+  fi
+  printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" \
     | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
