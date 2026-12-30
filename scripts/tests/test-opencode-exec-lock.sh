@@ -34,6 +34,7 @@ cp "$HERE/queue-lib.sh" "$ROOT/scripts/queue-lib.sh"
 cp "$HERE/exec-facts.sh" "$ROOT/scripts/exec-facts.sh"
 cp "$HERE/exec-sync.sh" "$ROOT/scripts/exec-sync.sh"
 cp "$HERE/exec-outcome.sh" "$ROOT/scripts/exec-outcome.sh"
+cp "$HERE/exec-spawn.sh" "$ROOT/scripts/exec-spawn.sh"
 chmod +x "$ROOT/scripts/"*.sh
 cp "$REAL_ROOT/opencode/models/build.json" "$ROOT/opencode/models/build.json"
 printf '# WORKSPACE_SLUG=test-workspace\nother-repo|git@example.com:org/other-repo.git\n' >"$ROOT/scripts/workspace.conf"
