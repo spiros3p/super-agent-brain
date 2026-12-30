@@ -656,6 +656,8 @@ dirty_lines() {
   printf '%s' "$_out"
 }
 
+# run_brief_gates: secret/fence/trust + risk lints (globals: TASK TRUST_BLOCK CHECK_SECRETS BRIEF_FENCE CHECK_RISK)
+run_brief_gates() {
 # Pre-exec gates BEFORE fetch/branch-attach: secret scan, risk gate,
 # preflight, and auth check need only the brief/flags, so any refusal here
 # leaves the checkout on its start branch (no ticket branch attached yet).
@@ -695,6 +697,10 @@ CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
 if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
   die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
 fi
+return 0
+}
+
+run_brief_gates
 # Owner/repo from the dispatch dir origin URL (https or ssh form; a
 # local-path remote contributes its owner/repo tail). Empty when
 # underivable.
@@ -718,6 +724,8 @@ dispatch_repo_of() { # <dir>
     printf '%s' "$_r"
   fi
 }
+# run_approval_gates: approval verify + risk classify + preflight (globals: OWNER_CONFIRMATION BRIEF_SHA256 _confirm_head _confirm_key RISK_LEVEL RISK_OUT)
+run_approval_gates() {
 # Verify-always: a supplied --owner-confirmation (any risk level) must be
 # a verified GitHub reference for the dispatch-dir repo before launch;
 # free text and unverifiable references die 64 here. ADR-017: the
@@ -770,7 +778,13 @@ if [ "$PREFLIGHT" = "1" ]; then
 fi
 
 [ -r "$AUTH_FILE" ] || die "cannot read $AUTH_FILE"
+return 0
+}
 
+run_approval_gates
+
+# sync_and_attach: fetch + base resolution (globals: BRANCH BASE BASE_REF START_BRANCH)
+sync_and_attach() {
 # Sync + safe-attach (ADR-009): the main checkout is the executor seat.
 # Fetch, require a clean tree, then attach branch opencode/<ticket> without
 # ever moving it (-B is forbidden): on the right branch proceed; existing
@@ -799,6 +813,10 @@ BASE_HEAD_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEA
 if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BASE" >/dev/null; then
   die "refusing dispatch in $REAL_DIR: base branch origin/$BASE does not exist (origin/HEAD=${BASE_HEAD_REF:-unknown} BASE=$BASE); report the wrong default branch and fix it before dispatch"
 fi
+return 0
+}
+
+sync_and_attach
 # Recorded-base guard (incident 2026-11-24): a merge-base ancestry check
 # false-refuses a merely-behind branch (base advanced after the cut), then
 # lies that the merge-base is not on origin/<base>. Track the base instead:
@@ -846,6 +864,8 @@ restore_on_preexec_fail() {
     git -C "$REAL_DIR" branch -D "$BRANCH" >/dev/null 2>&1 || true
   fi
 }
+# attach_branch: safe-attach + pre-exec trap arms (globals: BRANCH_CREATED START_BRANCH CURRENT_BRANCH)
+attach_branch() {
 if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
   check_branch_base "$BRANCH"
   trap restore_on_preexec_fail EXIT
@@ -862,7 +882,13 @@ else
   git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
+return 0
+}
 
+attach_branch
+
+# setup_run_state: task assembly + run state + dispatch log row (globals: TASK STATE MODEL_STATE ROLE_DIR EFFECTIVE_SESSION_ID LOG_FILE)
+setup_run_state() {
 # Brief backstop: the wrapper already synced. The footer is agent-aware:
 # build executors leave changes UNCOMMITTED (the wrapper stages/scans/
 # commits/pushes post-session via scripted-commit.sh, audit-p0 G7);
@@ -984,7 +1010,13 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
 ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
 ledger_lock_release
+return 0
+}
 
+setup_run_state
+
+# build_spawn_args: spawn argv assembly (globals: args TASK)
+build_spawn_args() {
 if [ -n "$VARIANT" ]; then
   args=(run --standalone --agent "$AGENT" -m "${MODEL}#${VARIANT}")
 else
@@ -1000,6 +1032,10 @@ else
   args+=(--title "$TITLE")
 fi
 args+=("$TASK")
+return 0
+}
+
+build_spawn_args
 
 cd "$REAL_DIR"
 # Plan-lane lockdown (sonnet-phase1 S1): content-aware snapshot after the
@@ -1078,6 +1114,8 @@ plan_snapshot_digest() {
   printf 'HEAD %s\nDIFF %s\nUNTRACKED\n%s' "$_head" "$_diff_hash" "$_out" \
     | sha256sum 2>/dev/null | awk '{print $1}'
 }
+# spawn_executor: snapshot/capture/consume/spawn (globals: rc spawn_rc REVIEW_WIN_START REVIEW_WIN_END REVIEW_PRE_MAX SESSION_CREATED)
+spawn_executor() {
 # Snapshot BEFORE `trap - EXIT` is cleared: a snapshot failure dies here
 # (exit 64) while the pre-exec EXIT trap is still armed, so the trap
 # restores the start/base branch and deletes a branch this run created --
@@ -1201,6 +1239,10 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
   case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
 fi
+return 0
+}
+
+spawn_executor
 # Post-run integrity for plan lanes (S1, item 3): before the review
 # outcome-row block and the restore flow; a moved HEAD or changed
 # content digest (tracked diff and/or pre-existing untracked contents)
@@ -1255,6 +1297,8 @@ if [ "$LANE" != "smoke" ]; then
     | secret_redact_all >>"$STATE/last-run.txt" \
     || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
+# record_review_verdict: marker parse + outcome append (globals: rc _outcome_sha _marker_class)
+record_review_verdict() {
 # Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6; S2 marker):
 # after the S1 integrity check above, a review-lane run
 # (lane review|review-fallback, agent plan) must end its captured output
@@ -1331,6 +1375,12 @@ case "$LANE" in
     fi
     ;;
 esac
+return 0
+}
+
+record_review_verdict
+# record_as_run_review: as-run record + delivery receipt (globals: _outcome_sha)
+record_as_run_review() {
 # As-run reviewer model evidence (deerflow-port S3): after the marker
 # outcome block, record which model actually served this review session
 # into $STATE_ROOT/review-model-checks.tsv (latest-wins sidecar; the
@@ -1366,6 +1416,12 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
     echo "opencode-exec: WARN: delivery-receipt.sh missing at $_receipt_bin; receipt not built for ticket $TICKET" >&2
   fi
 fi
+return 0
+}
+
+record_as_run_review
+# run_scripted_commit: scripted stage/scan/commit/push invocation (globals: rc _scripted_exit _credential_blocked)
+run_scripted_commit() {
 # Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
 # with exec rc==0 leave changes uncommitted; the wrapper now stages,
 # credential-scans, commits with the deterministic template, and pushes
@@ -1425,6 +1481,10 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     esac
   fi
 fi
+return 0
+}
+
+run_scripted_commit
 # Per-run outcomes (S2, ALL lanes): capture HEAD HERE (pre-restore var,
 # after any scripted commit so a build row binds the committed head) and
 # append the row at the FINAL exit points below with the FINAL wrapper
@@ -1446,6 +1506,8 @@ write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
   fi
   return 0
 }
+# restore_and_finish: restore pre-dispatch branch (globals: RESTORE_BRANCH _restored_current _restored_dirty _dirty_status_rc)
+restore_and_finish() {
 # Restore the pre-dispatch branch (falling back to BASE) whenever the tree
 # is clean and the checkout is not already there — even if the agent
 # switched branches cleanly — so runs never strand the main checkout.
@@ -1467,6 +1529,10 @@ fi
 # is preserved exactly in every branch below (ledger/ticket/stash
 # failures warn only). The platform-root ATTENTION/RISK-LOG exemption
 # already ran inside dirty_lines, so exempt-only dirt never stashes.
+return 0
+}
+
+restore_and_finish
 dirty_finish_ticket_file() { # <stash_ref> <summary> <action>
   local _f
   _f="$STATE_ROOT/tickets/$(queue_slug "${REPO_LOG:-platform}")__$TICKET-dirty-finish.md"
@@ -1505,6 +1571,8 @@ dirty_finish_ticket() { # <stash_ref>
       || echo "opencode-exec: WARN: dirty-finish ticket file failed for ticket $TICKET; executor exit preserved" >&2
   fi
 }
+# finalize_run: dirty-finish + final outcome/exit (globals: rc _scripted_exit _final_rc)
+finalize_run() {
 if [ -n "$_restored_dirty" ]; then
   _df_ts="$(date +%s)"
   _df_iso="$(date -u -d "@$_df_ts" +%FT%TZ 2>/dev/null || date -u +%FT%TZ)"
@@ -1580,3 +1648,7 @@ else
 fi
 write_dispatch_outcome "$_final_rc"
 exit "$_final_rc"
+return 0
+}
+
+finalize_run
