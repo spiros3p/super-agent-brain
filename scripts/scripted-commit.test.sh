@@ -408,7 +408,7 @@ spath_case() { # <name> <path> <content> <want-rc>: sets R
   check "spath-$1-rc$4" "$rc" "$4"
   if [ "$4" = "21" ]; then
     check "spath-$1-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-    grep -qF "credential-blocked path" "$TMP/$1.err" && ok "spath-$1-named" || bad "spath-$1-named"
+    { grep -qF "credential-blocked path" "$TMP/$1.err" || grep -qF "BLOCKED-JUNK-PATH" "$TMP/$1.err"; } && ok "spath-$1-named" || bad "spath-$1-named"
     grep -qF "$2" "$TMP/$1.err" && ok "spath-$1-path-named" || bad "spath-$1-path-named"
     if git -C "$R" diff --cached --quiet; then ok "spath-$1-unstaged"; else bad "spath-$1-unstaged"; fi
     if git --git-dir="$TMP/$1.git" rev-parse --verify --quiet "refs/heads/opencode/t-$1" >/dev/null 2>&1; then bad "spath-$1-nothing-pushed"; else ok "spath-$1-nothing-pushed"; fi
@@ -587,6 +587,53 @@ check "nogl-rc24" "$rc" "24"
 check "nogl-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
 grep -qF "gitleaks not on PATH" "$TMP/nogl.err" && ok "nogl-named" || bad "nogl-named"
 if git -C "$R" diff --cached --quiet; then ok "nogl-unstaged"; else bad "nogl-unstaged"; fi
+
+# Junk-path refusal + guards (audit-fixes S4/E3): NEW junk paths refuse
+# rc21 BLOCKED-JUNK-PATH; tracked junk modifications pass; count/size
+# guards trip rc21, non-numeric guard config rc24 staged-left.
+spath_case junkcov "coverage/lcov.info" "innocuous coverage bytes
+" 21
+R="$(mkrepo junkmod opencode/t-junkmod)"
+mkdir -p "$R/coverage"
+printf 'base coverage\n' >"$R/coverage/x.txt"
+git -C "$R" add coverage/x.txt && git -C "$R" commit -qm "seed tracked coverage" >/dev/null 2>&1
+printf 'modified coverage\n' >>"$R/coverage/x.txt"
+out="$(scripted_commit_push "$R" opencode/t-junkmod t-junkmod "build(t-junkmod): sabo dispatch" 2>"$TMP/junkmod.err")" && rc=0 || rc=$?
+check "junkmod-tracked-modified-rc0" "$rc" "0"
+spath_case junklocal "local-config.json" '{"setting": true}
+' 21
+spath_case junkdist "sub/dist/app.js" "innocuous js
+" 21
+R="$(mkrepo manyfiles opencode/t-many)"
+for _i in $(seq -w 1 51); do printf 'x\n' >"$R/f$_i.txt"; done
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-many t-many "build(t-many): sabo dispatch" 2>"$TMP/many.err")" && rc=0 || rc=$?
+check "manyfiles-rc21" "$rc" "21"
+check "manyfiles-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH new-files=51 > COMMIT_MAX_NEW_FILES=50" "$TMP/many.err" && ok "manyfiles-count-named" || bad "manyfiles-count-named"
+if git -C "$R" diff --cached --quiet; then ok "manyfiles-unstaged"; else bad "manyfiles-unstaged"; fi
+R="$(mkrepo difflines opencode/t-dlines)"
+mkdir -p "$R/scripts"
+printf '# COMMIT_MAX_DIFF_LINES=5\n' >"$R/scripts/workspace.conf"
+printf 'l1\nl2\nl3\nl4\nl5\nl6\n' >"$R/big.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" 2>"$TMP/dlines.err")" && rc=0 || rc=$?
+check "dlines-rc21" "$rc" "21"
+check "dlines-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH" "$TMP/dlines.err" && grep -qF "diff-lines=" "$TMP/dlines.err" && ok "dlines-named" || bad "dlines-named"
+printf '# COMMIT_MAX_DIFF_LINES=0\n' >"$R/scripts/workspace.conf"
+out="$(scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" 2>"$TMP/dlines0.err")" && rc=0 || rc=$?
+check "dlines-disabled-rc0" "$rc" "0"
+R="$(mkrepo badguard opencode/t-badguard)"
+mkdir -p "$R/scripts"
+printf '# COMMIT_MAX_DIFF_LINES=abc\n' >"$R/scripts/workspace.conf"
+printf 'innocent\n' >"$R/innocent.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-badguard t-badguard "build(t-badguard): sabo dispatch" 2>"$TMP/badguard.err")" && rc=0 || rc=$?
+check "badguard-rc24" "$rc" "24"
+check "badguard-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "COMMIT_MAX_DIFF_LINES must be a non-negative integer" "$TMP/badguard.err" && ok "badguard-named" || bad "badguard-named"
+if git -C "$R" diff --cached --quiet; then bad "badguard-staged-left-staged"; else ok "badguard-staged-left-staged"; fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
