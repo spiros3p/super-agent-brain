@@ -119,8 +119,10 @@ done
 # --- Tiered runtime deps (sonnet-phase1 S3; R2 drops free from the
 # required tier, final review drops it entirely): flock/pgrep are
 # required by the pump/wrapper (FAIL when absent);
-# supervisorctl/setsid/curl/timeout are used opportunistically (WARN when
-# absent); gitleaks is REQUIRED fail-closed for scripted-commit
+# supervisorctl/setsid/curl are used opportunistically (WARN when
+# absent); timeout is tiered separately below (FAIL while
+# EXEC_TIMEOUT_SEC enabled incl. the 3600 default, WARN when explicitly
+# 0, PASS when present); gitleaks is REQUIRED fail-closed for scripted-commit
 # scanner 2 (audit-fixes S1, FAIL tier with flock/pgrep). Presence
 # only — no --version probe beyond the core list above. ---
 for bin in flock pgrep gitleaks; do

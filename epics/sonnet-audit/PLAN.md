@@ -119,3 +119,5 @@ diff-set equality, old marker → malformed; skills co-ship);
 C4 builder model from dispatch-log (interim trust until S1).
 S1 implementation after spike. S5, P1–P3 (refill/cap/SQLite), M1–M4,
 U2–U6: unscheduled per audit unless owner directs.
+
+Status: S0-S7+Spike landed (PRs #125 intake, #126 scanner, #127 U1, #128 E2, #129 E3, #130 E1, #131 S2, #132 S3-deny, #133 spike), F1 promoted 0.8.0; GLM whole-epic final review pending at promotion; epic-to-main PR pending owner merge/tag (owner pre-step: protect-main ruleset must exist before epic merge or pr-merge refuses default merges by design).
