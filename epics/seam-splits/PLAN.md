@@ -53,14 +53,20 @@ standing DeepSeek reviewer (ponytail-review §4), Ship-gated per step.
   Fixture cp lists gain the libs (`opencode-exec.test.sh`,
   `ledger-lib.test.sh`, `tests/test-opencode-exec-lock.sh`); exec.test
   merge-base grep seam (410-412) repoints to exec-sync.sh.
-- **S3 Extract exec-outcome, entry ≤600:** `scripts/exec-outcome.sh`
-  (record_review_verdict, record_as_run_review, write_dispatch_outcome,
-  dirty_finish_ticket_file, dirty_finish_ticket + post-run phase
-  functions from S1 that belong to it ≈200–350). Entry keeps usage/die/
-  secret_redact_all, arg parse, gate calls, spawn call, orchestration.
-  Add ≤600 asserts (entry + all exec libs) to exec suite;
-  `test-executor-mode.sh` absence grep extends to `exec-*.sh`.
-- **S4 Pump split:** `scripts/pump-queue.sh` (next_queued, brief_of,
+- **S3 Extract exec-outcome:** `scripts/exec-outcome.sh`
+  (record_review_verdict, record_as_run_review, run_scripted_commit,
+  restore_and_finish, finalize_run + write_dispatch_outcome,
+  dirty_finish_ticket_file, dirty_finish_ticket — S1 phase functions
+  move whole). Entry keeps usage/die/secret_redact_all, arg parse,
+  gate calls, spawn call, orchestration; entry ≤600 lands in S4.
+- **S4 Gates/spawn extraction, entry ≤600:** `run_brief_gates` +
+  `run_approval_gates` stay entry-side calls; `sync_and_attach` +
+  `attach_branch` move into `scripts/exec-sync.sh`;
+  `setup_run_state` + `build_spawn_args` + `spawn_executor` move into
+  new `scripts/exec-spawn.sh`. Lands entry ≤600; add ≤600 asserts
+  (entry + all exec libs) to exec suite; `test-executor-mode.sh`
+  absence grep extends to `exec-*.sh`.
+- **S5 Pump split:** `scripts/pump-queue.sh` (next_queued, brief_of,
   read_args, arg_value, exec_pidfile, parked_file, write_sidecar_marker;
   header notes ARGS write), `scripts/pump-prepare.sh`
   (run_one_prepare), `scripts/pump-finalize.sh` (run_one_finalize with
