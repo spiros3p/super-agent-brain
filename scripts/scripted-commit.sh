@@ -33,7 +33,8 @@
 #      a refused path never reaches commit even when its content
 #      matches no pattern. Test-fixture keys (e.g. testdata/test.key)
 #      refuse by name by design and need a manual owner commit —
-#      deliberate fail-closed.
+#      deliberate fail-closed. Manual owner commit is likewise the
+#      override for legit junk-shaped paths (e.g. new .log fixtures).
 #   0a. Junk-path refusal + count/size guards (audit-fixes S4/E3,
 #      after the secret path gate below): NEW paths only (A or R/C
 #      destination) matching junk segments (coverage/dist/build/
@@ -276,26 +277,31 @@ scripted_commit_push() {
     return 21
   fi
   # Count/size guards (S4/E3): COMMIT_MAX_NEW_FILES (default 50) /
-  # COMMIT_MAX_DIFF_LINES (default 5000) from $dir/scripts/workspace.conf
-  # commented-form keys via conf_value; empty/absent -> default, 0 ->
+  # COMMIT_MAX_DIFF_LINES (default 5000) from the platform conf
+  # ($SCRIPTED_COMMIT_ROOT/scripts/workspace.conf) commented-form keys
+  # via conf_value; empty/absent -> default, 0 ->
   # guard disabled, non-numeric -> fail closed rc24 staged-left-staged
   # (mirrors the staged-diff failure above: never scan/commit on a
   # broken guard config, tree state untouched for manual inspection).
   local _max_new="" _max_lines="" _diff_lines="" _numstat_rc=0
+  # Trusted source (S4 fix): limits come from the PLATFORM conf beside
+  # this script (SCRIPTED_COMMIT_ROOT), never the target worktree — a
+  # target repo cannot self-disable its guards with a same-commit
+  # workspace.conf. Missing platform conf -> defaults.
   if command -v conf_value >/dev/null 2>&1; then
-    _max_new="$(conf_value "$dir/scripts/workspace.conf" COMMIT_MAX_NEW_FILES)"
-    _max_lines="$(conf_value "$dir/scripts/workspace.conf" COMMIT_MAX_DIFF_LINES)"
+    _max_new="$(conf_value "$SCRIPTED_COMMIT_ROOT/scripts/workspace.conf" COMMIT_MAX_NEW_FILES)"
+    _max_lines="$(conf_value "$SCRIPTED_COMMIT_ROOT/scripts/workspace.conf" COMMIT_MAX_DIFF_LINES)"
   fi
   case "$_max_new" in
     '') _max_new="50" ;;
     *[!0-9]*)
-      echo "scripted-commit: FAIL: COMMIT_MAX_NEW_FILES must be a non-negative integer or 0 (got: $_max_new) in $dir/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      echo "scripted-commit: FAIL: COMMIT_MAX_NEW_FILES must be a non-negative integer or 0 (got: $_max_new) in platform conf $SCRIPTED_COMMIT_ROOT/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
       return 24 ;;
   esac
   case "$_max_lines" in
     '') _max_lines="5000" ;;
     *[!0-9]*)
-      echo "scripted-commit: FAIL: COMMIT_MAX_DIFF_LINES must be a non-negative integer or 0 (got: $_max_lines) in $dir/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      echo "scripted-commit: FAIL: COMMIT_MAX_DIFF_LINES must be a non-negative integer or 0 (got: $_max_lines) in platform conf $SCRIPTED_COMMIT_ROOT/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
       return 24 ;;
   esac
   if [ "$_max_new" != "0" ] && [ "$new_count" -gt "$_max_new" ]; then

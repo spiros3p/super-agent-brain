@@ -348,7 +348,9 @@ if [ -n "$_restored_dirty" ]; then
     echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
   fi
   dirty_finish_ticket "$_stash_ref"
-  if [ "$_credential_blocked" = "1" ]; then
+  if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
+    echo "opencode-exec: FAIL: junk-path blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=BLOCKED-JUNK-PATH); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove/ignore the junk paths yourself, then commit manually and restore $RESTORE_BRANCH" >&2
+  elif [ "$_credential_blocked" = "1" ]; then
     echo "opencode-exec: FAIL: credential-blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=$_stash_ref); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove credential material from the blocked files, then commit manually and restore $RESTORE_BRANCH" >&2
   elif [ "$_stash_rc" -eq 0 ]; then
     echo "opencode-exec: WARN: dirty finish for ticket $TICKET in $REAL_DIR stashed as $_stash_ref; restoring branch $RESTORE_BRANCH" >&2
