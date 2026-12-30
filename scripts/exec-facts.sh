@@ -13,7 +13,7 @@
 #     text files in place (temp+mv) under $STATE and
 #     $MODEL_STATE/data/opencode/log.
 #   FDs touched: none persistent (sweep uses process substitution for find).
-#   External commands: tr (endpoint_origin_host); awk, sed, head, sort
+#   External commands: tr (endpoint_origin_host); awk, sed, head, sort, date
 #     (build_runtime_facts, plus sibling endpoint_origin_host /
 #     yaml_value_clean); find, mktemp, dirname, mv, rm, queue_slug
 #     (queue-lib.sh) and $ROOT/scripts/secret-registry.sh

@@ -13,8 +13,8 @@
 #   External commands: tr (repo_slug); git status + grep (dirty_lines);
 #     git remote get-url + awk (dispatch_repo_of); git config
 #     (check_branch_base); git checkout/branch (restore_on_preexec_fail);
-#     git rev-parse/diff/status, sha256sum, awk, sort, find, mktemp, rm
-#     (plan_snapshot_digest). Builtin printf throughout.
+#     git rev-parse/diff/status, sha256sum, awk, sort, find, mktemp, rm,
+#     readlink (plan_snapshot_digest). Builtin printf throughout.
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
 # lifetime of the executor. The queue
