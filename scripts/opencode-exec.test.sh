@@ -1830,6 +1830,24 @@ if grep -qxF "env_config=$_EXPECTED_CFG" "$STUB_LOG"; then
 else
   echo "NOT OK: s1 plan config not exact [$_cfg] want env_config=$_EXPECTED_CFG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# S7: review lanes deny web tools in the injected config (same rule
+# order/positions, only webfetch/websearch flipped allow->deny).
+_EXPECTED_CFG_REVIEW='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
+: >"$STUB_LOG"
+if OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-review-webdeny --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s7 webdeny check" >/dev/null 2>"$TMP/s7-webdeny.err"; then
+  echo "ok: s7-review-run"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s7 review run failed:"; cat "$TMP/s7-webdeny.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qxF "env_config=$_EXPECTED_CFG_REVIEW" "$STUB_LOG"; then
+  echo "ok: s7-review-config-web-deny-exact"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s7 review config not exact [$(grep '^env_config=' "$STUB_LOG" || true)]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-review-webdeny >/dev/null 2>&1 || true
 if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent plan"; then
   echo "ok: s1-plan-spawn-standalone"; PASS=$((PASS+1))
 else

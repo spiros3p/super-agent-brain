@@ -214,7 +214,8 @@ fi
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
 # denying shell/edit/grep via "*" plus explicit shell/edit/grep denies,
-# allowing read/glob/skill/question/webfetch/websearch, with sensitive
+# allowing read/glob/skill/question/webfetch/websearch (review lanes deny
+# webfetch/websearch instead, S7 below), with sensitive
 # env reads denied after the read allow (nested read object preserves
 # rule order; verified on opencode v2.6.7 `debug agents --standalone`:
 # injected rules land last, last-match-wins, *.env.example re-allowed
@@ -303,12 +304,18 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
     || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
 fi
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# Plan-lane injected config (S7): review lanes deny web tools (untrusted
+# diff input + egress); all other plan lanes keep web allows byte-identical.
+_plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}'
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
-    ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+    ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
       "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
-    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+    OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
       "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
