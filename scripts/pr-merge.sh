@@ -316,11 +316,34 @@ PY
     echo "pr-merge: refusing to merge production-base PR $REPO#$PR" >&2
     return 64
   fi
+  # Default-branch ruleset gate (sonnet-audit S6): merges to the
+  # detected default branch require a verified active covering GitHub
+  # ruleset, regardless of PR_MERGE_ALLOWED_BASES (the allowlist can
+  # never open a default branch). Detection failure refuses only for
+  # candidate-default bases (main/master); other bases proceed to the
+  # allowlist below.
+  _default_branch=""; _ruleset_ok=0
+  _default_branch="$(prgate_default_branch "$REPO" 2>/dev/null || true)"
+  if [ -n "$_default_branch" ] && [ "$BASE" = "$_default_branch" ]; then
+    if ! prgate_ruleset_covers "$REPO" "$BASE" "$_default_branch"; then
+      echo "pr-merge: refusing to merge default-branch PR $REPO#$PR: no active GitHub ruleset covers '$BASE' (see scripts/init.sh ruleset offer; run once as owner); PR_MERGE_ALLOWED_BASES cannot open a default branch" >&2
+      return 64
+    fi
+    _ruleset_ok=1
+  elif [ -z "$_default_branch" ]; then
+    case "$BASE" in
+      main|master)
+        echo "pr-merge: refusing to merge candidate-default-branch PR $REPO#$PR: cannot detect the repository default branch (gh api + origin/HEAD both unavailable); fail closed" >&2
+        return 64 ;;
+    esac
+  fi
   ALLOWED_BASES="${PR_MERGE_ALLOWED_BASES:-dev}"
-  case ",${ALLOWED_BASES}," in
-    *",${BASE},"*) ;;
-    *) echo "pr-merge: refusing to merge base '$BASE' (allowed: $ALLOWED_BASES; set PR_MERGE_ALLOWED_BASES to override)" >&2; return 64 ;;
-  esac
+  if [ "$_ruleset_ok" != "1" ]; then
+    case ",${ALLOWED_BASES}," in
+      *",${BASE},"*) ;;
+      *) echo "pr-merge: refusing to merge base '$BASE' (allowed: $ALLOWED_BASES; set PR_MERGE_ALLOWED_BASES to override)" >&2; return 64 ;;
+    esac
+  fi
   case "$BODY" in
     *"## Agents & models"*) ;;
     *) echo "pr-merge: $REPO#$PR body lacks '## Agents & models' footer" >&2; return 1 ;;

@@ -474,6 +474,8 @@ esac
 echo ""
 echo "GitHub ruleset (one-time, owner-run — agent token lacks admin by design)"
 echo "Skip this if a protect-main ruleset already exists (a duplicate POST creates a second ruleset)."
+echo "When: before the first merge to the default branch through pr-merge.sh (it refuses default-branch merges without an active covering ruleset), or when doctor.sh --network warns 'ruleset-default-branch'."
+echo "Note: PR_MERGE_ALLOWED_BASES cannot open the default branch — a verified active ruleset is required there."
 echo "Run once as the repo owner (replace the placeholder if shown):"
 echo "gh api --method POST repos/$_ruleset_repo/rulesets --input /dev/stdin <<'JSON'"
 cat <<'JSON'
