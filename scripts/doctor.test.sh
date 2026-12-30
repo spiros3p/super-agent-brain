@@ -499,8 +499,15 @@ rm -f "$TMP/cvl/workspace.local.conf"
 eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
 printf '# OWNER_CONFIRM_USER=first-local\n# OWNER_CONFIRM_USER=\n# OWNER_CONFIRM_USER=last-local\n' >"$TMP/cvl/workspace.local.conf"
 eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "last-local"
-# Release-scan guard: tracked repo conf ships NO non-empty approver.
-eq "tracked-conf-ships-empty-approver" "$(conf_value "$REPO/scripts/workspace.conf" OWNER_CONFIRM_USER)" ""
+# Release-scan guard (S2 fix, raw scan): tracked repo conf carries NO
+# commented-or-bare non-empty OWNER_CONFIRM_USER line anywhere, and the
+# exact empty template line is present.
+if grep -Eq '^[[:space:]]*#[[:space:]]*OWNER_CONFIRM_USER=[[:space:]]*[^[:space:]]|^OWNER_CONFIRM_USER=[^[:space:]]' "$HERE/workspace.conf"; then
+  bad "tracked-conf-raw-scan-empty-approver"
+else
+  ok "tracked-conf-raw-scan-empty-approver"
+fi
+if grep -qxF -- "# OWNER_CONFIRM_USER=" "$HERE/workspace.conf"; then ok "tracked-conf-empty-template-line"; else bad "tracked-conf-empty-template-line"; fi
 # Doctor: local-only PASS names the local file.
 FIX="$TMP/fix-approver-local"; make_fixture "$FIX" match
 sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"

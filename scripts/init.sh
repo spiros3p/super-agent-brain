@@ -187,7 +187,9 @@ if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
     CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
   else
     CPRES_KEYS=(); CPRES_LINES=()
-MIGRATED_APPROVER=""
+    # MIGRATED_APPROVER capture (preservation loop above) is deliberately
+    # NOT cleared here: shadow dedup outcome must never lose a diverted
+    # approver (audit-fixes S2 fix — regression-proven approver loss).
   fi
 fi
 

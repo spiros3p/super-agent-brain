@@ -314,6 +314,24 @@ eq "approver-migrate-exit" "$rc" "0"
 if [ -f "$WSM/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.local.conf"; then ok "approver-migrated-to-local"; else bad "approver-migrated-to-local"; fi
 if grep -qxF '# OWNER_CONFIRM_USER=' "$WSM/scripts/workspace.conf" && ! grep -qF 'OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.conf"; then ok "approver-migrate-tracked-cleared"; else bad "approver-migrate-tracked-cleared"; fi
 has "approver-migrate-notice" "$TMP/out" "moved tracked approver"
+# Regression (S2 fix): uncommented approver line migrates too.
+WSU="$TMP/ws-uncommented"; mkdir -p "$WSU/scripts"
+printf '# WORKSPACE_SLUG=uws\nOWNER_CONFIRM_USER=dave\n' >"$WSU/scripts/workspace.conf"
+run_init --dir "$WSU"
+eq "approver-uncommented-exit" "$rc" "0"
+if [ -f "$WSU/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.local.conf"; then ok "approver-uncommented-migrated"; else bad "approver-uncommented-migrated"; fi
+has "approver-uncommented-notice" "$TMP/out" "moved tracked approver"
+if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.conf"; then bad "approver-uncommented-tracked-cleared"; else ok "approver-uncommented-tracked-cleared"; fi
+# Regression (S2 fix): shadowed-commented edge must not lose the
+# diverted approver (pre-fix: shadow-dedup else-branch cleared it).
+WSS="$TMP/ws-shadow"; mkdir -p "$WSS/scripts"
+printf '# WORKSPACE_SLUG=sws\n# OWNER_CONFIRM_USER=dave\nFOO=bar\n# FOO=baz\n' >"$WSS/scripts/workspace.conf"
+run_init --dir "$WSS"
+eq "approver-shadow-exit" "$rc" "0"
+if [ -f "$WSS/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.local.conf"; then ok "approver-shadow-migrated"; else bad "approver-shadow-migrated"; cat "$TMP/out"; fi
+has "approver-shadow-notice" "$TMP/out" "moved tracked approver"
+if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.conf"; then bad "approver-shadow-tracked-cleared"; else ok "approver-shadow-tracked-cleared"; fi
+if grep -qxF 'FOO=bar' "$WSS/scripts/workspace.conf"; then ok "approver-shadow-foo-preserved"; else bad "approver-shadow-foo-preserved"; fi
 WSD="$TMP/ws-dry"; mkdir -p "$WSD/scripts"
 printf '# WORKSPACE_SLUG=dryws\n# OWNER_CONFIRM_USER=carol\n' >"$WSD/scripts/workspace.conf"
 run_init --dir "$WSD" --dry-run
