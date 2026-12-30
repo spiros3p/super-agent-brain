@@ -463,7 +463,7 @@ eq "deps-present-exit" "$rc" "0"
 for _db in flock pgrep supervisorctl setsid gitleaks curl; do
   if grep -qE "^PASS[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-present-pass-$_db"; else bad "deps-present-pass-$_db"; fi
 done
-for _db in flock pgrep; do
+for _db in flock pgrep gitleaks; do
   BIN_NODEP="$TMP/bin-no${_db}"; make_bin "$BIN_NODEP" "$_db"
   FIX="$TMP/fix-dep-no${_db}"; make_fixture "$FIX" match
   run_doctor "$BIN_NODEP" "$FIX"
@@ -471,13 +471,14 @@ for _db in flock pgrep; do
   if grep -qE "^FAIL[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "dep-${_db}-absent-fail"; else bad "dep-${_db}-absent-fail"; fi
 done
 
-# 41. Tiered deps (S3; R2): supervisorctl/setsid/gitleaks/curl absent ->
-#     WARN (optional), exit still 0, no FAIL (free no longer checked).
-BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid gitleaks curl
+# 41. Tiered deps (S3; R2; audit-fixes S1): supervisorctl/setsid/curl
+#     absent -> WARN (optional), exit still 0, no FAIL (free no longer
+#     checked; gitleaks moved to the required FAIL tier above).
+BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl
 FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
 run_doctor "$BIN_NOOPT" "$FIX"
 eq "deps-optional-absent-exit" "$rc" "0"
-for _db in supervisorctl setsid gitleaks curl; do
+for _db in supervisorctl setsid curl; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"

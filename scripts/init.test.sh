@@ -21,9 +21,26 @@ has_line() { if grep -qxF -- "$3" "$2"; then ok "$1"; else bad "$1 (missing line
 count_line() { grep -cxF -- "$2" "$1" 2>/dev/null || true; }
 
 rc=0
+# Isolation (audit-fixes S1 fix): default runs use a stub gitleaks on
+# PATH (install block skipped, no download ever) and HOME at a tmp dir.
+mkdir -p "$TMP/fakebin" "$TMP/home"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/fakebin/gitleaks"; chmod +x "$TMP/fakebin/gitleaks"
 run_init() { # <args...>: sets rc, writes $TMP/out $TMP/err, stdin </dev/null
   rc=0
-  bash "$INIT" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null || rc=$?
+  HOME="$TMP/home" PATH="$TMP/fakebin:$PATH" bash "$INIT" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null || rc=$?
+}
+# No-gitleaks curated PATH (coreutils symlinks only + failing curl stub):
+# simulates a host without gitleaks under full test isolation.
+NOGL="$TMP/nogl-bin"; mkdir -p "$NOGL" "$TMP/home-nogl"
+for _tool in bash git sed awk grep mktemp dirname basename cat rm cp mv chmod mkdir touch tr head tail cmp sha256sum tar install uname env find sort wc date; do
+  _src="$(command -v "$_tool" 2>/dev/null || true)"
+  [ -n "$_src" ] && ln -sf "$_src" "$NOGL/$_tool"
+done
+printf '#!/usr/bin/env bash\nexit 22\n' >"$NOGL/curl"; chmod +x "$NOGL/curl"
+_NOGL_BASH="$(command -v bash)"
+run_init_nogl() { # <args...>: sets rc, writes $TMP/out $TMP/err
+  rc=0
+  HOME="$TMP/home-nogl" PATH="$NOGL" "$_NOGL_BASH" "$INIT" "$@" >"$TMP/out" 2>"$TMP/err" </dev/null || rc=$?
 }
 
 # Fixture workspace: two git-init'd children (one node w/ fake origin, one
@@ -269,6 +286,17 @@ run_init --dir "$WS2"
 eq "hooks-init-exit" "$rc" "0"
 has "hooks-activated-printed" "$TMP/out" "activated pre-push gate"
 eq "hooks-path-set" "$(git -C "$WS2" config --get core.hooksPath 2>/dev/null || true)" "$WS2/.githooks"
+
+# Gitleaks install isolation (audit-fixes S1 fix): dry-run prints the
+# install intent even with gitleaks absent; real init with offline
+# (failing) curl warns with the manual command, exits 0, writes nothing.
+run_init_nogl --dir "$FIX" --dry-run
+eq "gitleaks-dryrun-exit" "$rc" "0"
+has "gitleaks-dryrun-intent" "$TMP/out" "would install gitleaks v8.30.1"
+run_init_nogl --dir "$FIX"
+eq "gitleaks-real-offline-exit" "$rc" "0"
+if grep -qF "manual install" "$TMP/err"; then ok "gitleaks-offline-warn-manual"; else bad "gitleaks-offline-warn-manual"; cat "$TMP/err"; fi
+if [ ! -e "$TMP/home-nogl/.local/bin/gitleaks" ]; then ok "gitleaks-offline-home-clean"; else bad "gitleaks-offline-home-clean"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

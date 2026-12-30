@@ -55,8 +55,10 @@ expect_hit "sk-ant-hit" "api_key_prefix" "Key sk-ant-abcdefghij1234567890XYZ her
 expect_hit "ghp-hit" "github_pat_prefix" "Token ghp_abcDEF1234567890 here."
 # 9. private key hits
 expect_hit "pkey-hit" "private_key" "-----BEGIN PRIVATE KEY-----"
-# 10. Authorization header hits
-expect_hit "auth-header-hit" "Authorization_header" "Authorization: Bearer abc"
+# 10. Authorization header: bare header name + ordinary word is clean;
+#     only a long token-shaped value hits (audit-fixes S1 tightening).
+expect_clean "auth-header-short-clean" "Authorization: Bearer abc"
+expect_hit "auth-header-hit" "Authorization_header" "Authorization: abcdefghij1234567890ABCDEF"
 # 11. bearer token hits (runtime-constructed mixed-charset token, no
 # literal secret in this fixture)
 BEARER_TOKEN="$(printf 'Ab3'; printf 'xY9%.0s' $(seq 1 8))"
@@ -138,6 +140,65 @@ expect_clean "akia-midword-clean" "id XAKIAIOSFODNN7EXAMPLE in report"
 
 # 17. Clean brief still passes with extended patterns.
 expect_clean "clean-extended" "run the build then review the diff"
+
+# 18. Audit appendix A1 table (audit-fixes S1): 6 pass / 9 refuse.
+# Strings built by concatenation so this fixture file itself carries
+# no scanner-triggering literals (brief: do not paste appendix lines).
+expect_clean "a1-pass-login-form" 'Fix the login form: password: field loses focus'
+expect_clean "a1-pass-auth-header" 'Send the Authorization: header from the API client'
+expect_clean "a1-pass-dotted-password" 'password = request.form["password"]'
+expect_clean "a1-pass-dotted-env" 'const api_key = process.env.API_KEY'
+expect_clean "a1-pass-annotation" 'def login(user: str, password: str) -> None:'
+expect_clean "a1-pass-brace-ref" 'client_secret: ${{ secrets.CLIENT_SECRET }}'
+expect_hit "a1-refuse-aws-secret" "aws_secret_access_key" "AWS_SECRET_ACCESS_KEY='wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'"
+expect_hit "a1-refuse-nvidia" "nvidia_api_key_prefix" "NVIDIA_KEY nvapi-AbCdEf0123456789AbCdEf0123456789AbCdEf01"
+expect_hit "a1-refuse-telegram" "telegram_bot_token" "TELEGRAM 123456789:AAFakeTokenFakeTokenFakeTokenFakeTok"
+expect_hit "a1-refuse-notify-token" "token_assignment" "NOTIFY_TOKEN='4f9c2b7d1e8a4c6f9b0d3a5e7c1f2b8d'"
+expect_hit "a1-refuse-hf" "huggingface_token_prefix" "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+expect_hit "a1-refuse-ghu" "github_app_user_token_prefix" "ghu_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+expect_hit "a1-refuse-slack-webhook" "slack_webhook_url" "https://hooks.slack.com/services/T000FAKE/B000FAKE/abcdefFAKEabcdef"
+expect_hit "a1-refuse-azure" "azure_storage_account_key" "DefaultEndpointsProtocol=https;AccountKey=Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFy=="
+expect_hit "a1-refuse-jwt" "jwt_token" "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlZmFrZQ"
+
+# 19. Assignment shape boundaries (S1): quoted-long refuses,
+#     short-unquoted passes, mixed-class unquoted refuses, exclusions.
+expect_hit "assign-quoted-long" "password_assignment" 'password = "abc123xyz9"'
+expect_clean "assign-quoted-short" 'password = "abc123"'
+expect_clean "assign-unquoted-short" "password = abc123"
+expect_hit "assign-unquoted-mixed" "password_assignment" "password = abc12345"
+expect_clean "assign-unquoted-letters-only" "password = abcdefgh"
+expect_clean "assign-env-member" "api_key = os.environ.API_KEY"
+expect_clean "assign-brace-ref" 'token: ${{ secrets.MY_TOKEN }}'
+
+# 20. Exceptions (S1): matching scope passes with WARN; scope mismatch
+#     refuses; non-exceptable patterns refuse regardless; malformed TSV.
+printf 'password_assignment\tauth.py\tfixture exception for test\t1700000000\n' >"$TMP/exc-ok.tsv"
+rc=0
+printf '%s' 'password = "abc123xyz9"' | bash "$CHECK" --exceptions "$TMP/exc-ok.tsv" --label auth.py >/dev/null 2>"$TMP/exc-ok.err" || rc=$?
+if [ "$rc" -eq 0 ] && grep -qF "WARN" "$TMP/exc-ok.err" && grep -qF "excepted hit" "$TMP/exc-ok.err"; then
+  echo "ok: exc-matching-scope-passes-warn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: exc-matching-scope rc=$rc err:"; cat "$TMP/exc-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rc=0
+printf '%s' 'password = "abc123xyz9"' | bash "$CHECK" --exceptions "$TMP/exc-ok.tsv" --label "other.py" >/dev/null 2>"$TMP/exc-mismatch.err" || rc=$?
+if [ "$rc" -ne 0 ]; then echo "ok: exc-scope-mismatch-refuses"; PASS=$((PASS+1)); else echo "NOT OK: exc-scope-mismatch passed"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+printf 'github_app_user_token_prefix\t*\ttry to except a prefix token\t1700000000\n' >"$TMP/exc-prefix.tsv"
+rc=0
+printf '%s' "token ghu_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" | bash "$CHECK" --exceptions "$TMP/exc-prefix.tsv" >/dev/null 2>"$TMP/exc-prefix.err" || rc=$?
+if [ "$rc" -ne 0 ] && grep -qF "non-exceptable" "$TMP/exc-prefix.err"; then
+  echo "ok: exc-nonexceptable-pattern-refuses-warn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: exc-nonexceptable rc=$rc err:"; cat "$TMP/exc-prefix.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+printf 'password_assignment\tonly-two-fields\n' >"$TMP/exc-malformed.tsv"
+rc=0
+printf '%s' 'hello' | bash "$CHECK" --exceptions "$TMP/exc-malformed.tsv" >/dev/null 2>"$TMP/exc-malformed.err" || rc=$?
+if [ "$rc" -eq 2 ]; then echo "ok: exc-malformed-tsv-exit2"; PASS=$((PASS+1)); else echo "NOT OK: exc-malformed rc=$rc (want 2) err:"; cat "$TMP/exc-malformed.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+printf 'password_assignment\tauth.py\ttrailing tab row\t1700000000\t\n' >"$TMP/exc-trailing.tsv"
+rc=0
+printf '%s' 'hello' | bash "$CHECK" --exceptions "$TMP/exc-trailing.tsv" >/dev/null 2>"$TMP/exc-trailing.err" || rc=$?
+if [ "$rc" -eq 2 ]; then echo "ok: exc-trailing-tab-row-exit2"; PASS=$((PASS+1)); else echo "NOT OK: exc-trailing-tab rc=$rc (want 2) err:"; cat "$TMP/exc-trailing.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
