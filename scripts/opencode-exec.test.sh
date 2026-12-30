@@ -3010,6 +3010,83 @@ git -C "$SVC" checkout -q -- . 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
 
+# (sa5-e1) Per-spawn timeout: EXEC_TIMEOUT_SEC=1 kills a sleeping stub
+# promptly (rc124, no commit of partials); =0 disables; invalid dies 64;
+# missing timeout binary dies 64 naming it. Fixture conf appended per
+# case (last-non-empty wins) and restored after each.
+cat >"$TMP/stub-sleep.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+sleep "${STUB_SLEEP_SECS:-5}"
+printf 'slept-work\n' >>file.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-sleep.sh"
+cp "$TMP/scripts/workspace.conf" "$TMP/state/wsconf-exec-timeout.bak"
+printf '# EXEC_TIMEOUT_SEC=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_t0="$(date +%s)"
+timeout_rc=0
+STUB_SLEEP_SECS=5 OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout --dir "$SVC" --task-class build -- "timeout check" >/dev/null 2>"$TMP/timeout.err" || timeout_rc=$?
+_elapsed=$(( $(date +%s) - _t0 ))
+_trow="$(awk -F'\t' -v t="t-timeout" '$3==t {print}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+_trow_rc="$(printf '%s' "$_trow" | awk -F'\t' '{print $6}')"
+if [ "$timeout_rc" -eq 124 ] && [ "$_elapsed" -le 3 ] && [ "$_trow_rc" = "124" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-timeout >/dev/null 2>&1; then
+  echo "ok: timeout-kills-sleeping-stub-rc124-no-push"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout rc=$timeout_rc elapsed=$_elapsed outcome_rc=$_trow_rc row=[$_trow] stderr:"; cat "$TMP/timeout.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout >/dev/null 2>&1 || true
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+printf '# EXEC_TIMEOUT_SEC=0\n' >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+timeout_rc=0
+STUB_SLEEP_SECS=2 OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout-off --dir "$SVC" --task-class build -- "timeout disabled check" >/dev/null 2>"$TMP/timeout-off.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 0 ]; then
+  echo "ok: timeout-zero-disabled-completes"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-off rc=$timeout_rc stderr:"; cat "$TMP/timeout-off.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout-off >/dev/null 2>&1 || true
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+printf '# EXEC_TIMEOUT_SEC=abc\n' >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+timeout_rc=0
+OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout-bad --dir "$SVC" --task-class build -- "timeout bad config check" >/dev/null 2>"$TMP/timeout-bad.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/timeout-bad.err"; then
+  echo "ok: timeout-invalid-value-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-bad rc=$timeout_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/timeout-bad.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+# Missing timeout binary (enabled default): curated PATH without timeout.
+NOTIME_BIN="$TMP/notime-bin"; mkdir -p "$NOTIME_BIN"
+for _tool in git awk sed grep mktemp dirname basename cat rm cp mv chmod mkdir tr head tail sort find date sha256sum env curl; do
+  _src="$(command -v "$_tool" 2>/dev/null || true)"
+  [ -n "$_src" ] && ln -sf "$_src" "$NOTIME_BIN/$_tool"
+done
+_REAL_BASH="$(command -v bash)"
+: >"$STUB_LOG"
+timeout_rc=0
+PATH="$NOTIME_BIN" OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    "$_REAL_BASH" "$EXEC" --lane build --ticket t-timeout-missing --dir "$SVC" --task-class build -- "timeout missing check" >/dev/null 2>"$TMP/timeout-missing.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "coreutils 'timeout'" "$TMP/timeout-missing.err"; then
+  echo "ok: timeout-missing-binary-dies-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-missing rc=$timeout_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/timeout-missing.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout-missing >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

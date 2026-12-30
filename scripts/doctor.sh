@@ -115,7 +115,7 @@ done
 # --- Tiered runtime deps (sonnet-phase1 S3; R2 drops free from the
 # required tier, final review drops it entirely): flock/pgrep are
 # required by the pump/wrapper (FAIL when absent);
-# supervisorctl/setsid/curl are used opportunistically (WARN when
+# supervisorctl/setsid/curl/timeout are used opportunistically (WARN when
 # absent); gitleaks is REQUIRED fail-closed for scripted-commit
 # scanner 2 (audit-fixes S1, FAIL tier with flock/pgrep). Presence
 # only — no --version probe beyond the core list above. ---
@@ -126,7 +126,7 @@ for bin in flock pgrep gitleaks; do
     add_check FAIL "binary-$bin" "not found on PATH (required)"
   fi
 done
-for bin in supervisorctl setsid curl; do
+for bin in supervisorctl setsid curl timeout; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else

@@ -67,6 +67,23 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/exec-spawn.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
+# Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC from
+# platform conf (commented-form; default 3600, 0 disables). Same-shell
+# global read by spawn_executor (exec-spawn.sh); never exported, no env
+# override. Invalid value, or enabled with coreutils timeout missing,
+# dies 64 fail-closed here (before arg parse completes / any spawn).
+# shellcheck disable=SC2034 # read by spawn_executor (exec-spawn.sh)
+EXEC_TIMEOUT_SEC="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
+case "$EXEC_TIMEOUT_SEC" in
+  '') EXEC_TIMEOUT_SEC=3600 ;;
+  *[!0-9]*)
+    echo "opencode-exec: FAIL: EXEC_TIMEOUT_SEC must be a non-negative integer or 0 (got: $EXEC_TIMEOUT_SEC) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2
+    exit 64 ;;
+esac
+if [ "$EXEC_TIMEOUT_SEC" != "0" ] && ! command -v timeout >/dev/null 2>&1; then
+  echo "opencode-exec: FAIL: EXEC_TIMEOUT_SEC=$EXEC_TIMEOUT_SEC enabled but coreutils 'timeout' not found on PATH; refusing fail-closed" >&2
+  exit 64
+fi
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
 # than this is refused (die 64) before any lock/check touches state,
 # instead of failing opaquely downstream. Named constant for tests.

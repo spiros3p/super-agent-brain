@@ -69,6 +69,7 @@ EOF
       setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
       gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
       curl) printf '#!/usr/bin/env bash\necho "curl 8.5.0"\n' >"$dir/curl" ;;
+      timeout) printf '#!/usr/bin/env bash\necho "timeout (GNU coreutils) 9.4"\n' >"$dir/timeout" ;;
     esac
     chmod +x "$dir/$b"
   done
@@ -476,11 +477,11 @@ done
 # 41. Tiered deps (S3; R2; audit-fixes S1): supervisorctl/setsid/curl
 #     absent -> WARN (optional), exit still 0, no FAIL (free no longer
 #     checked; gitleaks moved to the required FAIL tier above).
-BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl
+BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl timeout
 FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
 run_doctor "$BIN_NOOPT" "$FIX"
 eq "deps-optional-absent-exit" "$rc" "0"
-for _db in supervisorctl setsid curl; do
+for _db in supervisorctl setsid curl timeout; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
