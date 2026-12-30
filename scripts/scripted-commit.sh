@@ -34,12 +34,14 @@
 #      matches no pattern. Test-fixture keys (e.g. testdata/test.key)
 #      refuse by name by design and need a manual owner commit —
 #      deliberate fail-closed.
-#   1. sibling check-brief-secrets.sh fed the staged diff on stdin
-#      (missing or nonzero -> blocked; scanner error fails closed too).
-#   2. gitleaks binary ONLY if on PATH: version-defensive invocation
-#      (`detect --source <staged-diff-tempfile>`, `--no-git`/`--redact`
-#      included only when the installed version's help advertises them);
-#      absent gitleaks is logged and skipped (scanner 1 still runs).
+#   1. sibling check-brief-secrets.sh per file on ADDED LINES ONLY of
+#      the staged diff (-U0, label=<path>, exceptions from the BASE REF
+#      copy of scripts/secret-exceptions.tsv; missing or nonzero ->
+#      blocked; scanner error fails closed too).
+#   2. gitleaks REQUIRED (absent -> unstage + rc24): version-defensive
+#      invocation (`detect --source <staged-diff-tempfile>`, `--no-git`/
+#      `--redact` included only when the installed version's help
+#      advertises them).
 # Which scanner(s) ran is logged to stderr. On a staged-scan block the
 # helper unstages (`git reset` mixed), restoring the worktree-dirty state;
 # no commit is created and no credential value is ever printed.
@@ -73,7 +75,8 @@
 #      restored, no commit; range-scan: commit stays local, unpushed)
 #   22 wrong branch (not <expected-branch>, or main/dev/production)
 #   23 push failed (local commit exists; sha printed, loud stderr)
-#   24 other failure (bad args, not a git checkout, commit failure;
+#   24 other failure (bad args, not a git checkout, absent gitleaks,
+#      commit failure;
 #      commit failure unstages back to worktree-dirty; git status /
 #      git diff --cached failure: loud 24, never 10 — a diff failure
 #      happens before scanning and leaves staged changes staged)
@@ -227,12 +230,94 @@ scripted_commit_push() {
     git -C "$dir" reset -q >/dev/null 2>&1 || true
     return 21
   fi
-  # Scanner 1: sibling check-brief-secrets.sh on the staged diff (stdin).
+  # Scanner 1 (audit-fixes S1): per-file ADDED-LINES scan of the staged
+  # diff (-U0, tracked via +++ b/ headers; +++ headers, context and
+  # removed lines never scanned) through check-brief-secrets.sh
+  # --label <path> --exceptions <base copy>. Exceptions come from the
+  # BASE REF copy of scripts/secret-exceptions.tsv only (base resolved
+  # exactly as the range scan below): a worktree-only exception can
+  # never exempt a staged hit. Base lacking the file -> empty
+  # exceptions (not an error); other git-show failures -> rc24.
   checker="$SCRIPTED_COMMIT_DIR/check-brief-secrets.sh"
-  echo "scripted-commit: credential scan 1/2: check-brief-secrets.sh (staged diff)" >&2
+  echo "scripted-commit: credential scan 1/2: check-brief-secrets.sh (staged added lines per file)" >&2
   if [ -f "$checker" ]; then
+    local scan_base="" _sb_recorded="" _sb_up="" _sb_head="" exc_tmp="" exc_rc=0 diff0="" diff0_rc=0
+    _sb_recorded="$(git -C "$dir" config --get "branch.$expected.opencodeBase" 2>/dev/null || true)"
+    if [ -n "$_sb_recorded" ] && git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$_sb_recorded" >/dev/null 2>&1; then
+      scan_base="origin/$_sb_recorded"
+    elif [ -n "$_sb_recorded" ] && git -C "$dir" rev-parse --verify -q "${_sb_recorded}^{commit}" >/dev/null 2>&1; then
+      scan_base="$_sb_recorded"
+    fi
+    if [ -z "$scan_base" ]; then
+      _sb_up="$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+      if [ -n "$_sb_up" ]; then
+        scan_base="$_sb_up"
+      elif git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" >/dev/null 2>&1; then
+        scan_base="origin/$expected"
+      else
+        _sb_head="$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
+        if [ -n "$_sb_head" ] && git -C "$dir" rev-parse --verify -q "$_sb_head" >/dev/null 2>&1; then
+          scan_base="$_sb_head"
+        else
+          scan_base="4b825dc642cb6eb9a060e54bf8d69288fbe4904"
+        fi
+      fi
+    fi
+    exc_tmp="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-exceptions.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$exc_tmp" ] || [ ! -f "$exc_tmp" ]; then
+      echo "scripted-commit: BLOCKED credential scan (cannot create exceptions temp file); unstaging, no commit" >&2
+      git -C "$dir" reset -q >/dev/null 2>&1 || true
+      return 21
+    fi
+    if [ "$scan_base" != "4b825dc642cb6eb9a060e54bf8d69288fbe4904" ] \
+        && git -C "$dir" cat-file -e "${scan_base}:scripts/secret-exceptions.tsv" 2>/dev/null; then
+      git -C "$dir" show "${scan_base}:scripts/secret-exceptions.tsv" >"$exc_tmp" 2>/dev/null || exc_rc=$?
+      if [ "$exc_rc" -ne 0 ]; then
+        echo "scripted-commit: FAIL: git show ${scan_base}:scripts/secret-exceptions.tsv failed (exit $exc_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+        rm -f "$exc_tmp"
+        return 24
+      fi
+    fi
+    diff0="$(git -C "$dir" diff --cached --text -U0 --no-color --no-ext-diff --no-textconv 2>/dev/null)" || diff0_rc=$?
+    if [ "$diff0_rc" -ne 0 ]; then
+      echo "scripted-commit: FAIL: git diff --cached -U0 failed (exit $diff0_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      rm -f "$exc_tmp"
+      return 24
+    fi
     scan_rc=0
-    printf '%s\n' "$staged" | bash "$checker" >/dev/null || scan_rc=$?
+    local _cur_file="" _added_tmp="" _dline="" _frc=0
+    _added_tmp="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-added.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_added_tmp" ] || [ ! -f "$_added_tmp" ]; then
+      echo "scripted-commit: BLOCKED credential scan (cannot create added-lines temp file); unstaging, no commit" >&2
+      rm -f "$exc_tmp"
+      git -C "$dir" reset -q >/dev/null 2>&1 || true
+      return 21
+    fi
+    while IFS= read -r _dline || [ -n "${_dline:-}" ]; do
+      case "$_dline" in
+        '+++ '*)
+          if [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
+            _frc=0
+            bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>&1 || _frc=$?
+            if [ "$_frc" -ne 0 ]; then scan_rc="$_frc"; break; fi
+          fi
+          _cur_file="${_dline#+++ }"
+          [ "$_cur_file" = "/dev/null" ] && _cur_file=""
+          case "$_cur_file" in b/*) _cur_file="${_cur_file#b/}" ;; esac
+          : >"$_added_tmp"
+          ;;
+        '+'*)
+          [ -n "$_cur_file" ] || continue
+          printf '%s\n' "${_dline#+}" >>"$_added_tmp"
+          ;;
+      esac
+    done <<<"$diff0"
+    if [ "$scan_rc" -eq 0 ] && [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
+      _frc=0
+      bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>&1 || _frc=$?
+      [ "$_frc" -ne 0 ] && scan_rc="$_frc"
+    fi
+    rm -f "$_added_tmp" "$exc_tmp"
   else
     scan_rc=2
     echo "scripted-commit: FAIL: missing sibling credential checker: $checker" >&2
@@ -242,7 +327,7 @@ scripted_commit_push() {
     git -C "$dir" reset -q >/dev/null 2>&1 || true
     return 21
   fi
-  # Scanner 2: gitleaks only if on PATH (absent path: logged, skipped).
+  # Scanner 2: gitleaks REQUIRED (audit-fixes S1; absent -> unstage + rc24).
   gl="$(command -v gitleaks 2>/dev/null || true)"
   if [ -n "$gl" ]; then
     local gl_help="" gl_flags="" tmpf=""
@@ -268,7 +353,9 @@ scripted_commit_push() {
       return 21
     fi
   else
-    echo "scripted-commit: credential scan 2/2: gitleaks not on PATH, skipped (scanner 1 ran)" >&2
+    echo "scripted-commit: FAIL: gitleaks not on PATH; credential scanner 2 is required — install pinned gitleaks v8.30.1 (scripts/init.sh pinned install or https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1); unstaging, no commit (ticket ${ticket:-?})" >&2
+    git -C "$dir" reset -q >/dev/null 2>&1 || true
+    return 24
   fi
   if ! git -C "$dir" commit -q -m "$msg" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git commit failed in $dir; unstaging to worktree-dirty (ticket ${ticket:-?})" >&2

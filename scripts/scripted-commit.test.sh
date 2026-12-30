@@ -42,6 +42,12 @@ mkrepo() { # <name> <branch>
   printf '%s' "$dir"
 }
 
+# Clean gitleaks stub on PATH from the start (scanner 2 is required,
+# audit-fixes S1); later shim section overrides per-case via PATH.
+CLEANBIN="$TMP/cleanbin"; mkdir -p "$CLEANBIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$CLEANBIN/gitleaks"; chmod +x "$CLEANBIN/gitleaks"
+export PATH="$CLEANBIN:$PATH"
+
 # Message template.
 check "message-template" "$(scripted_commit_message_of build t1)" "build(t1): sabo dispatch"
 
@@ -471,6 +477,62 @@ rm -f "$R/.env"
 out="$(scripted_commit_push "$R" opencode/t-delenv t-delenv "build(t-delenv): sabo dispatch" 2>"$TMP/delenv.err")" && rc=0 || rc=$?
 check "delenv-rc0" "$rc" "0"
 if git --git-dir="$TMP/delenv.git" cat-file -e "refs/heads/opencode/t-delenv:.env" 2>/dev/null; then bad "delenv-removed-at-tip"; else ok "delenv-removed-at-tip"; fi
+
+# Added-lines scan (audit-fixes S1): A2 scenario — a comment-only change
+# next to a credential-assignment line commits (context lines unscanned);
+# a real token on an ADDED line still refuses rc21.
+R="$(mkrepo a2scan opencode/t-a2scan)"
+printf 'def login(request):\n    password = request.form["password"]\n    return check(password)\n' >"$R/auth.py"
+git -C "$R" add auth.py && git -C "$R" commit -qm "seed auth" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:opencode/t-a2scan >/dev/null 2>&1 || true
+sed -i 's/^    return/    # validate the form\n    return/' "$R/auth.py"
+out="$(scripted_commit_push "$R" opencode/t-a2scan t-a2scan "build(t-a2scan): sabo dispatch" 2>"$TMP/a2scan.err")" && rc=0 || rc=$?
+check "a2scan-comment-only-rc0" "$rc" "0"
+check "a2scan-pushed" "$(git --git-dir="$TMP/a2scan.git" rev-parse refs/heads/opencode/t-a2scan 2>/dev/null)" "$out"
+R="$(mkrepo addtok opencode/t-addtok)"
+_faketok="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf 'token = "%s"\n' "$_faketok" >"$R/leak.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-addtok t-addtok "build(t-addtok): sabo dispatch" 2>"$TMP/addtok.err")" && rc=0 || rc=$?
+check "addtok-rc21" "$rc" "21"
+check "addtok-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+if git -C "$R" diff --cached --quiet; then ok "addtok-unstaged"; else bad "addtok-unstaged"; fi
+
+# Exceptions from BASE REF honored; worktree-only row does NOT exempt.
+# Base repo carries scripts/secret-exceptions.tsv on main (committed
+# directly); scanner 1 reads the base copy via git show.
+R="$(mkrepo excbase opencode/t-excbase)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\tauth.py\tfixture exception\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+git -C "$R" add scripts/secret-exceptions.tsv && git -C "$R" commit -qm "seed exceptions" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:main >/dev/null 2>&1 || true
+git -C "$R" config "branch.opencode/t-excbase.opencodeBase" main
+git -C "$R" checkout -q opencode/t-excbase 2>/dev/null || true
+printf 'password = "abc123xyz9"\n' >"$R/auth.py"
+out="$(scripted_commit_push "$R" opencode/t-excbase t-excbase "build(t-excbase): sabo dispatch" 2>"$TMP/excbase.err")" && rc=0 || rc=$?
+check "excbase-honored-rc0" "$rc" "0"
+R="$(mkrepo excwork opencode/t-excwork)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\tauth.py\tworktree-only exception attempt\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+printf 'password = "abc123xyz9"\n' >"$R/auth.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-excwork t-excwork "build(t-excwork): sabo dispatch" 2>"$TMP/excwork.err")" && rc=0 || rc=$?
+check "excwork-only-rc21" "$rc" "21"
+check "excwork-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+
+# Absent gitleaks -> rc24, unstaged, no commit (S1 required scanner 2).
+NOGL="$TMP/nogl-bin"; mkdir -p "$NOGL"
+for _tool in bash git mktemp rm cat cut grep sed awk date dirname basename tr sort head tail env sha256sum; do
+  ln -s "$(command -v "$_tool")" "$NOGL/$_tool" 2>/dev/null || true
+done
+R="$(mkrepo nogl opencode/t-nogl)"
+printf 'innocent\n' >>"$R/file.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(PATH="$NOGL" scripted_commit_push "$R" opencode/t-nogl t-nogl "build(t-nogl): sabo dispatch" 2>"$TMP/nogl.err")" && rc=0 || rc=$?
+check "nogl-rc24" "$rc" "24"
+check "nogl-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "gitleaks not on PATH" "$TMP/nogl.err" && ok "nogl-named" || bad "nogl-named"
+if git -C "$R" diff --cached --quiet; then ok "nogl-unstaged"; else bad "nogl-unstaged"; fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

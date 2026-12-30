@@ -113,6 +113,9 @@ EOF
 chmod +x "$TMP/stub-gh.sh"
 export GH_STUB_LOG="$TMP/gh-stub.log"
 export OWNER_CONFIRM_GH_BIN="$TMP/stub-gh.sh"
+mkdir -p "$TMP/glclean"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/glclean/gitleaks"; chmod +x "$TMP/glclean/gitleaks"
+export PATH="$TMP/glclean:$PATH"
 : >"$GH_STUB_LOG"
 
 export OPENCODE_EXEC_STATE="$TMP/state"
@@ -148,6 +151,7 @@ cat >"$TMP/.gitignore" <<'EOF'
 stub.log
 auth.json
 fakebin/
+glclean/
 fakebin-status/
 fakebin-snap/
 fakebin-preuntracked/

@@ -338,6 +338,45 @@ fi
 
 echo "Done. Next: run scripts/bootstrap.sh to clone/fetch, then scripts/doctor.sh if present."
 
+# gitleaks pinned install (audit-fixes S1): scripted-commit scanner 2
+# is REQUIRED fail-closed, so install the pinned release when missing.
+# sha256 verified against the pinned constants below (fetched from the
+# v8.30.1 release checksums file at authoring time). Dry-run prints
+# intent only; download/verify failure warns with the manual command
+# and never fails init (doctor FAILs until gitleaks lands).
+if ! command -v gitleaks >/dev/null 2>&1; then
+  _gl_ver="8.30.1"
+  _gl_os="$(uname -s)"; _gl_arch="$(uname -m)"
+  _gl_asset=""; _gl_sha=""
+  case "${_gl_os}-${_gl_arch}" in
+    Linux-x86_64) _gl_asset="gitleaks_${_gl_ver}_linux_x64.tar.gz"; _gl_sha="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" ;;
+    Linux-aarch64|Linux-arm64) _gl_asset="gitleaks_${_gl_ver}_linux_arm64.tar.gz"; _gl_sha="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080" ;;
+    Darwin-arm64) _gl_asset="gitleaks_${_gl_ver}_darwin_arm64.tar.gz"; _gl_sha="b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5" ;;
+    Darwin-x86_64) _gl_asset="gitleaks_${_gl_ver}_darwin_x64.tar.gz"; _gl_sha="dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709" ;;
+  esac
+  _gl_dest="${HOME}/.local/bin"
+  if [ -n "$_gl_asset" ]; then
+    _gl_url="https://github.com/gitleaks/gitleaks/releases/download/v${_gl_ver}/${_gl_asset}"
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "init.sh: would install gitleaks_${_gl_ver} from ${_gl_url} (sha256 ${_gl_sha}) to ${_gl_dest}/gitleaks (dry-run)"
+    else
+      _gl_tmp="$(mktemp -d 2>/dev/null || true)"
+      _gl_ok=0
+      if [ -n "$_gl_tmp" ] && curl -fsSL --max-time 120 -o "$_gl_tmp/gl.tgz" "$_gl_url" && printf '%s  %s\n' "$_gl_sha" "$_gl_tmp/gl.tgz" | sha256sum -c - >/dev/null 2>&1; then
+        mkdir -p "$_gl_dest" && tar -xzf "$_gl_tmp/gl.tgz" -C "$_gl_tmp" gitleaks && install -m 0755 "$_gl_tmp/gitleaks" "$_gl_dest/gitleaks" && _gl_ok=1
+      fi
+      if [ "$_gl_ok" = "1" ]; then
+        echo "init.sh: installed gitleaks_${_gl_ver} to ${_gl_dest}/gitleaks (sha256 verified)"
+      else
+        echo "init.sh: WARN: pinned gitleaks_${_gl_ver} install failed (download/sha256); manual install: curl -fsSL ${_gl_url} -o /tmp/gl.tgz && printf '%s  %s\n' ${_gl_sha} /tmp/gl.tgz | sha256sum -c - && tar -xzf /tmp/gl.tgz -C ${_gl_dest} gitleaks" >&2
+      fi
+      [ -n "$_gl_tmp" ] && rm -rf "$_gl_tmp"
+    fi
+  else
+    echo "init.sh: WARN: no pinned gitleaks asset for ${_gl_os}-${_gl_arch}; install manually from https://github.com/gitleaks/gitleaks/releases/tag/v${_gl_ver}" >&2
+  fi
+fi
+
 # Owner-run ruleset offer (audit-p0 G4, printed only — init never prompts
 # and never calls the API; the agent token lacks admin by design).
 _ruleset_remote="$(git -C "$DIR" remote get-url origin 2>/dev/null || true)"
