@@ -18,7 +18,7 @@
 # RISK-LOG.md`) before scanning/committing. Exempt files stay dirty,
 # unstaged, in the worktree. Non-root checkouts are unaffected.
 #
-# Credential gate, path-name refusal then two scanners in order:
+# Credential gate, path refusals then two scanners in order:
 #   0. Path-name refusal (audit-fixes S1): staged paths matching
 #      secret-material names — exact segment set: .env, .envrc,
 #      .env-*, .env.* with ONLY .env.example/.env.sample/.env.template
@@ -33,7 +33,15 @@
 #      a refused path never reaches commit even when its content
 #      matches no pattern. Test-fixture keys (e.g. testdata/test.key)
 #      refuse by name by design and need a manual owner commit —
-#      deliberate fail-closed.
+#      deliberate fail-closed. Manual owner commit is likewise the
+#      override for legit junk-shaped paths (e.g. new .log fixtures).
+#   0a. Junk-path refusal + count/size guards (audit-fixes S4/E3,
+#      after the secret path gate below): NEW paths only (A or R/C
+#      destination) matching junk segments (coverage/dist/build/
+#      node_modules/__pycache__/.DS_Store/local-config*/*.tsbuildinfo/
+#      *.pyc/*.log) refuse rc21 BLOCKED-JUNK-PATH; COMMIT_MAX_NEW_FILES
+#      (default 50) / COMMIT_MAX_DIFF_LINES (default 5000) guards from
+#      workspace.conf (0 disables; non-numeric rc24 staged-left).
 #   1. sibling check-brief-secrets.sh per file on ADDED LINES ONLY of
 #      the staged diff (-U0, label=<path>, exceptions from the BASE REF
 #      copy of scripts/secret-exceptions.tsv; missing or nonzero ->
@@ -82,6 +90,11 @@
 #      happens before scanning and leaves staged changes staged)
 
 SCRIPTED_COMMIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# conf_value for commit guards (audit-fixes S4); sibling lib, optional.
+if [ -r "$SCRIPTED_COMMIT_DIR/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPTED_COMMIT_DIR/conf-lib.sh"
+fi
 # shellcheck disable=SC2015 # A&&B||C intended: empty root disables exemption
 SCRIPTED_COMMIT_ROOT="$(cd "$SCRIPTED_COMMIT_DIR/.." 2>/dev/null && pwd -P || true)"
 
@@ -109,6 +122,21 @@ _scripted_secret_path_match() { # <path>: rc0 when any segment is secret-materia
         esac
         ;;
       .netrc|*.pem|*.key|*.p12|*.pfx|*.pem.*|*.key.*|*.p12.*|*.pfx.*|id_rsa*|id_ed25519*|credential*|secrets*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+_scripted_junk_path_match() { # <path>: rc0 when any segment is junk-shaped (new paths only; audit-fixes S4/E3)
+  local _rest="${1:-}" _seg=""
+  while [ -n "$_rest" ]; do
+    case "$_rest" in
+      */*) _seg="${_rest%%/*}"; _rest="${_rest#*/}" ;;
+      *) _seg="$_rest"; _rest="" ;;
+    esac
+    _seg="${_seg,,}"
+    case "$_seg" in
+      coverage|dist|build|node_modules|__pycache__|.ds_store|local-config*|*.tsbuildinfo|*.pyc|*.log) return 0 ;;
     esac
   done
   return 1
@@ -195,7 +223,7 @@ scripted_commit_push() {
   # destination only. Pure deletions (D) are not gated (removing a
   # tracked secret file must be committable). Refused paths print
   # %q-sanitized, never raw control bytes.
-  local names_tmp="" names_rc=0 refused_paths="" _st="" _spath="" _sdisplay=""
+  local names_tmp="" names_rc=0 refused_paths="" junk_paths="" new_count=0 _st="" _spath="" _sdisplay=""
   names_tmp="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-names.XXXXXX" 2>/dev/null || true)"
   if [ -z "$names_tmp" ] || [ ! -f "$names_tmp" ]; then
     echo "scripted-commit: FAIL: cannot create staged-names temp file in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
@@ -223,12 +251,76 @@ scripted_commit_push() {
       printf -v _sdisplay '%q' "$_spath"
       refused_paths="${refused_paths:+$refused_paths }$_sdisplay"
     fi
+    case "$_st" in
+      A|[RC]*)
+        new_count=$((new_count + 1))
+        if _scripted_junk_path_match "$_spath"; then
+          printf -v _sdisplay '%q' "$_spath"
+          junk_paths="${junk_paths:+$junk_paths }$_sdisplay"
+        fi
+        ;;
+    esac
   done <"$names_tmp"
   rm -f "$names_tmp"
   if [ -n "$refused_paths" ]; then
     echo "scripted-commit: BLOCKED credential-blocked path(s) by name: $refused_paths; unstaging, no commit (ticket ${ticket:-?})" >&2
     git -C "$dir" reset -q >/dev/null 2>&1 || true
     return 21
+  fi
+  # Junk-path refusal (audit-fixes S4/E3, scanner 0): NEW paths only
+  # (A or R/C destination, counted above) matching junk shapes refuse
+  # rc21 before scanner 1; modifications/deletions of already-tracked
+  # junk paths pass. Manual owner commit is the override.
+  if [ -n "$junk_paths" ]; then
+    echo "scripted-commit: BLOCKED-JUNK-PATH path(s) by name: $junk_paths; unstaging, no commit (ticket ${ticket:-?})" >&2
+    git -C "$dir" reset -q >/dev/null 2>&1 || true
+    return 21
+  fi
+  # Count/size guards (S4/E3): COMMIT_MAX_NEW_FILES (default 50) /
+  # COMMIT_MAX_DIFF_LINES (default 5000) from the platform conf
+  # ($SCRIPTED_COMMIT_ROOT/scripts/workspace.conf) commented-form keys
+  # via conf_value; empty/absent -> default, 0 ->
+  # guard disabled, non-numeric -> fail closed rc24 staged-left-staged
+  # (mirrors the staged-diff failure above: never scan/commit on a
+  # broken guard config, tree state untouched for manual inspection).
+  local _max_new="" _max_lines="" _diff_lines="" _numstat_rc=0
+  # Trusted source (S4 fix): limits come from the PLATFORM conf beside
+  # this script (SCRIPTED_COMMIT_ROOT), never the target worktree — a
+  # target repo cannot self-disable its guards with a same-commit
+  # workspace.conf. Missing platform conf -> defaults.
+  if command -v conf_value >/dev/null 2>&1; then
+    _max_new="$(conf_value "$SCRIPTED_COMMIT_ROOT/scripts/workspace.conf" COMMIT_MAX_NEW_FILES)"
+    _max_lines="$(conf_value "$SCRIPTED_COMMIT_ROOT/scripts/workspace.conf" COMMIT_MAX_DIFF_LINES)"
+  fi
+  case "$_max_new" in
+    '') _max_new="50" ;;
+    *[!0-9]*)
+      echo "scripted-commit: FAIL: COMMIT_MAX_NEW_FILES must be a non-negative integer or 0 (got: $_max_new) in platform conf $SCRIPTED_COMMIT_ROOT/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      return 24 ;;
+  esac
+  case "$_max_lines" in
+    '') _max_lines="5000" ;;
+    *[!0-9]*)
+      echo "scripted-commit: FAIL: COMMIT_MAX_DIFF_LINES must be a non-negative integer or 0 (got: $_max_lines) in platform conf $SCRIPTED_COMMIT_ROOT/scripts/workspace.conf; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      return 24 ;;
+  esac
+  if [ "$_max_new" != "0" ] && [ "$new_count" -gt "$_max_new" ]; then
+    echo "scripted-commit: BLOCKED-JUNK-PATH new-files=$new_count > COMMIT_MAX_NEW_FILES=$_max_new; unstaging, no commit (ticket ${ticket:-?})" >&2
+    git -C "$dir" reset -q >/dev/null 2>&1 || true
+    return 21
+  fi
+  if [ "$_max_lines" != "0" ]; then
+    _diff_lines="$(git -C "$dir" diff --cached --numstat 2>/dev/null | awk '{ if ($1 ~ /^[0-9]+$/) a += $1; if ($2 ~ /^[0-9]+$/) d += $2 } END { print a + d + 0 }')" || _numstat_rc=$?
+    if [ "$_numstat_rc" -ne 0 ]; then
+      echo "scripted-commit: FAIL: git diff --cached --numstat failed (exit $_numstat_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
+      return 24
+    fi
+    case "$_diff_lines" in ''|*[!0-9]*) _diff_lines=0 ;; esac
+    if [ "$_diff_lines" -gt "$_max_lines" ]; then
+      echo "scripted-commit: BLOCKED-JUNK-PATH diff-lines=$_diff_lines > COMMIT_MAX_DIFF_LINES=$_max_lines; unstaging, no commit (ticket ${ticket:-?})" >&2
+      git -C "$dir" reset -q >/dev/null 2>&1 || true
+      return 21
+    fi
   fi
   # Scanner 1 (audit-fixes S1): per-file ADDED-LINES scan of the staged
   # diff (-U0, tracked via +++ b/ headers; +++ headers, context and

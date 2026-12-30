@@ -2982,6 +2982,34 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-crashnb >/dev/null 2>&1 || true
 
+# (sa4-e3) Junk-path refusal threads BLOCKED-JUNK-PATH into the
+# dirty-finishes ledger (no stash; tree left dirty on the ticket branch).
+cat >"$TMP/stub-junk.sh" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p coverage
+printf 'junk\n' >coverage/junk.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-junk.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+junk_rc=0
+OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-junkpath --dir "$SVC" --task-class build -- "junk path check" >/dev/null 2>"$TMP/junkpath.err" || junk_rc=$?
+_jrow="$(awk -F'\t' -v t="t-junkpath" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+if [ "$junk_rc" -eq 1 ] && grep -qF "BLOCKED-JUNK-PATH" "$TMP/junkpath.err" \
+    && [ "$(printf '%s' "$_jrow" | awk -F'\t' '{print $6}')" = "BLOCKED-JUNK-PATH" ] \
+    && ! git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-junkpath"; then
+  echo "ok: junkpath-ledger-blocked-junk-ref-no-stash"; PASS=$((PASS+1))
+else
+  echo "NOT OK: junkpath rc=$junk_rc ledger_row=[$_jrow] stderr:"; cat "$TMP/junkpath.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$SVC/coverage"
+git -C "$SVC" checkout -q -- . 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

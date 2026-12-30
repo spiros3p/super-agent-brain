@@ -408,7 +408,7 @@ spath_case() { # <name> <path> <content> <want-rc>: sets R
   check "spath-$1-rc$4" "$rc" "$4"
   if [ "$4" = "21" ]; then
     check "spath-$1-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-    grep -qF "credential-blocked path" "$TMP/$1.err" && ok "spath-$1-named" || bad "spath-$1-named"
+    { grep -qF "credential-blocked path" "$TMP/$1.err" || grep -qF "BLOCKED-JUNK-PATH" "$TMP/$1.err"; } && ok "spath-$1-named" || bad "spath-$1-named"
     grep -qF "$2" "$TMP/$1.err" && ok "spath-$1-path-named" || bad "spath-$1-path-named"
     if git -C "$R" diff --cached --quiet; then ok "spath-$1-unstaged"; else bad "spath-$1-unstaged"; fi
     if git --git-dir="$TMP/$1.git" rev-parse --verify --quiet "refs/heads/opencode/t-$1" >/dev/null 2>&1; then bad "spath-$1-nothing-pushed"; else ok "spath-$1-nothing-pushed"; fi
@@ -587,6 +587,82 @@ check "nogl-rc24" "$rc" "24"
 check "nogl-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
 grep -qF "gitleaks not on PATH" "$TMP/nogl.err" && ok "nogl-named" || bad "nogl-named"
 if git -C "$R" diff --cached --quiet; then ok "nogl-unstaged"; else bad "nogl-unstaged"; fi
+
+# Junk-path refusal + guards (audit-fixes S4/E3): NEW junk paths refuse
+# rc21 BLOCKED-JUNK-PATH; tracked junk modifications pass; count/size
+# guards trip rc21, non-numeric guard config rc24 staged-left.
+spath_case junkcov "coverage/lcov.info" "innocuous coverage bytes
+" 21
+R="$(mkrepo junkmod opencode/t-junkmod)"
+mkdir -p "$R/coverage"
+printf 'base coverage\n' >"$R/coverage/x.txt"
+git -C "$R" add coverage/x.txt && git -C "$R" commit -qm "seed tracked coverage" >/dev/null 2>&1
+printf 'modified coverage\n' >>"$R/coverage/x.txt"
+out="$(scripted_commit_push "$R" opencode/t-junkmod t-junkmod "build(t-junkmod): sabo dispatch" 2>"$TMP/junkmod.err")" && rc=0 || rc=$?
+check "junkmod-tracked-modified-rc0" "$rc" "0"
+spath_case junklocal "local-config.json" '{"setting": true}
+' 21
+spath_case junkdist "sub/dist/app.js" "innocuous js
+" 21
+R="$(mkrepo manyfiles opencode/t-many)"
+for _i in $(seq -w 1 51); do printf 'x\n' >"$R/f$_i.txt"; done
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-many t-many "build(t-many): sabo dispatch" 2>"$TMP/many.err")" && rc=0 || rc=$?
+check "manyfiles-rc21" "$rc" "21"
+check "manyfiles-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH new-files=51 > COMMIT_MAX_NEW_FILES=50" "$TMP/many.err" && ok "manyfiles-count-named" || bad "manyfiles-count-named"
+if git -C "$R" diff --cached --quiet; then ok "manyfiles-unstaged"; else bad "manyfiles-unstaged"; fi
+# Guard thresholds live in the PLATFORM conf beside the sourced
+# script (S4 fix): fixture-root copies of scripted-commit.sh +
+# conf-lib.sh + check-brief-secrets.sh, sourced in a subshell so
+# SCRIPTED_COMMIT_ROOT points at the fixture root.
+make_guard_root() { # <dir> <conf-lines...>: fixture platform root copy
+  local _root="$1"; shift
+  mkdir -p "$_root/scripts"
+  cp "$HERE/scripted-commit.sh" "$HERE/conf-lib.sh" "$HERE/check-brief-secrets.sh" "$_root/scripts/"
+  printf '%s\n' "$@" >"$_root/scripts/workspace.conf"
+}
+R="$(mkrepo difflines opencode/t-dlines)"
+printf 'l1\nl2\nl3\nl4\nl5\nl6\n' >"$R/big.txt"
+make_guard_root "$TMP/guardroot5" '# COMMIT_MAX_DIFF_LINES=5'
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardroot5/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines.err")" && rc=0 || rc=$?
+check "dlines-rc21" "$rc" "21"
+check "dlines-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH" "$TMP/dlines.err" && grep -qF "diff-lines=" "$TMP/dlines.err" && ok "dlines-named" || bad "dlines-named"
+make_guard_root "$TMP/guardroot0" '# COMMIT_MAX_DIFF_LINES=0'
+out="$( ( . "$TMP/guardroot0/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines0.err")" && rc=0 || rc=$?
+check "dlines-disabled-rc0" "$rc" "0"
+make_guard_root "$TMP/guardrootbad" '# COMMIT_MAX_DIFF_LINES=abc'
+R="$(mkrepo badguard opencode/t-badguard)"
+printf 'innocent\n' >"$R/innocent.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardrootbad/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-badguard t-badguard "build(t-badguard): sabo dispatch" ) 2>"$TMP/badguard.err")" && rc=0 || rc=$?
+check "badguard-rc24" "$rc" "24"
+check "badguard-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "COMMIT_MAX_DIFF_LINES must be a non-negative integer" "$TMP/badguard.err" && ok "badguard-named" || bad "badguard-named"
+if git -C "$R" diff --cached --quiet; then bad "badguard-staged-left-staged"; else ok "badguard-staged-left-staged"; fi
+# Trusted-source regression: target-repo conf self-disable is IGNORED
+# (platform default 50 governs; 55 new files still refuse rc21).
+R="$(mkrepo selfdisable opencode/t-selfdisable)"
+mkdir -p "$R/scripts"
+printf '# COMMIT_MAX_NEW_FILES=0\n' >"$R/scripts/workspace.conf"
+for _i in $(seq -w 1 55); do printf 'x\n' >"$R/s$_i.txt"; done
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-selfdisable t-selfdisable "build(t-selfdisable): sabo dispatch" 2>"$TMP/selfdisable.err")" && rc=0 || rc=$?
+check "selfdisable-rc21" "$rc" "21"
+check "selfdisable-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH" "$TMP/selfdisable.err" && ok "selfdisable-named" || bad "selfdisable-named"
+# Platform limit enforced on a child repo with no conf of its own:
+# fixture platform conf COMMIT_MAX_NEW_FILES=1 + 2 new files -> rc21.
+make_guard_root "$TMP/guardroot1" '# COMMIT_MAX_NEW_FILES=1'
+R="$(mkrepo childlimit opencode/t-childlimit)"
+printf 'a\n' >"$R/one.txt"; printf 'b\n' >"$R/two.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardroot1/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-childlimit t-childlimit "build(t-childlimit): sabo dispatch" ) 2>"$TMP/childlimit.err")" && rc=0 || rc=$?
+check "childlimit-rc21" "$rc" "21"
+check "childlimit-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "new-files=2 > COMMIT_MAX_NEW_FILES=1" "$TMP/childlimit.err" && ok "childlimit-named" || bad "childlimit-named"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
