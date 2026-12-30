@@ -8,7 +8,7 @@
 #   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH,
 #     CURRENT_BRANCH, TICKET (check_branch_base / restore_on_preexec_fail /
 #     sync_and_attach / attach_branch; ${VAR:-} guards kept).
-#   Written: BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
+#   Written: BRANCH, BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
 #     BRANCH_CREATED (attach_branch); otherwise none (stdout/rc only),
 #     except restore_on_preexec_fail clears the EXIT trap and
 #     checkouts/deletes branches via git, and attach_branch arms the
