@@ -12,26 +12,33 @@
 #     EFFECTIVE_SESSION_ID, SESSION_ID, ROLE, REAL_DIR, AUTH_FILE, BRANCH,
 #     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
 #     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
-#     _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL, WORKSPACE_SLUG;
-#     env OPENCODE_EXEC_TICKET_BIN n/a. REPO_LOCK_FD inherited at call time.
+#     OPENCODE_BIN, _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL,
+#     WORKSPACE_SLUG. REPO_LOCK_FD inherited at call time.
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
-#     STATE, MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
-#     EFFECTIVE_SESSION_ID, LOG_FILE, TS_EPOCH, TS_ISO, args (array),
-#     REVIEW_CAPTURE_FILE, SESSION_CREATED, REVIEW_WIN_START,
-#     REVIEW_WIN_END, REVIEW_PRE_MAX, PLAN_PRE_DIGEST, PLAN_PRE_OK, rc,
-#     spawn_rc; scratch _review_checker/_receipt_bin family n/a here.
+#     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
+#     EFFECTIVE_SESSION_ID, LOG_FILE, TS_EPOCH, TS_ISO, TITLE, REASON_LOG,
+#     _confirm_ledger, args (array), REVIEW_CAPTURE_FILE, SESSION_CREATED,
+#     REVIEW_WIN_START, REVIEW_WIN_END, REVIEW_PRE_MAX, PLAN_PRE_DIGEST,
+#     PLAN_PRE_OK, rc, spawn_rc; exported XDG_DATA_HOME, XDG_STATE_HOME,
+#     XDG_CACHE_HOME, OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_LANE,
+#     OPENCODE_ROLE, OPENCODE_AGENT, OPENCODE_MODEL, OPENCODE_VARIANT,
+#     OPENCODE_TICKET, OPENCODE_ORCHESTRATOR_MODEL,
+#     OPENCODE_ORCHESTRATOR_VARIANT.
 #   FDs touched: REPO_LOCK_FD inherited at call time and closed in spawn
 #     children via {REPO_LOCK_FD}>&- redirections (wrapper keeps its own);
 #     ledger lock via ledger_lock_acquire/release (dispatch-log append in
-#     setup_run_state).
-#   External commands: git (config in setup via branch-base record is in
-#     exec-sync attach path; snapshot git via plan_snapshot_digest),
-#     mkdir, chmod, ln, date, printf, tee (capture pipelines), env;
-#     sourced fns build_runtime_facts (exec-facts.sh), secret_redact_all
-#     (entry), queue_slug (queue-lib.sh), plan_snapshot_digest
-#     (exec-sync.sh), owner_confirm_consumed / owner_confirm_consume
-#     (owner-confirm.sh), ledger_lock_acquire / ledger_lock_release /
-#     ledger_rotate_if_needed / ledger_index_upsert (ledger-lib.sh).
+#     setup_run_state); trap state: spawn_executor clears the EXIT trap
+#     (trap - EXIT) after the consume point, verbatim position.
+#   External commands: git (snapshot git via plan_snapshot_digest),
+#     mkdir, chmod, ln, date, printf, tee (capture pipelines), env, bash
+#     (checker --pre-max invocation); entry helpers die,
+#     dr_routing_orchestrator_model / dr_routing_orchestrator_variant
+#     (dispatch-rules.sh); sourced fns build_runtime_facts (exec-facts.sh),
+#     secret_redact_all (entry), queue_slug (queue-lib.sh),
+#     plan_snapshot_digest (exec-sync.sh), owner_confirm_consumed /
+#     owner_confirm_consume (owner-confirm.sh), ledger_lock_acquire /
+#     ledger_lock_release / ledger_rotate_if_needed / ledger_index_upsert /
+#     ledger_close_lock_fds (ledger-lib.sh).
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
 
