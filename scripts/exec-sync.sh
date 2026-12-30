@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # exec-sync.sh - repo-sync helpers extracted from opencode-exec.sh
-# (seam-splits S2). Function bodies verbatim from entry.
+# (seam-splits S2; crash_recover_dirty is new in S3, sonnet-audit).
+# Function bodies verbatim from entry (except crash_recover_dirty).
 # Sourced only by opencode-exec.sh: function definitions, no exec side effects.
 #
 # Globals contract:
 #   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH,
-#     CURRENT_BRANCH, TICKET, _dirty_tree (check_branch_base /
+#     CURRENT_BRANCH, TICKET, STATE_ROOT, _dirty_tree (check_branch_base /
 #     restore_on_preexec_fail / sync_and_attach / attach_branch /
-#     crash_recover_dirty; ${VAR:-} guards kept).
+#     crash_recover_dirty; ${VAR:-} guards kept). REPO_LOG and
+#     OPENCODE_EXEC_TICKET_BIN are reached via sibling
+#     dirty_finish_ticket (exec-outcome.sh), not read here directly.
 #   Written: BRANCH, BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
 #     BRANCH_CREATED (attach_branch), START_BRANCH, CURRENT_BRANCH,
 #     RESTORE_BRANCH, _restored_current (crash_recover_dirty);
@@ -268,10 +271,15 @@ return 0
 # 64 fail-closed (never proceeds dirty). Reads entry-computed
 # _dirty_tree; writes START_BRANCH/CURRENT_BRANCH/RESTORE_BRANCH.
 crash_recover_dirty() {
-  local _ts="" _unpushed="unknown" _stash_ref="" _stash_rc=0 _target="" _df_files=""
+  local _ts="" _unpushed="unknown" _stash_ref="" _stash_rc=0 _target="" _df_files="" _log_out="" _log_rc=0
   _ts="$(date +%s)"
-  _unpushed="$(git -C "$REAL_DIR" log --oneline "refs/remotes/origin/$BASE..HEAD" 2>/dev/null | grep -c . || true)"
-  case "$_unpushed" in ''|*[!0-9]*) _unpushed="unknown" ;; esac
+  _log_out="$(git -C "$REAL_DIR" log --oneline "refs/remotes/origin/$BASE..HEAD" 2>/dev/null)" || _log_rc=$?
+  if [ "$_log_rc" -ne 0 ]; then
+    _unpushed="unknown"
+  else
+    _unpushed="$(printf '%s\n' "$_log_out" | grep -c . || true)"
+    case "$_unpushed" in ''|*[!0-9]*) _unpushed="unknown" ;; esac
+  fi
   _restored_current="$BRANCH"
   if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
     git -C "$REAL_DIR" stash push --include-untracked -m "sabo crash-recovery ticket=$TICKET ts=$_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
@@ -284,9 +292,19 @@ crash_recover_dirty() {
   if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BASE" >/dev/null 2>&1; then
     _target="$BASE"
   else
-    _target="origin/$BASE"
+    # No local base branch: recreate it from origin/$BASE so the
+    # restored checkout (and post-run restore) lands on a real branch,
+    # never a detached HEAD (S3 fix).
+    if ! git -C "$REAL_DIR" branch "$BASE" "origin/$BASE" >/dev/null 2>&1; then
+      echo "opencode-exec: FAIL: crash recovery for ticket $TICKET in $REAL_DIR: cannot create local base branch $BASE from origin/$BASE after stash; leftovers already stashed safely as $_stash_ref (git -C $REAL_DIR stash list)" >&2
+      return 1
+    fi
+    _target="$BASE"
   fi
-  git -C "$REAL_DIR" checkout -q "$_target" >/dev/null 2>&1 || return 1
+  if ! git -C "$REAL_DIR" checkout -q "$_target" >/dev/null 2>&1; then
+    echo "opencode-exec: FAIL: crash recovery for ticket $TICKET in $REAL_DIR: checkout of $_target after stash failed; leftovers already stashed safely as $_stash_ref (git -C $REAL_DIR stash list)" >&2
+    return 1
+  fi
   START_BRANCH="$_target"
   CURRENT_BRANCH="$_target"
   # shellcheck disable=SC2034 # RESTORE_BRANCH read by dirty_finish_ticket (exec-outcome.sh)
