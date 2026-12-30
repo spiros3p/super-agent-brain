@@ -93,6 +93,10 @@ case "$op1 $op2" in
               if [ -n "$jqf" ]; then jq -r "$jqf" "$FAKE_DIR/treejson-$tsh"; else jq -r '.tree[] | if (.path | test("\n|\r")) then error("newline-or-cr-in-tree-path") else "\(.mode) \(.path)" end' "$FAKE_DIR/treejson-$tsh"; fi
             elif [ -f "$FAKE_DIR/tree-$tsh" ]; then cat "$FAKE_DIR/tree-$tsh"; else printf ''; fi ;;
         esac ;;
+      repos/*/rulesets*)
+        if [ -f "$FAKE_DIR/rulesets" ]; then cat "$FAKE_DIR/rulesets"; else printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main","refs/heads/dev"],"exclude":[]}}}]'; fi ;;
+      repos/*)
+        if [ -f "$FAKE_DIR/defaultbranch" ]; then cat "$FAKE_DIR/defaultbranch"; else printf 'main\n'; fi ;;
       *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
     esac
     ;;
@@ -535,6 +539,9 @@ if grep -q "pr merge" "$FAKE_LOG"; then check "merge-production-base-no-merge" "
 if grep -q "pr edit" "$FAKE_LOG"; then check "merge-production-base-no-edit" "edited" "not-edited"; else check "merge-production-base-no-edit" "yes" "yes"; fi
 
 # 8b. pr-merge refuses a non-dev base by default (exit 64), allows when configured.
+# (S6: main is the detected default; dev-only ruleset keeps this refusal
+# at the ruleset gate — remove the fixture after so default covering applies.)
+printf '[{"name":"protect-dev","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/dev"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
 printf '%s' "$GOOD_BODY" >"$FAKE_DIR/body-14"
 printf 'main' >"$FAKE_DIR/base-14"
 : >"$FAKE_LOG"
@@ -543,6 +550,7 @@ out="$(main_pr_merge o/r 14 2>&1)"; code=$?
 set -e
 check "merge-non-dev-base-refused" "$code" "64"
 if grep -q "pr merge" "$FAKE_LOG"; then check "merge-non-dev-base-no-merge" "merged" "not-merged"; else check "merge-non-dev-base-no-merge" "yes" "yes"; fi
+rm -f "$FAKE_DIR/rulesets"
 
 # 9. pr-merge stamps the default reviewer, merges, prints the merge commit.
 NONE_YET='body
@@ -2386,6 +2394,58 @@ case "$(cat "$FAKE_DIR/edited-body-905")" in
   *"Reviewer: opencode / plan / custom/a-model"*) check "asrun-explicit-asrun-stamps-a" "yes" "yes" ;;
   *) check "asrun-explicit-asrun-stamps-a" "$(cat "$FAKE_DIR/edited-body-905")" "*custom/a-model*" ;;
 esac
+# S6 default-branch ruleset gate (sonnet-audit): base == detected
+# default (main) requires a verified active covering ruleset;
+# PR_MERGE_ALLOWED_BASES can never open it. Fake rulesets file per case.
+s6_body() { # <pr>: standard t1 body (reviewer none yet)
+  printf '%s' "$NONE_YET" >"$FAKE_DIR/body-$1"
+}
+printf 'main' >"$FAKE_DIR/base-920"; s6_body 920; rm -f "$FAKE_DIR/rulesets" "$FAKE_DIR/defaultbranch"
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 920 2>&1)"; code=$?
+set -e
+check "s6-main-ruleset-covering-proceeds" "$code" "0"
+printf '[]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-921"; s6_body 921
+: >"$FAKE_LOG"
+set +e
+out="$(PR_MERGE_ALLOWED_BASES=main main_pr_merge o/r 921 2>&1)"; code=$?
+set -e
+check "s6-main-no-ruleset-allowlist-cannot-open-rc64" "$code" "64"
+case "$out" in *"ruleset"*) check "s6-main-no-ruleset-named" "yes" "yes" ;; *) check "s6-main-no-ruleset-named" "$out" "*ruleset*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "s6-main-no-ruleset-no-merge" "merged" "not-merged"; else check "s6-main-no-ruleset-no-merge" "yes" "yes"; fi
+printf '[{"name":"protect-main","enforcement":"disabled","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-922"; s6_body 922
+set +e
+out="$(main_pr_merge o/r 922 2>&1)"; code=$?
+set -e
+check "s6-main-disabled-ruleset-refuses" "$code" "64"
+printf '[{"name":"protect-dev","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/dev"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-923"; s6_body 923
+set +e
+out="$(main_pr_merge o/r 923 2>&1)"; code=$?
+set -e
+check "s6-main-devonly-ruleset-refuses" "$code" "64"
+printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main","refs/heads/dev"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf 'production' >"$FAKE_DIR/base-924"; s6_body 924
+set +e
+out="$(main_pr_merge o/r 924 2>&1)"; code=$?
+set -e
+check "s6-production-still-refused-with-ruleset" "$code" "64"
+printf 'dev' >"$FAKE_DIR/base-925"; s6_body 925
+: >"$FAKE_LOG"
+set +e
+out="$(main_pr_merge o/r 925 2>&1)"; code=$?
+set -e
+check "s6-dev-nondefault-proceeds" "$code" "0"
+printf '[{"name":"protect-default","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/~DEFAULT_BRANCH"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-926"; s6_body 926
+set +e
+out="$(main_pr_merge o/r 926 2>&1)"; code=$?
+set -e
+check "s6-main-default-pattern-covers" "$code" "0"
+rm -f "$FAKE_DIR/rulesets"
 # prgate_review_model unit: latest sidecar row wins, missing -> unknown.
 check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
 check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"

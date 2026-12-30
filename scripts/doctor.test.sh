@@ -50,6 +50,9 @@ for a in "$@"; do
     user.email)
       if [ "${FAKE_GIT_EMAIL+x}" = x ]; then printf '%s\n' "$FAKE_GIT_EMAIL"; else echo "test@example.invalid"; fi
       exit 0 ;;
+    remote)
+      printf '%s\n' "${FAKE_GIT_REMOTE:-}"
+      exit 0 ;;
     core.hooksPath)
       if [ "${FAKE_HOOKS_PATH+x}" = x ]; then printf '%s\n' "$FAKE_HOOKS_PATH"; fi
       exit 0 ;;
@@ -63,8 +66,16 @@ EOF
       jq) printf '#!/usr/bin/env bash\necho "jq-1.7.1"\n' >"$dir/jq" ;;
       rg) printf '#!/usr/bin/env bash\necho "ripgrep 14.0.0"\n' >"$dir/rg" ;;
       shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
-      python3) printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3" ;;
-      gh) printf '#!/usr/bin/env bash\necho "gh version 2.0.0"\n' >"$dir/gh" ;;
+      python3) _py="$(type -P python3 || true)"; if [ -n "$_py" ]; then printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$_py" >"$dir/python3"; else printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3"; fi ;;
+      gh) cat >"$dir/gh" <<'GHSTUB'
+#!/usr/bin/env bash
+case "$*" in
+  *api*repos/*/rulesets*) printf '%s' "${FAKE_RULESETS_JSON:-[]}"; exit 0 ;;
+  *api*repos/*) printf '%s\n' "${FAKE_DEFAULT_BRANCH:-main}"; exit 0 ;;
+esac
+echo "gh version 2.0.0"
+GHSTUB
+        chmod +x "$dir/gh" ;;
       supervisorctl) printf '#!/usr/bin/env bash\necho "supervisorctl 4.2.1"\n' >"$dir/supervisorctl" ;;
       setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
       gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
@@ -80,6 +91,7 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   local dir="$1" mode="$2" s
   mkdir -p "$dir/scripts" "$dir/opencode/models"
   cp "$HERE/conf-lib.sh" "$dir/scripts/conf-lib.sh"
+  cp "$HERE/pr-gate.sh" "$dir/scripts/pr-gate.sh"
   for s in run-tests dispatch-guard opencode-exec doctor; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$dir/scripts/$s.sh"
     chmod +x "$dir/scripts/$s.sh"
@@ -537,6 +549,25 @@ sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
 run_doctor "$BIN_OK" "$FIX"
 eq "approver-unresolved-exit" "$rc" "1"
 if grep -qE "^FAIL[[:space:]]+approver-owner" "$TMP/out" && grep -qF -- "--owner-confirm-user" "$TMP/out"; then ok "approver-unresolved-fail-names-fix"; else bad "approver-unresolved-fail-names-fix"; cat "$TMP/out"; fi
+
+# 44. Default-branch ruleset (sonnet-audit S6): --network PASSes with a
+#     covering active ruleset (gh stub via FAKE_* envs), WARNs when
+#     none/unparseable; offline always WARN-skips (checked in §41 area
+#     output via the network case below re-run offline).
+FIX="$TMP/fix-ruleset"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch[[:space:]]+skipped offline" "$TMP/out"; then ok "ruleset-offline-warn-skip"; else bad "ruleset-offline-warn-skip"; cat "$TMP/out"; fi
+export GH_AGENT_BIN="$BIN_OK/gh" FAKE_GIT_REMOTE="https://github.com/owner/repo.git" FAKE_RULESETS_JSON='[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}}}]'
+run_doctor "$BIN_OK" "$FIX" --network
+if grep -qE "^PASS[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-network-covering-pass"; else bad "ruleset-network-covering-pass"; cat "$TMP/out"; fi
+export FAKE_RULESETS_JSON='[]'
+run_doctor "$BIN_OK" "$FIX" --network
+eq "ruleset-none-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-none-warn"; else bad "ruleset-none-warn"; cat "$TMP/out"; fi
+export FAKE_RULESETS_JSON='not-json{{'
+run_doctor "$BIN_OK" "$FIX" --network
+eq "ruleset-unparseable-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-unparseable-warn"; else bad "ruleset-unparseable-warn"; cat "$TMP/out"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

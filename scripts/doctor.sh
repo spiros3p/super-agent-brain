@@ -71,6 +71,10 @@ if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/conf-lib.sh"
 fi
+if [ -r "$SCRIPT_DIR/pr-gate.sh" ]; then
+  # shellcheck source=pr-gate.sh
+  . "$SCRIPT_DIR/pr-gate.sh"
+fi
 
 NAMES=()
 STATUSES=()
@@ -418,8 +422,33 @@ EOF
         ;;
     esac
   fi
+
+  # Default-branch ruleset (sonnet-audit S6): WARN-only here (merge-time
+  # refusal lives in pr-merge.sh). Needs gh api; never FAILs doctor.
+  _ruleset_repo="$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)"
+  _ruleset_repo="${_ruleset_repo%.git}"
+  _ruleset_repo="${_ruleset_repo%/}"
+  case "$_ruleset_repo" in
+    *://*) _ruleset_repo="${_ruleset_repo#*://*/}" ;;
+    *@*:*) _ruleset_repo="${_ruleset_repo##*:}" ;;
+  esac
+  if ! declare -F prgate_ruleset_covers >/dev/null 2>&1; then
+    add_check WARN "ruleset-default-branch" "pr-gate.sh helpers unavailable; cannot verify"
+  elif [ -z "$_ruleset_repo" ]; then
+    add_check WARN "ruleset-default-branch" "cannot determine origin repo; skipped"
+  else
+    _ddb="$(prgate_default_branch "$_ruleset_repo" 2>/dev/null || true)"
+    if [ -z "$_ddb" ]; then
+      add_check WARN "ruleset-default-branch" "cannot detect default branch for $_ruleset_repo (gh api + origin/HEAD unavailable); unverifiable"
+    elif prgate_ruleset_covers "$_ruleset_repo" "$_ddb" "$_ddb"; then
+      add_check PASS "ruleset-default-branch" "active ruleset covers default branch $_ddb"
+    else
+      add_check WARN "ruleset-default-branch" "no active ruleset covers default branch $_ddb (run the init.sh ruleset offer once as owner; GitHub Free cannot enforce rulesets on private repos)"
+    fi
+  fi
 else
   add_check WARN "token-scope" "skipped (offline); run doctor.sh --network"
+  add_check WARN "ruleset-default-branch" "skipped offline (run doctor.sh --network)"
 fi
 
 # --- Emit: human table (default) or JSON object. ---
