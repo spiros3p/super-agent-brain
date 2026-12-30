@@ -50,14 +50,19 @@ EXC_PATTERN=(); EXC_SCOPE=()
 if [ -n "$EXCEPTIONS_FILE" ]; then
   [ -r "$EXCEPTIONS_FILE" ] || fail_usage "cannot read exceptions file: $EXCEPTIONS_FILE"
   _exc_ln=0
-  while IFS=$'\t' read -r _exc_pat _exc_scope _exc_reason _exc_epoch _exc_rest || [ -n "${_exc_pat:-}" ]; do
+  while IFS= read -r _exc_raw || [ -n "${_exc_raw:-}" ]; do
     _exc_ln=$((_exc_ln+1))
-    case "$_exc_pat" in
+    case "$_exc_raw" in
       ''|'#'*) continue ;;
     esac
-    if [ -z "${_exc_epoch:-}" ] || [ -n "${_exc_rest:-}" ]; then
-      fail_usage "malformed exceptions row at $EXCEPTIONS_FILE:$_exc_ln (want exactly 4 tab-separated fields)"
+    # Strict field count on RAW tabs first: exactly 3 tabs (4 fields) —
+    # a trailing-tab 5-field row is malformed even though field-splitting
+    # would silently drop the empty tail.
+    _exc_tabs="$(printf '%s' "$_exc_raw" | tr -cd '\t' | wc -c | tr -d ' ')"
+    if [ "$_exc_tabs" != "3" ]; then
+      fail_usage "malformed exceptions row at $EXCEPTIONS_FILE:$_exc_ln (want exactly 3 tabs / 4 fields)"
     fi
+    IFS=$'\t' read -r _exc_pat _exc_scope _exc_reason _exc_epoch <<<"$_exc_raw"
     EXC_PATTERN+=("$_exc_pat")
     EXC_SCOPE+=("$_exc_scope")
   done <"$EXCEPTIONS_FILE"

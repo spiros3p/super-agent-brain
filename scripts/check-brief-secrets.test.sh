@@ -195,6 +195,10 @@ printf 'password_assignment\tonly-two-fields\n' >"$TMP/exc-malformed.tsv"
 rc=0
 printf '%s' 'hello' | bash "$CHECK" --exceptions "$TMP/exc-malformed.tsv" >/dev/null 2>"$TMP/exc-malformed.err" || rc=$?
 if [ "$rc" -eq 2 ]; then echo "ok: exc-malformed-tsv-exit2"; PASS=$((PASS+1)); else echo "NOT OK: exc-malformed rc=$rc (want 2) err:"; cat "$TMP/exc-malformed.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+printf 'password_assignment\tauth.py\ttrailing tab row\t1700000000\t\n' >"$TMP/exc-trailing.tsv"
+rc=0
+printf '%s' 'hello' | bash "$CHECK" --exceptions "$TMP/exc-trailing.tsv" >/dev/null 2>"$TMP/exc-trailing.err" || rc=$?
+if [ "$rc" -eq 2 ]; then echo "ok: exc-trailing-tab-row-exit2"; PASS=$((PASS+1)); else echo "NOT OK: exc-trailing-tab rc=$rc (want 2) err:"; cat "$TMP/exc-trailing.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

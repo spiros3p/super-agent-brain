@@ -293,30 +293,60 @@ scripted_commit_push() {
       git -C "$dir" reset -q >/dev/null 2>&1 || true
       return 21
     fi
+    # Hunk-aware collector (audit-fixes S1 fix): outside hunks only
+    # 'diff --git ' (flush + reset) and '+++ b/<path>' (set current
+    # file) and '@@' hunk headers (enter hunk) are structural; INSIDE a
+    # hunk every '+'-prefixed line is added content of the current file
+    # — including lines whose content itself starts with '++ ', which a
+    # naive +++-header match would mistake for a file header (bypass).
+    local _in_hunk=0 _err_tmp=""
+    _err_tmp="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-checkerr.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_err_tmp" ] || [ ! -f "$_err_tmp" ]; then
+      echo "scripted-commit: BLOCKED credential scan (cannot create checker-stderr temp file); unstaging, no commit" >&2
+      rm -f "$_added_tmp" "$exc_tmp"
+      git -C "$dir" reset -q >/dev/null 2>&1 || true
+      return 21
+    fi
     while IFS= read -r _dline || [ -n "${_dline:-}" ]; do
-      case "$_dline" in
-        '+++ '*)
-          if [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
-            _frc=0
-            bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>&1 || _frc=$?
-            if [ "$_frc" -ne 0 ]; then scan_rc="$_frc"; break; fi
-          fi
-          _cur_file="${_dline#+++ }"
-          [ "$_cur_file" = "/dev/null" ] && _cur_file=""
-          case "$_cur_file" in b/*) _cur_file="${_cur_file#b/}" ;; esac
-          : >"$_added_tmp"
-          ;;
-        '+'*)
-          [ -n "$_cur_file" ] || continue
-          printf '%s\n' "${_dline#+}" >>"$_added_tmp"
-          ;;
-      esac
+      if [ "$_in_hunk" -eq 0 ]; then
+        case "$_dline" in
+          'diff --git '*)
+            if [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
+              _frc=0
+              bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>"$_err_tmp" || _frc=$?
+              cat "$_err_tmp" >&2
+              : >"$_err_tmp"
+              if [ "$_frc" -ne 0 ]; then scan_rc="$_frc"; break; fi
+            fi
+            _cur_file=""; _in_hunk=0
+            : >"$_added_tmp"
+            ;;
+          '+++ '*)
+            _cur_file="${_dline#+++ }"
+            [ "$_cur_file" = "/dev/null" ] && _cur_file=""
+            case "$_cur_file" in b/*) _cur_file="${_cur_file#b/}" ;; esac
+            : >"$_added_tmp"
+            ;;
+          '@@'*) _in_hunk=1 ;;
+        esac
+      else
+        case "$_dline" in
+          '@@'*) ;;
+          '+'*)
+            if [ -n "$_cur_file" ]; then
+              printf '%s\n' "${_dline#+}" >>"$_added_tmp"
+            fi
+            ;;
+        esac
+      fi
     done <<<"$diff0"
     if [ "$scan_rc" -eq 0 ] && [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
       _frc=0
-      bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>&1 || _frc=$?
+      bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>"$_err_tmp" || _frc=$?
+      cat "$_err_tmp" >&2
       [ "$_frc" -ne 0 ] && scan_rc="$_frc"
     fi
+    rm -f "$_added_tmp" "$exc_tmp" "$_err_tmp"
     rm -f "$_added_tmp" "$exc_tmp"
   else
     scan_rc=2

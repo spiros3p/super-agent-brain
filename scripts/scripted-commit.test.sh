@@ -511,6 +511,7 @@ git -C "$R" checkout -q opencode/t-excbase 2>/dev/null || true
 printf 'password = "abc123xyz9"\n' >"$R/auth.py"
 out="$(scripted_commit_push "$R" opencode/t-excbase t-excbase "build(t-excbase): sabo dispatch" 2>"$TMP/excbase.err")" && rc=0 || rc=$?
 check "excbase-honored-rc0" "$rc" "0"
+grep -qF "WARN: excepted hit" "$TMP/excbase.err" && ok "excbase-warn-relayed" || bad "excbase-warn-relayed"
 R="$(mkrepo excwork opencode/t-excwork)"
 mkdir -p "$R/scripts"
 printf 'password_assignment\tauth.py\tworktree-only exception attempt\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
@@ -519,6 +520,20 @@ head_before="$(git -C "$R" rev-parse HEAD)"
 out="$(scripted_commit_push "$R" opencode/t-excwork t-excwork "build(t-excwork): sabo dispatch" 2>"$TMP/excwork.err")" && rc=0 || rc=$?
 check "excwork-only-rc21" "$rc" "21"
 check "excwork-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+
+# Hunk-bypass regression (S1 fix MUST1): an added CONTENT line starting
+# '++ ' (diff line '+++ ...') must not be mistaken for a +++ file
+# header — the secret on that line refuses rc21.
+R="$(mkrepo hunkbypass opencode/t-hunk)"
+printf 'seed\n' >"$R/notes.txt"
+git -C "$R" add notes.txt && git -C "$R" commit -qm seed >/dev/null 2>&1
+_faketok2="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf '++ token = "%s"\n' "$_faketok2" >>"$R/notes.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-hunk t-hunk "build(t-hunk): sabo dispatch" 2>"$TMP/hunk.err")" && rc=0 || rc=$?
+check "hunkbypass-rc21" "$rc" "21"
+check "hunkbypass-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+if git -C "$R" diff --cached --quiet; then ok "hunkbypass-unstaged"; else bad "hunkbypass-unstaged"; fi
 
 # Absent gitleaks -> rc24, unstaged, no commit (S1 required scanner 2).
 NOGL="$TMP/nogl-bin"; mkdir -p "$NOGL"
