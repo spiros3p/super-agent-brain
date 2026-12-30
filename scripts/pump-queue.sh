@@ -10,9 +10,9 @@
 #   Written: ARGS (read_args fills the global array — the one deliberate
 #     cross-boundary write; arg_value reads it back).
 #   FDs touched: none.
-#   External commands: bash "$QUEUE_BIN" list + awk (next_queued);
-#     queue_slug (queue-lib.sh) for payload paths; mktemp/mv-based atomic
-#     write (write_sidecar_marker: temp beside pidfile, mv into place).
+#   External commands: bash "$QUEUE_BIN" list + tail + awk (next_queued);
+#     queue_slug (queue-lib.sh) for payload paths; atomic write via
+#     '$1.tmp.$$' + mv (write_sidecar_marker — no mktemp there).
 #     Builtin printf throughout.
 
 # Next queued ticket in drain order (reviews first, oldest first), skipping

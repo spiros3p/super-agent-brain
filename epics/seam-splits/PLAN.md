@@ -87,3 +87,5 @@ standing DeepSeek reviewer (ponytail-review §4), Ship-gated per step.
 - `set -E`/ERR-trap upgrade — rejected (behavior change).
 - Variable renames/exports, shared pump-critic lib — rejected/deferred
   (guide Epic C territory).
+
+Status: S1-S5 landed (PRs #118 wrap, #119 facts/sync, #120 outcome, #121 spawn, #122 pump), F1 promoted 0.7.2; GLM whole-epic final review pending at promotion time; epic-to-main PR pending owner merge/tag. IDEA-092/093 closed by this epic.

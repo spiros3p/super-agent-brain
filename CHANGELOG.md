@@ -4,6 +4,15 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.7.2] - 2026-12-30
+
+### Changed
+
+- Seam-splits refactor, behavior-identical (no logic, message, or ledger-format changes):
+  - S1: `opencode-exec.sh` main flow wrapped into phase functions in place (insertions-only diff).
+  - S2/S3/S4: extracted verbatim into sourced libs `exec-facts.sh`, `exec-sync.sh`, `exec-outcome.sh`, `exec-spawn.sh` (entry 1582→570 lines, now ≤600 size-guarded in the exec suite); libs are function-only with complete globals/FD/command header contracts.
+  - S5: `queue-pump.sh` split into `pump-queue.sh`/`pump-prepare.sh`/`pump-finalize.sh` (entry 638→260, size-guarded in the pump suite); post-run critic block extracted as `critic_verdict` inside pump-finalize. Pre-existing dead `fin_rc==1` branch in pump main deliberately left dead.
+
 ## [0.7.1] - 2026-12-30
 
 ### Added

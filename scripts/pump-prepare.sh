@@ -11,19 +11,23 @@
 #
 # Globals contract:
 #   Read: STATE, ROOT, QUEUE_BIN, GUARD_BIN, EXEC_BIN, SUP_BIN, JOBS_BIN,
-#     STUCK_BIN, MAIN_DIR_BIN, TMPDIR (env, tmp paths), QP_PARKED_SKIP
-#     (park writes), QP_JOB_COUNTER (incremented here), ARGS (via read_args).
+#     STUCK_BIN, MAIN_DIR_BIN, PUMP_LOCK_FD (closed in spawn children),
+#     TMPDIR (env, tmp paths), QP_PARKED_SKIP (park writes),
+#     QP_JOB_COUNTER (incremented here), ARGS (via read_args).
 #   Written: PREP_REPO, PREP_TICKET, PREP_LANE, PREP_HAVE_DIR,
 #     PREP_TIP_BEFORE, PREP_PIDFILE, PREP_JOB_ID, PREP_EXEC_PID,
 #     PREP_START_TS, QP_JOB_COUNTER, QP_PARKED_SKIP (park path), ARGS
 #     (via read_args, pump-queue.sh).
-#   FDs touched: none directly (spawned supervisor/wrapper children own
-#     their FDs; sidecar writes via write_sidecar_marker tmp+mv).
+#   FDs touched: PUMP_LOCK_FD inherited at call time and closed in the
+#     spawned supervisor/wrapper children ({PUMP_LOCK_FD}>&- redirections;
+#     the pump keeps its own copy and holds the singleton lock).
 #   External commands: bash "$QUEUE_BIN"/"$GUARD_BIN"/"$JOBS_BIN"/
 #     "$STUCK_BIN"/"$SUP_BIN"/"$EXEC_BIN" invocations, git (tip/dir
-#     resolution), date, grep, cat, mktemp, rm, printf; sibling fns
-#     brief_of / read_args / arg_value / exec_pidfile / parked_file /
-#     write_sidecar_marker (pump-queue.sh).
+#     resolution), head, setsid (supervisor spawn when present), date,
+#     grep, cat, mktemp, rm, printf; sibling fns brief_of / read_args /
+#     arg_value / exec_pidfile / parked_file (pump-queue.sh), queue_slug +
+#     proc_state_start (queue-lib.sh). Body never calls
+#     write_sidecar_marker (the supervisor owns the sidecar).
 
 run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop (consumed without spawn)
   local repo="$1" ticket="$2" brief
