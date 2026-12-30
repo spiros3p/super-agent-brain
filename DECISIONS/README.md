@@ -1,6 +1,6 @@
 # DECISIONS - Architecture Decision Records
 
-> One file per locked architectural decision. Status is one of: `accepted` / `superseded` / `challenged`. The orchestrator cites ADRs in briefs when the "why" matters.
+> One file per locked architectural decision. Status is one of: `accepted` / `superseded` / `challenged` / `proposed` (proposed/spike docs are not locked decisions and authorize no implementation). The orchestrator cites ADRs in briefs when the "why" matters.
 
 | ADR | Title | Status |
 |---|---|---|
