@@ -424,6 +424,15 @@ spath_case secretsdir "secrets/prod.yaml" "setting: true
 " 21
 spath_case singular "secret-notes.md" "# notes about secret handling
 " 0
+# Suffix evasion (Nice round): a trailing suffix after the secret
+# extension still refuses (innocuous content — only the name gate can
+# block); a legit dotted name without '.key.' substring passes.
+spath_case p62bak "server.pem.bak" "innocuous backup bytes
+" 21
+spath_case p12bak "wallet.p12.bak" "innocuous backup bytes
+" 21
+spath_case keynote "notes.keynote" "presentation notes, innocuous
+" 0
 # Quoted-path bypass fix (S1 fix): -z NUL parsing sees through
 # C-quoted non-ASCII and newline-bearing names plain --name-only hid.
 spath_case utf8dir "tést/.env" "PLAIN=innocuous-value

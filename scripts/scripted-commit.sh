@@ -22,7 +22,9 @@
 #   0. Path-name refusal (audit-fixes S1): staged paths matching
 #      secret-material names — exact segment set: .env, .envrc,
 #      .env-*, .env.* with ONLY .env.example/.env.sample/.env.template
-#      allowlisted, plus *.pem/*.key/*.p12/*.pfx, id_rsa*/id_ed25519*
+#      allowlisted, plus *.pem/*.key/*.p12/*.pfx and their suffixed
+#      forms *.pem.*/*.key.*/*.p12.*/*.pfx.* (server.pem.bak refuses;
+#      'notes.keynote' does not match — no dot after key), id_rsa*/id_ed25519*
 #      (exact id_rsa.pub/id_ed25519.pub carved out), segments starting
 #      credential*/secrets* (prefix rule: 'mycredentials-backup.txt'
 #      allowed, 'secret-notes.md' allowed — singular secret-* never
@@ -103,7 +105,7 @@ _scripted_secret_path_match() { # <path>: rc0 when any segment is secret-materia
           *) return 0 ;;
         esac
         ;;
-      .netrc|*.pem|*.key|*.p12|*.pfx|id_rsa*|id_ed25519*|credential*|secrets*) return 0 ;;
+      .netrc|*.pem|*.key|*.p12|*.pfx|*.pem.*|*.key.*|*.p12.*|*.pfx.*|id_rsa*|id_ed25519*|credential*|secrets*) return 0 ;;
     esac
   done
   return 1

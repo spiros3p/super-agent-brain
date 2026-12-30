@@ -410,6 +410,19 @@ def test_cmd_pr_twice_same_url_single_send_single_row(tmp_path, monkeypatch, cap
     assert "merge to dev" not in rows[0]["Action"]
 
 
+def test_cmd_pr_empty_url_refuses_no_row_no_send(tmp_path, monkeypatch):
+    _setup_store(tmp_path, monkeypatch, [])
+    called = []
+    monkeypatch.setattr(ticket, "send", lambda env: called.append(env) or {"sent": True})
+    args = _ns(repo="svc-a", number="7", title="Fix thing", url="",
+               branch="opencode/t1", context="ctx")
+    with pytest.raises(SystemExit) as excinfo:
+        ticket.cmd_pr(args)
+    assert "url" in str(excinfo.value)
+    assert ticket_lib.read_rows() == []
+    assert called == []
+
+
 def test_source_grep_clean_no_athens_no_dead_fail():
     src = Path(__file__).resolve().parents[1]
     lib_text = (src / "ticket_lib.py").read_text()
