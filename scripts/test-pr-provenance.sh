@@ -96,6 +96,7 @@ case "$op1 $op2" in
       repos/*/rulesets*)
         if [ -f "$FAKE_DIR/rulesets" ]; then cat "$FAKE_DIR/rulesets"; else printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main","refs/heads/dev"],"exclude":[]}}}]'; fi ;;
       repos/*)
+        if [ -f "$FAKE_DIR/defaultbranch-fail" ]; then echo "fake-gh: api failure" >&2; exit 9; fi
         if [ -f "$FAKE_DIR/defaultbranch" ]; then cat "$FAKE_DIR/defaultbranch"; else printf 'main\n'; fi ;;
       *) echo "fake-gh: unknown api $ep" >&2; exit 9 ;;
     esac
@@ -2439,13 +2440,55 @@ set +e
 out="$(main_pr_merge o/r 925 2>&1)"; code=$?
 set -e
 check "s6-dev-nondefault-proceeds" "$code" "0"
-printf '[{"name":"protect-default","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/~DEFAULT_BRANCH"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf '[{"name":"protect-default","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}}}]' >"$FAKE_DIR/rulesets"
 printf 'main' >"$FAKE_DIR/base-926"; s6_body 926
 set +e
 out="$(main_pr_merge o/r 926 2>&1)"; code=$?
 set -e
 check "s6-main-default-pattern-covers" "$code" "0"
+# Literal ~DEFAULT_BRANCH token exclude vetoes when branch is default.
+printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":["~DEFAULT_BRANCH"]}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-927"; s6_body 927
+set +e
+out="$(main_pr_merge o/r 927 2>&1)"; code=$?
+set -e
+check "s6-main-default-token-exclude-vetoes" "$code" "64"
+# Schema strictness: string-typed include is non-covering (no substring semantics).
+printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":"refs/heads/main","exclude":[]}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-928"; s6_body 928
+set +e
+out="$(main_pr_merge o/r 928 2>&1)"; code=$?
+set -e
+check "s6-main-string-include-refuses" "$code" "64"
+# Schema strictness: string-typed exclude is malformed -> non-covering refuse.
+printf '[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":"refs/heads/main"}}}]' >"$FAKE_DIR/rulesets"
+printf 'main' >"$FAKE_DIR/base-929"; s6_body 929
+set +e
+out="$(main_pr_merge o/r 929 2>&1)"; code=$?
+set -e
+check "s6-main-string-exclude-refuses" "$code" "64"
 rm -f "$FAKE_DIR/rulesets"
+# Detection failure + candidate default (main) refuses fail-closed even
+# with allowlist override: gh api fails and cwd repo origin != o/r, so
+# the repo-bound origin/HEAD fallback must not spoof detection.
+printf 'fail\n' >"$FAKE_DIR/defaultbranch-fail"
+printf 'main' >"$FAKE_DIR/base-930"; s6_body 930
+: >"$FAKE_LOG"
+set +e
+out="$(PR_MERGE_ALLOWED_BASES=main main_pr_merge o/r 930 2>&1)"; code=$?
+set -e
+check "s6-detection-failure-candidate-refuses" "$code" "64"
+case "$out" in *"cannot detect the repository default branch"*) check "s6-detection-failure-named" "yes" "yes" ;; *) check "s6-detection-failure-named" "$out" "*cannot detect*" ;; esac
+if grep -q "pr merge" "$FAKE_LOG"; then check "s6-detection-failure-no-merge" "merged" "not-merged"; else check "s6-detection-failure-no-merge" "yes" "yes"; fi
+# Fallback positive: inside a temp repo whose origin IS o/r, the
+# repo-bound origin/HEAD fallback resolves main despite gh failure.
+_fbdir="$Tworking/fallback-repo"; mkdir -p "$_fbdir"
+git init -q "$_fbdir"
+git -C "$_fbdir" remote add origin https://github.com/o/r.git
+git -C "$_fbdir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+_fb_out="$(cd "$_fbdir" && prgate_default_branch o/r 2>/dev/null || true)"
+rm -f "$FAKE_DIR/defaultbranch-fail"
+check "s6-fallback-positive-repo-bound" "$_fb_out" "main"
 # prgate_review_model unit: latest sidecar row wins, missing -> unknown.
 check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
 check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"

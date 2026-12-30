@@ -191,6 +191,18 @@ prgate_default_branch() { # <owner/repo>: print default branch; rc1 when undeter
     ''|*[!A-Za-z0-9._/-]*) ;;
     *) printf '%s\n' "$_out"; return 0 ;;
   esac
+  # Fallback is repo-bound (S6 fix): origin/HEAD only counts when THIS
+  # repo's origin remote resolves to the same owner/repo — an unrelated
+  # checkout's HEAD must never spoof detection for another repo.
+  local _remote=""
+  _remote="$(git remote get-url origin 2>/dev/null || true)"
+  _remote="${_remote%.git}"
+  _remote="${_remote%/}"
+  case "$_remote" in
+    *://*) _remote="${_remote#*://*/}" ;;
+    *@*:*) _remote="${_remote##*:}" ;;
+  esac
+  [ "$_remote" = "$_repo" ] || return 1
   _out="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
   [ -n "$_out" ] || return 1
   printf '%s\n' "$_out"
@@ -200,9 +212,12 @@ prgate_ruleset_covers() { # <owner/repo> <branch> [default-branch]: rc0 iff acti
   # Fail-closed: missing gh/python3, transport failure, or unparseable
   # JSON all return 1 (merge call site refuses). A ruleset covers when
   # enforcement is exactly 'active', target is branch or absent,
-  # conditions.ref_name.include contains refs/heads/<branch> (or
-  # refs/heads/~DEFAULT_BRANCH when <branch> IS the default), and
-  # exclude does not contain refs/heads/<branch>.
+  # conditions.ref_name.include contains refs/heads/<branch> (or the
+  # literal token ~DEFAULT_BRANCH when <branch> IS the detected
+  # default), and exclude does not contain refs/heads/<branch> (or
+  # ~DEFAULT_BRANCH when <branch> is the default). include/exclude
+  # must be lists of strings when present — string-typed or
+  # mixed-member values make that ruleset non-covering.
   local _repo="${1:-}" _branch="${2:-}" _default="${3:-}" _bin="" _out=""
   [ -n "$_repo" ] && [ -n "$_branch" ] || return 1
   command -v python3 >/dev/null 2>&1 || return 1
@@ -228,14 +243,24 @@ for rs in data:
     if target is not None and target != "branch":
         continue
     conds = rs.get("conditions") or {}
+    if not isinstance(conds, dict):
+        continue
     ref_name = conds.get("ref_name") or {}
+    if not isinstance(ref_name, dict):
+        continue
     include = ref_name.get("include") or []
     exclude = ref_name.get("exclude") or []
+    if not isinstance(include, list) or not all(isinstance(x, str) for x in include):
+        continue
+    if not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude):
+        continue
     if want in exclude:
+        continue
+    if default and branch == default and "~DEFAULT_BRANCH" in exclude:
         continue
     if want in include:
         sys.exit(0)
-    if default and branch == default and "refs/heads/~DEFAULT_BRANCH" in include:
+    if default and branch == default and "~DEFAULT_BRANCH" in include:
         sys.exit(0)
 sys.exit(1)
 ' "$_branch" "$_default"
