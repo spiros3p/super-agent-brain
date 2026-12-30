@@ -5,7 +5,7 @@
 # Sourced only by queue-pump.sh: function definitions, no exec side effects.
 #
 # Globals contract:
-#   Read: STATE, QUEUE_BIN, QP_PARKED_SKIP, QP_TRIED_SKIP (next_queued
+#   Read: STATE, QUEUE_BIN, QP_PARKED_SKIP, QP_TRIED_SKIP, BASH_VERSINFO (next_queued
 #     skip maps maintained by entry main loop).
 #   Written: ARGS (read_args fills the global array — the one deliberate
 #     cross-boundary write; arg_value reads it back).
@@ -84,4 +84,13 @@ parked_file() { # <repo> <ticket> -> parked-reason path (repo-queue.sh park)
 write_sidecar_marker() { # <pidfile> <pid> <start> <job> <marker>: atomic (tmp+mv)
   local tmp="$1.tmp.$$"
   printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" >"$tmp" && mv "$tmp" "$1"
+}
+
+pump_wait_n_supported() { # rc0 iff bash >= 5.1 (wait -n -p available)
+  # wait -n exists since bash 4.3, but -p (pid capture) needs 5.1;
+  # older bashes reject -p with EX_USAGE (rc2) and leave the pid empty.
+  local _maj="${BASH_VERSINFO[0]:-0}" _min="${BASH_VERSINFO[1]:-0}"
+  case "$_maj" in ''|*[!0-9]*) return 1 ;; esac
+  case "$_min" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_maj" -gt 5 ] || { [ "$_maj" -eq 5 ] && [ "$_min" -ge 1 ]; }
 }

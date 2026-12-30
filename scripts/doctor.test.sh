@@ -33,7 +33,7 @@ make_bin() { # <dir> [omit-binary ...]
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -69,6 +69,7 @@ EOF
       setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
       gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
       curl) printf '#!/usr/bin/env bash\necho "curl 8.5.0"\n' >"$dir/curl" ;;
+      timeout) printf '#!/usr/bin/env bash\necho "timeout (GNU coreutils) 9.4"\n' >"$dir/timeout" ;;
     esac
     chmod +x "$dir/$b"
   done
@@ -484,6 +485,18 @@ for _db in supervisorctl setsid curl; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
+
+# 43. Timeout tier (sonnet-audit S5 fix): absent timeout FAILs while
+#     EXEC_TIMEOUT_SEC is enabled (default), WARNs when explicitly 0.
+BIN_TOUT="$TMP/bin-notimeout"; make_bin "$BIN_TOUT" timeout
+FIX="$TMP/fix-timeout-enabled"; make_fixture "$FIX" match
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-enabled-exit" "$rc" "1"
+if grep -qE "^FAIL[[:space:]]+binary-timeout" "$TMP/out" && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/out"; then ok "timeout-absent-enabled-fail"; else bad "timeout-absent-enabled-fail"; cat "$TMP/out"; fi
+printf '# EXEC_TIMEOUT_SEC=0\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-disabled-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
 
 # 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
 #     cases (sourced conf-lib) + doctor PASS naming the source file,

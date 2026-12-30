@@ -115,7 +115,7 @@ done
 # --- Tiered runtime deps (sonnet-phase1 S3; R2 drops free from the
 # required tier, final review drops it entirely): flock/pgrep are
 # required by the pump/wrapper (FAIL when absent);
-# supervisorctl/setsid/curl are used opportunistically (WARN when
+# supervisorctl/setsid/curl/timeout are used opportunistically (WARN when
 # absent); gitleaks is REQUIRED fail-closed for scripted-commit
 # scanner 2 (audit-fixes S1, FAIL tier with flock/pgrep). Presence
 # only — no --version probe beyond the core list above. ---
@@ -133,6 +133,22 @@ for bin in supervisorctl setsid curl; do
     add_check WARN "binary-$bin" "not found on PATH (optional)"
   fi
 done
+# timeout (sonnet-audit S5): required while EXEC_TIMEOUT_SEC is enabled
+# (resolved platform conf value; empty/absent resolves to the 3600
+# default, i.e. enabled); WARN-only when explicitly 0 disables it.
+if command -v timeout >/dev/null 2>&1; then
+  add_check PASS "binary-timeout" "found on PATH"
+else
+  _exec_timeout=""
+  if command -v conf_value >/dev/null 2>&1; then
+    _exec_timeout="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
+  fi
+  if [ "$_exec_timeout" = "0" ]; then
+    add_check WARN "binary-timeout" "absent but EXEC_TIMEOUT_SEC=0 disables spawn timeout"
+  else
+    add_check FAIL "binary-timeout" "not found on PATH (required while EXEC_TIMEOUT_SEC enabled; install coreutils timeout or set EXEC_TIMEOUT_SEC=0)"
+  fi
+fi
 
 # --- Git identity configured (values never printed). ---
 for key in user.name user.email; do
