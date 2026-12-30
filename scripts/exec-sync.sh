@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # exec-sync.sh - repo-sync helpers extracted from opencode-exec.sh
-# (seam-splits S2). Function bodies verbatim from entry.
+# (seam-splits S2; crash_recover_dirty is new in S3, sonnet-audit).
+# Function bodies verbatim from entry (except crash_recover_dirty).
 # Sourced only by opencode-exec.sh: function definitions, no exec side effects.
 #
 # Globals contract:
 #   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH,
-#     CURRENT_BRANCH, TICKET (check_branch_base / restore_on_preexec_fail /
-#     sync_and_attach / attach_branch; ${VAR:-} guards kept).
+#     CURRENT_BRANCH, TICKET, STATE_ROOT, _dirty_tree (check_branch_base /
+#     restore_on_preexec_fail / sync_and_attach / attach_branch /
+#     crash_recover_dirty; ${VAR:-} guards kept). REPO_LOG and
+#     OPENCODE_EXEC_TICKET_BIN are reached via sibling
+#     dirty_finish_ticket (exec-outcome.sh), not read here directly.
 #   Written: BRANCH, BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
-#     BRANCH_CREATED (attach_branch); otherwise none (stdout/rc only),
-#     except restore_on_preexec_fail clears the EXIT trap and
-#     checkouts/deletes branches via git, and attach_branch arms the
-#     pre-exec EXIT trap (trap restore_on_preexec_fail EXIT).
-#   FDs touched: none (trap state only, in restore_on_preexec_fail /
-#     attach_branch).
+#     BRANCH_CREATED (attach_branch), START_BRANCH, CURRENT_BRANCH,
+#     RESTORE_BRANCH, _restored_current (crash_recover_dirty);
+#     otherwise none (stdout/rc only), except restore_on_preexec_fail
+#     clears the EXIT trap and checkouts/deletes branches via git, and
+#     attach_branch arms the pre-exec EXIT trap
+#     (trap restore_on_preexec_fail EXIT).
+#   FDs touched: none directly (trap state only, in
+#     restore_on_preexec_fail / attach_branch); ledger_append_locked
+#     acquires/releases the dispatch-log flock internally
+#     (crash_recover_dirty ledger row).
 #   External commands: tr (repo_slug); git status + grep (dirty_lines);
 #     git remote get-url + awk (dispatch_repo_of); git config
 #     (check_branch_base); git checkout/branch (restore_on_preexec_fail);
 #     git rev-parse/diff/status, sha256sum, awk, sort, find, mktemp, rm,
 #     readlink (plan_snapshot_digest); git remote set-head, fetch --prune,
 #     rev-parse, symbolic-ref, config, checkout, checkout -b (sync_and_attach,
-#     attach_branch); die (entry helper) on git failures in the sync
-#     phases. Builtin printf throughout.
+#     attach_branch); git log/stash push/rev-parse/checkout, date, grep -c
+#     (crash_recover_dirty, plus sibling dirty_finish_ticket from
+#     exec-outcome.sh and ledger_append_locked from ledger-lib.sh);
+#     die (entry helper) on git failures in the sync phases.
+#     Builtin printf throughout.
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
 # lifetime of the executor. The queue
@@ -249,4 +260,65 @@ else
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
 return 0
+}
+
+# crash_recover_dirty: same-ticket leftovers from a crashed/killed prior
+# run (checkout still on opencode/<ticket>, tree dirty). Stashes the
+# dirt under a named crash-recovery ref (finalize_run pathspec mirrored
+# exactly), restores the base branch, files the dirty-finishes ledger
+# row + ACTION ticket via the shared dirty-finish machinery, and WARNs
+# with stash ref + unpushed count. rc0 recovered; nonzero = caller dies
+# 64 fail-closed (never proceeds dirty). Reads entry-computed
+# _dirty_tree; writes START_BRANCH/CURRENT_BRANCH/RESTORE_BRANCH.
+crash_recover_dirty() {
+  local _ts="" _unpushed="unknown" _stash_ref="" _stash_rc=0 _target="" _df_files="" _log_out="" _log_rc=0
+  _ts="$(date +%s)"
+  _log_out="$(git -C "$REAL_DIR" log --oneline "refs/remotes/origin/$BASE..HEAD" 2>/dev/null)" || _log_rc=$?
+  if [ "$_log_rc" -ne 0 ]; then
+    _unpushed="unknown"
+  else
+    _unpushed="$(printf '%s\n' "$_log_out" | grep -c . || true)"
+    case "$_unpushed" in ''|*[!0-9]*) _unpushed="unknown" ;; esac
+  fi
+  _restored_current="$BRANCH"
+  if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo crash-recovery ticket=$TICKET ts=$_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
+  else
+    git -C "$REAL_DIR" stash push --include-untracked -m "sabo crash-recovery ticket=$TICKET ts=$_ts" >/dev/null 2>&1 || _stash_rc=$?
+  fi
+  [ "$_stash_rc" -eq 0 ] || return 1
+  _stash_ref="$(git -C "$REAL_DIR" rev-parse 'stash@{0}' 2>/dev/null || true)"
+  [ -n "$_stash_ref" ] || _stash_ref="unknown"
+  if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BASE" >/dev/null 2>&1; then
+    _target="$BASE"
+  else
+    # No local base branch: recreate it from origin/$BASE so the
+    # restored checkout (and post-run restore) lands on a real branch,
+    # never a detached HEAD (S3 fix).
+    if ! git -C "$REAL_DIR" branch "$BASE" "origin/$BASE" >/dev/null 2>&1; then
+      echo "opencode-exec: FAIL: crash recovery for ticket $TICKET in $REAL_DIR: cannot create local base branch $BASE from origin/$BASE after stash; leftovers already stashed safely as $_stash_ref (git -C $REAL_DIR stash list)" >&2
+      return 1
+    fi
+    _target="$BASE"
+  fi
+  if ! git -C "$REAL_DIR" checkout -q "$_target" >/dev/null 2>&1; then
+    echo "opencode-exec: FAIL: crash recovery for ticket $TICKET in $REAL_DIR: checkout of $_target after stash failed; leftovers already stashed safely as $_stash_ref (git -C $REAL_DIR stash list)" >&2
+    return 1
+  fi
+  START_BRANCH="$_target"
+  CURRENT_BRANCH="$_target"
+  # shellcheck disable=SC2034 # RESTORE_BRANCH read by dirty_finish_ticket (exec-outcome.sh)
+  RESTORE_BRANCH="$_target"
+  _df_files="$(printf '%s\n' "${_dirty_tree:-}" | grep -c . || true)"
+  ledger_append_locked "$STATE_ROOT/dirty-finishes.tsv" \
+    "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" \
+    "$_ts" "$(date -u +%FT%TZ)" "$TICKET" "$REAL_DIR" "$BRANCH" "$_stash_ref" "${_df_files:-0}" "crash-recovery" \
+    || echo "opencode-exec: WARN: could not append crash-recovery ledger row to $STATE_ROOT/dirty-finishes.tsv for ticket $TICKET; dispatch proceeds" >&2
+  if command -v dirty_finish_ticket >/dev/null 2>&1; then
+    dirty_finish_ticket "$_stash_ref" || true
+  else
+    echo "opencode-exec: WARN: dirty_finish_ticket unavailable; crash-recovery ACTION ticket not filed for $TICKET" >&2
+  fi
+  echo "opencode-exec: WARN: crash recovery for ticket $TICKET in $REAL_DIR: stashed dirty leftovers as $_stash_ref (unpushed=$_unpushed); restored $_target; recover with 'git -C $REAL_DIR stash list' / 'git stash apply $_stash_ref'" >&2
+  return 0
 }

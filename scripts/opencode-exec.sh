@@ -480,10 +480,19 @@ _dirty_rc=0
 _dirty_tree="$(dirty_lines "$REAL_DIR")" || _dirty_rc=$?
 [ "$_dirty_rc" -eq 0 ] \
   || die "git status failed (exit $_dirty_rc) in $REAL_DIR; refusing to treat tree as clean"
-if [ -n "$_dirty_tree" ]; then
-  die "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
-fi
 CURRENT_BRANCH="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
+if [ -n "$_dirty_tree" ]; then
+  # Crash recovery (sonnet-audit S3/E2): leftovers on THIS ticket's own
+  # branch from a killed prior run are stashed + restored by
+  # crash_recover_dirty (exec-sync.sh); any other dirty state refuses
+  # exactly as before. (_dirty_rc is 0 here by the die above.)
+  if [ "$CURRENT_BRANCH" = "opencode/$TICKET" ]; then
+    crash_recover_dirty \
+      || die "crash recovery failed for ticket $TICKET in $REAL_DIR; refusing to dispatch dirty — inspect manually"
+  else
+    die "refusing dirty tree at $REAL_DIR: commit or stash before dispatch"
+  fi
+fi
 # shellcheck disable=SC2034 # read by restore_on_preexec_fail (exec-sync.sh) + restore_and_finish (exec-outcome.sh)
 START_BRANCH="$CURRENT_BRANCH"
 # shellcheck disable=SC2034 # read by restore_on_preexec_fail (exec-sync.sh)

@@ -2846,6 +2846,142 @@ git -C "$SVC" branch -D opencode/t-xrepo >/dev/null 2>&1 || true
 git -C "$TMP" checkout -q main 2>/dev/null || true
 git -C "$TMP" branch -D opencode/t-xrepo >/dev/null 2>&1 || true
 
+# (sa3-e2) Crash recovery: leftovers on the SAME ticket branch from a
+# killed prior run are stashed + restored, then dispatch proceeds.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash >/dev/null 2>&1 || true
+git -C "$SVC" checkout -qb opencode/t-crash
+git -C "$SVC" config "branch.opencode/t-crash.opencodeBase" main
+printf 'crash-leftover\n' >>"$SVC/file.txt"
+printf 'untracked\n' >"$SVC/stray-crash.txt"
+: >"$STUB_LOG"; : >"$TICKET_STUB_LOG"
+crash_rc=0
+OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crash --dir "$SVC" --task-class planning -- "crash recovery check" >/dev/null 2>"$TMP/crash-recovery.err" || crash_rc=$?
+if [ "$crash_rc" -eq 0 ] && grep -qF "crash recovery" "$TMP/crash-recovery.err" \
+    && grep -qF "unpushed=" "$TMP/crash-recovery.err" \
+    && git -C "$SVC" stash list | grep -qF "sabo crash-recovery ticket=t-crash" \
+    && [ "$(cur "$SVC")" = "main" ] \
+    && ! grep -qF "crash-leftover" "$SVC/file.txt"; then
+  echo "ok: crash-recovery-stashes-restores-proceeds"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash recovery rc=$crash_rc branch=[$(cur "$SVC")] stash:"; git -C "$SVC" stash list; cat "$TMP/crash-recovery.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# Ledger row + ACTION ticket for the recovery (S3 fix asserts):
+# exec_rc col == crash-recovery, branch col == opencode/t-crash,
+# stash_ref matches the stash list token, dirty_files >= 2.
+_crow="$(awk -F'\t' -v t="t-crash" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+_crow_ref="$(printf '%s' "$_crow" | awk -F'\t' '{print $6}')"
+_crow_files="$(printf '%s' "$_crow" | awk -F'\t' '{print $7}')"
+if [ "$(printf '%s' "$_crow" | awk -F'\t' '{print $5}')" = "opencode/t-crash" ] \
+    && [ "$(printf '%s' "$_crow" | awk -F'\t' '{print $8}')" = "crash-recovery" ] \
+    && [ "$_crow_files" -ge 2 ] 2>/dev/null \
+    && [ "$_crow_ref" = "$(git -C "$SVC" rev-parse 'stash@{0}' 2>/dev/null || true)" ]; then
+  echo "ok: crash-recovery-ledger-row-fields"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash-recovery ledger row wrong [$_crow] want branch=opencode/t-crash rc=crash-recovery files>=2 ref-in-stash-list"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "dirty-finish ticket=t-crash stash=$_crow_ref" "$TICKET_STUB_LOG"; then
+  echo "ok: crash-recovery-action-ticket-filed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash-recovery ACTION ticket missing:"; cat "$TICKET_STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash >/dev/null 2>&1 || true
+# Dirty on main (not the ticket branch) -> refuse as today, no stash dance.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+printf 'main-dirt\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+dm_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-dirtymain --dir "$SVC" --task-class planning -- "dirty main check" >/dev/null 2>"$TMP/dirtymain.err" || dm_rc=$?
+if [ "$dm_rc" -eq 64 ] && grep -qF "refusing dirty tree" "$TMP/dirtymain.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: dirty-on-main-refused-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty-on-main rc=$dm_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/dirtymain.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+# Dirty on ANOTHER ticket branch -> refuse 64, no crash stash created.
+git -C "$SVC" checkout -qb opencode/t-otherdirty 2>/dev/null || git -C "$SVC" checkout -q opencode/t-otherdirty
+_stash_before="$(git -C "$SVC" stash list | wc -l | tr -d ' ')"
+printf 'other-branch-dirt\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+ob_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-other-run --dir "$SVC" --task-class planning -- "other branch dirty check" >/dev/null 2>"$TMP/otherdirty.err" || ob_rc=$?
+_stash_after="$(git -C "$SVC" stash list | wc -l | tr -d ' ')"
+if [ "$ob_rc" -eq 64 ] && grep -qF "refusing dirty tree" "$TMP/otherdirty.err" && [ "$_stash_after" = "$_stash_before" ]; then
+  echo "ok: dirty-on-other-branch-refused-no-stash"; PASS=$((PASS+1))
+else
+  echo "NOT OK: other-branch rc=$ob_rc stash_before=$_stash_before stash_after=$_stash_after stderr:"; cat "$TMP/otherdirty.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-otherdirty >/dev/null 2>&1 || true
+# Unpushed-commit leftover: local commit ahead of origin + dirty file
+# -> recovery proceeds and WARN names the unpushed count.
+git -C "$SVC" checkout -qb opencode/t-crash2 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crash2
+git -C "$SVC" config "branch.opencode/t-crash2.opencodeBase" main
+printf 'unpushed work\n' >"$SVC/unpushed.txt"
+git -C "$SVC" add unpushed.txt && git -C "$SVC" commit -qm "unpushed crash work" >/dev/null 2>&1
+printf 'crash2-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+crash2_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crash2 --dir "$SVC" --task-class planning -- "crash recovery unpushed check" >/dev/null 2>"$TMP/crash2.err" || crash2_rc=$?
+if [ "$crash2_rc" -eq 0 ] && grep -qF "unpushed=1" "$TMP/crash2.err" && grep -qF "crash recovery" "$TMP/crash2.err"; then
+  echo "ok: crash-recovery-names-unpushed-count"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash2 rc=$crash2_rc stderr:"; cat "$TMP/crash2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash2 >/dev/null 2>&1 || true
+
+# Git-log failure during recovery (S3 fix): unpushed count degrades to
+# 'unknown' (never a false 0), recovery still proceeds rc0.
+mkdir -p "$TMP/fakebin-gitlog"
+cat >"$TMP/fakebin-gitlog/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" log "*) [ "\${GITLOG_FAIL:-0}" = "1" ] && exit 128 ;;
+esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$TMP/fakebin-gitlog/git"
+git -C "$SVC" checkout -qb opencode/t-crashlog 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crashlog
+git -C "$SVC" config "branch.opencode/t-crashlog.opencodeBase" main
+printf 'crashlog-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+clog_rc=0
+GITLOG_FAIL=1 PATH="$TMP/fakebin-gitlog:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crashlog --dir "$SVC" --task-class planning -- "crash gitlog fail check" >/dev/null 2>"$TMP/crashlog.err" || clog_rc=$?
+if [ "$clog_rc" -eq 0 ] && grep -qF "unpushed=unknown" "$TMP/crashlog.err" && grep -qF "crash recovery" "$TMP/crashlog.err"; then
+  echo "ok: crash-recovery-gitlog-failure-unpushed-unknown"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crashlog rc=$clog_rc stderr:"; cat "$TMP/crashlog.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crashlog >/dev/null 2>&1 || true
+# No local base branch (S3 fix): recovery recreates local main from
+# origin/main instead of detaching; final checkout is real 'main'.
+git -C "$SVC" checkout -qb opencode/t-crashnb 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crashnb
+git -C "$SVC" config "branch.opencode/t-crashnb.opencodeBase" main
+git -C "$SVC" branch -D main >/dev/null 2>&1 || true
+printf 'crashnb-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+cnb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crashnb --dir "$SVC" --task-class planning -- "crash no-local-base check" >/dev/null 2>"$TMP/crashnb.err" || cnb_rc=$?
+_cnb_main="$(git -C "$SVC" rev-parse main 2>/dev/null || true)"
+_cnb_origin="$(git -C "$SVC" rev-parse origin/main 2>/dev/null || true)"
+if [ "$cnb_rc" -eq 0 ] && [ "$(cur "$SVC")" = "main" ] && [ -n "$_cnb_main" ] && [ "$_cnb_main" = "$_cnb_origin" ]; then
+  echo "ok: crash-recovery-recreates-local-base-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crashnb rc=$cnb_rc branch=[$(cur "$SVC")] main=[$_cnb_main] origin=[$_cnb_origin] stderr:"; cat "$TMP/crashnb.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crashnb >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
