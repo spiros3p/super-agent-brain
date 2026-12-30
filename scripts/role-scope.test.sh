@@ -159,9 +159,15 @@ out="$(printf 'e2e/x.ts\n' | role_scope_offenders "$TMP/scope.json" build tick-c
 assert_eq "recorded verdict does not clear other path" "$out" "e2e/x.ts"
 # B-1: default (env unset) writer resolves to <platform>/.opencode-exec like readers
 mkdir -p "$TMP/platform/scripts" "$TMP/platform/.opencode-exec"
-cp "$HERE/record-verdict.sh" "$HERE/ledger-lib.sh" "$TMP/platform/scripts/"
+cp "$HERE/record-verdict.sh" "$HERE/ledger-lib.sh" "$HERE/role-scope.sh" "$TMP/platform/scripts/"
 cp "$TMP/dispatch-log.tsv" "$TMP/platform/.opencode-exec/dispatch-log.tsv"
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/**' --note confirmed >/dev/null 2>&1) && [ -f "$TMP/platform/.opencode-exec/verdicts.tsv" ]; then ok "record-verdict default state dir"; else bad "record-verdict default state dir"; fi
+# S3 parity: OPENCODE_EXEC_STATE without ROLE_SCOPE_ALLOW_TESTS=1 is
+# IGNORED (role_state_dir canonical helper) — verdict lands in the
+# default platform state dir, not the env dir.
+if (unset ROLE_SCOPE_ALLOW_TESTS; OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'tests/envignored/**' --note envignored >/dev/null 2>&1) \
+    && grep -qF "envignored" "$TMP/platform/.opencode-exec/verdicts.tsv" \
+    && ! grep -qF "envignored" "$TMP/state-rv/verdicts.tsv" 2>/dev/null; then ok "record-verdict env ignored without allow-tests flag"; else bad "record-verdict env ignored without allow-tests flag"; fi
 if (unset OPENCODE_EXEC_STATE; bash "$TMP/platform/scripts/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path '**' --note x >/dev/null 2>&1); then bad "record-verdict over-broad glob refused"; else ok "record-verdict over-broad glob refused"; fi
 if OPENCODE_EXEC_STATE="$TMP/state-rv" bash "$HERE/record-verdict.sh" --ticket tick-confirmed --audit-ref 1700000100 --path 'playwright.config.*' --note rootglob 2>/dev/null; then ok "record-verdict root glob allowed"; else bad "record-verdict root glob allowed"; fi
 for _broad in '**/*.ts' '*/**' '**/*.*' 't?sts/**' '*.*' '?*'; do

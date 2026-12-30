@@ -1,6 +1,7 @@
 #!/bin/sh
 # role-scope.sh - mechanical diff-scope gate for builder/designer/tester PRs.
-# Sourced by pr-create.sh, pr-merge.sh, and check-pr-provenance.sh.
+# Sourced by pr-create.sh, pr-merge.sh, check-pr-provenance.sh,
+# record-verdict.sh, and pr-notify.sh.
 #
 # Role identity is derived from the dispatch lane / stamped in the PR footer
 # ("- Role: <role>"). This library turns that identity into a path check
@@ -40,6 +41,10 @@ role_scope_test_overrides_ok() { # env overrides honored only in the offline tes
   [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]
 }
 
+# NOTE: orchestrator-governor.sh honors OPENCODE_EXEC_STATE only under
+# GOVERNOR_ALLOW_TESTS=1 — a deliberate separate policy (the governor's
+# own test seam, mirroring this gate under a second flag); do not merge
+# the two flags into role_state_dir.
 role_state_dir() { # <default>: OPENCODE_EXEC_STATE only under test overrides, else default
   if role_scope_test_overrides_ok && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then
     printf '%s' "$OPENCODE_EXEC_STATE"

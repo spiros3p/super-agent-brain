@@ -19,8 +19,11 @@
 # repo basename (workspace child dirs live at the root by name).
 # State-dir resolution mirrors pr-merge.sh merge_outcomes_state_dir:
 # --state-dir wins; else $OPENCODE_EXEC_STATE only under
-# ROLE_SCOPE_ALLOW_TESTS=1 (role_state_dir gating, so an alt-state env
-# cannot inject evidence in production); else <root>/.opencode-exec.
+# ROLE_SCOPE_ALLOW_TESTS=1 (role_state_dir gating in role-scope.sh,
+# the canonical helper — duplicated inline here deliberately: this
+# builder stays standalone bash/awk by contract and never sources,
+# so an alt-state env cannot inject evidence in production); else
+# <root>/.opencode-exec.
 # Default out: <state-dir>/runs/<queue_slug(repo)>__<ticket>/receipt.md
 # (queue_slug sourced from queue-lib.sh beside this script when
 # present — the same home opencode-exec.sh uses for its run dir —

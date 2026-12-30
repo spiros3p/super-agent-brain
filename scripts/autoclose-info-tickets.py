@@ -6,7 +6,8 @@ Eligible IFF ALL hold (verified twice on --apply: scan + locked re-read):
   * Status == stale (set by tickets_remind.py after 72h)
   * Answered == "-" (never close an ANSWERED ticket)
   * Closed == "-" (not already closed)
-  * Opened parses as "%Y-%m-%d %H:%M" Europe/Athens and age >= --min-age-hours
+  * Opened parses as "%Y-%m-%d %H:%M" (timestamps are UTC unless
+    TICKET_TZ set) and age >= --min-age-hours
 
 Anything else is SKIP with a reason; skips never fail the run.
   * Cat ACTION/BLOCKED/REVIEW -> never-<cat> (A4 never touches them)
@@ -28,14 +29,14 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ticket_lib import ATHENS, locked, read_rows, stamp, write_rows  # noqa: E402
+from ticket_lib import LOCAL_TZ, locked, read_rows, stamp, write_rows  # noqa: E402
 
 DEFAULT_MIN_AGE_HOURS = 72
 
 
 def parse_opened(value: str) -> datetime | None:
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=ATHENS)
+        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
     except ValueError:
         return None
 
@@ -45,7 +46,7 @@ def parse_now(value: str | None) -> datetime:
         from ticket_lib import now as lib_now
         return lib_now()
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=ATHENS)
+        return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=LOCAL_TZ)
     except ValueError:
         print(f'autoclose-info: FAIL: --now must be "YYYY-MM-DD HH:MM" (got: {value})',
               file=sys.stderr)
@@ -77,7 +78,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="autoclose-info-tickets.py")
     ap.add_argument("--tickets", default=None)
     ap.add_argument("--min-age-hours", type=float, default=DEFAULT_MIN_AGE_HOURS)
-    ap.add_argument("--now", default=None, help='"YYYY-MM-DD HH:MM" Europe/Athens (tests)')
+    ap.add_argument("--now", default=None, help='"YYYY-MM-DD HH:MM" UTC unless TICKET_TZ set (tests)')
     ap.add_argument("--apply", action="store_true",
                     help="close eligible tickets; default is dry-run")
     args = ap.parse_args()

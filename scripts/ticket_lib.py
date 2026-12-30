@@ -35,7 +35,7 @@ WORKSPACE_SLUG = _workspace_slug()
 AGENT_ENV = Path(os.environ.get("AGENT_ENV_FILE", str(Path.home() / ".config" / WORKSPACE_SLUG / "agent.env")))
 WINDMILL_ENV = Path(os.environ.get("WINDMILL_ENV_FILE", str(Path.home() / ".config" / WORKSPACE_SLUG / "windmill.env")))
 DEFAULT_TZ = ZoneInfo(os.environ.get("TICKET_TZ", "UTC"))
-ATHENS = DEFAULT_TZ
+LOCAL_TZ = DEFAULT_TZ
 CATEGORIES = {"ACTION", "REVIEW", "BLOCKED", "INFO"}
 FIELDS = [
     "Ticket", "Cat", "Status", "Opened", "Branch", "Summary",
@@ -377,7 +377,3 @@ def make_envelope(
         "deadline": deadline or None,
     }
 
-
-def fail(message: str) -> None:
-    print(message, file=sys.stderr)
-    raise SystemExit(1)

@@ -11,6 +11,33 @@ from ticket_lib import (
 )
 
 
+def _send_and_mark(category, tid, repo, branch, summary, action, links, deadline):
+    """Send one ticket envelope; on success mark its row open (non-INFO).
+
+    Shared by cmd_new/cmd_pr: send failures count via SendFailures and
+    exit 1 (row stays unsent for retry); INFO never inserts/marks.
+    """
+    failures = SendFailures()
+    label = "left unsent" if category != "INFO" else "send failed"
+    data = send_counted(
+        lambda: make_envelope(category, tid, repo, branch, summary,
+                              action, links, deadline),
+        send, failures, tid, label,
+    )
+    if data is None:
+        raise SystemExit(1)
+    if category != "INFO":
+        with locked():
+            rows = read_rows()
+            for row in rows:
+                if row["Ticket"] == tid:
+                    row["Status"] = "open"
+                    row["Msg ID"] = str(data.get("message_id", "-"))
+                    break
+            write_rows(rows)
+    return data
+
+
 def cmd_new(args) -> None:
     category = args.category.upper()
     if category not in CATEGORIES:
@@ -30,24 +57,8 @@ def cmd_new(args) -> None:
                 "Reminded": "-", "Answered": "-", "Closed": "-",
             })
             write_rows(rows)
-    failures = SendFailures()
-    label = "left unsent" if category != "INFO" else "send failed"
-    data = send_counted(
-        lambda: make_envelope(category, tid, repo, args.branch, args.summary,
-                              args.action, args.links, args.deadline),
-        send, failures, tid, label,
-    )
-    if data is None:
-        raise SystemExit(1)
-    if category != "INFO":
-        with locked():
-            rows = read_rows()
-            for row in rows:
-                if row["Ticket"] == tid:
-                    row["Status"] = "open"
-                    row["Msg ID"] = str(data.get("message_id", "-"))
-                    break
-            write_rows(rows)
+    data = _send_and_mark(category, tid, repo, args.branch, args.summary,
+                          args.action, args.links, args.deadline)
     print(tid)
     print(json.dumps(data, sort_keys=True))
 
@@ -59,10 +70,21 @@ def find(rows, tid):
     raise SystemExit(f"ticket not found: {tid}")
 
 
+# Status transition table (reply/close guards — closed never resurrects):
+#   reply: open->answered (stamp Answered), answered->answered (re-stamp ok),
+#          unsent->REFUSE, closed->REFUSE
+#   close: unsent/open/answered->closed (stamp Closed),
+#          closed->closed idempotent exit 0, NO re-stamp (first Closed kept)
 def cmd_reply(args) -> None:
     with locked():
         rows = read_rows()
         row = find(rows, args.ticket)
+        if row["Status"] == "unsent":
+            raise SystemExit(
+                f"cannot reply to ticket {args.ticket}: status is 'unsent' (not sent)")
+        if row["Status"] == "closed":
+            raise SystemExit(
+                f"cannot reply to ticket {args.ticket}: status is 'closed' (already closed)")
         row["Status"] = "answered"
         row["Answered"] = stamp()
         write_rows(rows)
@@ -73,32 +95,47 @@ def cmd_close(args) -> None:
     with locked():
         rows = read_rows()
         row = find(rows, args.ticket)
-        row["Status"] = "closed"
-        row["Closed"] = stamp()
-        write_rows(rows)
+        if row["Status"] != "closed":
+            row["Status"] = "closed"
+            row["Closed"] = stamp()
+            write_rows(rows)
     print(f"closed {args.ticket}")
 
 
 def cmd_pr(args) -> None:
+    repo = args.repo.strip().lower()
+    if not repo or " " in repo:
+        raise SystemExit("repo must be one non-space token")
+    if not args.url or not args.url.strip():
+        raise SystemExit("pr url must be non-empty (empty url would degenerate dedupe matching)")
+    summary = f"PR #{args.number}: {args.title}. {args.context}"
+    action = "Review the diff and merge per the repo base branch; CI is the oracle."
+    # Atomic dedupe: existence check AND unsent-row insert under ONE
+    # locked() acquisition, so concurrent cmd_pr calls for the same URL
+    # cannot both insert. Send + mark-open happen after release (second
+    # locked(), same pattern as cmd_new via _send_and_mark).
     with locked():
         rows = read_rows()
-    existing = next(
-        (r for r in rows if args.url in r["Links"] and r["Status"] != "closed"),
-        None,
-    )
-    if existing:
-        print(existing["Ticket"])
-        return
-    ns = argparse.Namespace(
-        category="ACTION",
-        repo=args.repo,
-        branch=args.branch,
-        summary=f"PR #{args.number}: {args.title}. {args.context}",
-        action="Review the diff and merge to dev; CI is the oracle.",
-        links=args.url,
-        deadline="",
-    )
-    cmd_new(ns)
+        existing = next(
+            (r for r in rows if args.url in r["Links"] and r["Status"] != "closed"),
+            None,
+        )
+        if existing:
+            print(existing["Ticket"])
+            return
+        tid = ticket_id(repo, rows)
+        rows.append({
+            "Ticket": tid, "Cat": "ACTION", "Status": "unsent",
+            "Opened": stamp(), "Branch": args.branch or "-",
+            "Summary": summary, "Action": action,
+            "Links": args.url, "Msg ID": "-",
+            "Reminded": "-", "Answered": "-", "Closed": "-",
+        })
+        write_rows(rows)
+    data = _send_and_mark("ACTION", tid, repo, args.branch, summary,
+                          action, args.url, "")
+    print(tid)
+    print(json.dumps(data, sort_keys=True))
 
 
 def cmd_list(args) -> None:
