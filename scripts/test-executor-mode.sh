@@ -176,8 +176,8 @@ else
   check "static-no-kill" "never" "never"
 fi
 
-# 9. No new flags in exec wrappers.
-if grep -q "executor-mode" "$HERE/opencode-exec.sh"; then
+# 9. No new flags in exec wrappers (entry + exec-*.sh libs, seam-splits S4).
+if grep -q "executor-mode" "$HERE/opencode-exec.sh" "$HERE"/exec-*.sh; then
   check "no-executor-flag-in-wrappers" "found" "absent"
 else
   check "no-executor-flag-in-wrappers" "absent" "absent"

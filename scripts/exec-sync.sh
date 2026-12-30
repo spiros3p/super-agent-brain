@@ -5,16 +5,24 @@
 # Sourced only by opencode-exec.sh: function definitions, no exec side effects.
 #
 # Globals contract:
-#   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH
-#     (check_branch_base / restore_on_preexec_fail; ${VAR:-} guards kept).
-#   Written: none (stdout/rc only), except restore_on_preexec_fail clears
-#     the EXIT trap and checkouts/deletes branches via git.
-#   FDs touched: none (trap state only, in restore_on_preexec_fail).
+#   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH,
+#     CURRENT_BRANCH, TICKET (check_branch_base / restore_on_preexec_fail /
+#     sync_and_attach / attach_branch; ${VAR:-} guards kept).
+#   Written: BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
+#     BRANCH_CREATED (attach_branch); otherwise none (stdout/rc only),
+#     except restore_on_preexec_fail clears the EXIT trap and
+#     checkouts/deletes branches via git, and attach_branch arms the
+#     pre-exec EXIT trap (trap restore_on_preexec_fail EXIT).
+#   FDs touched: none (trap state only, in restore_on_preexec_fail /
+#     attach_branch).
 #   External commands: tr (repo_slug); git status + grep (dirty_lines);
 #     git remote get-url + awk (dispatch_repo_of); git config
 #     (check_branch_base); git checkout/branch (restore_on_preexec_fail);
 #     git rev-parse/diff/status, sha256sum, awk, sort, find, mktemp, rm,
-#     readlink (plan_snapshot_digest). Builtin printf throughout.
+#     readlink (plan_snapshot_digest); git remote set-head, fetch --prune,
+#     rev-parse, symbolic-ref, config, checkout, checkout -b (sync_and_attach,
+#     attach_branch); die (entry helper) on git failures in the sync
+#     phases. Builtin printf throughout.
 
 # Per-repo hard gate: exclusive flock on a per-repo lock, held for the
 # lifetime of the executor. The queue
@@ -186,4 +194,59 @@ plan_snapshot_digest() {
   rm -f "$_sorted_file"
   printf 'HEAD %s\nDIFF %s\nUNTRACKED\n%s' "$_head" "$_diff_hash" "$_out" \
     | sha256sum 2>/dev/null | awk '{print $1}'
+}
+
+# sync_and_attach: fetch + base resolution (globals: BRANCH BASE BASE_REF START_BRANCH)
+sync_and_attach() {
+# Sync + safe-attach (ADR-009): the main checkout is the executor seat.
+# Fetch, require a clean tree, then attach branch opencode/<ticket> without
+# ever moving it (-B is forbidden): on the right branch proceed; existing
+# branch checks out as-is; missing branch is created from the base.
+# Fail-closed base (incident 2026-11-24): a stale cached
+# refs/remotes/origin/HEAD once cut a run from origin/main while the true
+# default was dev (63 commits ahead), staging a 106-file / -62,725-line
+# wrong-base diff. Refresh origin/HEAD before trusting it (ignore failure
+# when offline), then verify refs/remotes/origin/$BASE exists before attach.
+# Base identity uses the fully qualified refs/remotes/origin/$BASE ref so a
+# stray local branch named origin/<base> cannot shadow the remote-tracking ref.
+BRANCH="opencode/$TICKET"
+BASE=""
+git -C "$REAL_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
+BASE_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+if [ -n "$BASE_REF" ]; then
+  BASE="${BASE_REF#refs/remotes/origin/}"
+elif git -C "$REAL_DIR" rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null; then
+  BASE="dev"
+else
+  BASE="main"
+fi
+git -C "$REAL_DIR" fetch --prune origin \
+  || die "fetch failed in $REAL_DIR; sync before dispatch"
+BASE_HEAD_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BASE" >/dev/null; then
+  die "refusing dispatch in $REAL_DIR: base branch origin/$BASE does not exist (origin/HEAD=${BASE_HEAD_REF:-unknown} BASE=$BASE); report the wrong default branch and fix it before dispatch"
+fi
+return 0
+}
+
+# attach_branch: safe-attach + pre-exec trap arms (globals: BRANCH_CREATED START_BRANCH CURRENT_BRANCH)
+attach_branch() {
+if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
+  check_branch_base "$BRANCH"
+  trap restore_on_preexec_fail EXIT
+elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
+  check_branch_base "$BRANCH"
+  git -C "$REAL_DIR" checkout "$BRANCH" \
+    || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+  trap restore_on_preexec_fail EXIT
+else
+  git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
+    || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
+  # shellcheck disable=SC2034 # read by restore_on_preexec_fail (exec-sync.sh)
+  BRANCH_CREATED=1
+  trap restore_on_preexec_fail EXIT
+  git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
+    || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
+fi
+return 0
 }

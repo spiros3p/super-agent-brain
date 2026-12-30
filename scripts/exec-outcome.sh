@@ -12,23 +12,28 @@
 #     MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START,
 #     REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file,
 #     _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty,
-#     _dirty_status_rc; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
+#     _dirty_status_rc, _credential_blocked, _scripted_exit;
+#     env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
 #   Written: rc (record_review_verdict failure promotion), _outcome_sha,
 #     _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/
 #     _outcome_file/_capture_file (scratch, unsuffixed globals by design),
 #     _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch),
 #     _credential_blocked, _scripted_exit, _sc_err/_sc_out/_sc_rc,
 #     _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current,
-#     _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc,
-#     _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/_summary/
-#     _action/_tok/_blocked_paths/_t_rc/_t_out (dirty_finish_ticket
-#     scratch). No `local` for cross-function state (entry globals map).
+#     _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc,
+#     _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/
+#     _blocked_paths (dirty_finish_ticket scratch). Function locals (not
+#     globals): dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out,
+#     dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No
+#     `local` for cross-function state (entry globals map).
 #   FDs touched: none directly; ledger_append_locked acquires/releases
-#     the dispatch-log flock internally (write_dispatch_outcome,
-#     dirty-finish ledger append inside finalize_run).
+#     the dispatch-log flock internally (record_review_verdict and
+#     write_dispatch_outcome appends, dirty-finish ledger append inside
+#     finalize_run).
 #   External commands: git (rev-parse/status/diff/checkout/branch/stash/
 #     log), awk, grep, sed (dirty_finish_ticket path trim), date, cat,
-#     mktemp, rm, printf; sourced fns scripted_commit_push
+#     mkdir, tr, paste, mktemp, rm, printf; sourced fns
+#     scripted_commit_push + scripted_commit_message_of
 #     (scripted-commit.sh), ledger_append_locked (ledger-lib.sh),
 #     queue_slug (queue-lib.sh), dirty_lines (exec-sync.sh); external
 #     scripts check-review-model.sh + delivery-receipt.sh invoked via

@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# shellcheck disable=SC2034,SC2154 # cross-file globals by design: _confirm_* assigned in entry gates; PLAN_PRE_DIGEST/SESSION_CREATED/spawn_rc assigned here, read in entry
+
+# exec-spawn.sh - run-state setup + spawn helpers extracted from
+# opencode-exec.sh (seam-splits S4). Function bodies verbatim from entry
+# (S1 phase functions move whole, incl header comment + return 0).
+# Sourced only by opencode-exec.sh: function definitions, no exec side effects.
+#
+# Globals contract:
+#   Read: ROOT, STATE_ROOT, STATE, MODEL_STATE, ROLE_DIR, ROLE_SESSION_ID,
+#     EFFECTIVE_SESSION_ID, SESSION_ID, ROLE, REAL_DIR, AUTH_FILE, BRANCH,
+#     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
+#     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
+#     _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL, WORKSPACE_SLUG;
+#     env OPENCODE_EXEC_TICKET_BIN n/a. REPO_LOCK_FD inherited at call time.
+#   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
+#     STATE, MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
+#     EFFECTIVE_SESSION_ID, LOG_FILE, TS_EPOCH, TS_ISO, args (array),
+#     REVIEW_CAPTURE_FILE, SESSION_CREATED, REVIEW_WIN_START,
+#     REVIEW_WIN_END, REVIEW_PRE_MAX, PLAN_PRE_DIGEST, PLAN_PRE_OK, rc,
+#     spawn_rc; scratch _review_checker/_receipt_bin family n/a here.
+#   FDs touched: REPO_LOCK_FD inherited at call time and closed in spawn
+#     children via {REPO_LOCK_FD}>&- redirections (wrapper keeps its own);
+#     ledger lock via ledger_lock_acquire/release (dispatch-log append in
+#     setup_run_state).
+#   External commands: git (config in setup via branch-base record is in
+#     exec-sync attach path; snapshot git via plan_snapshot_digest),
+#     mkdir, chmod, ln, date, printf, tee (capture pipelines), env;
+#     sourced fns build_runtime_facts (exec-facts.sh), secret_redact_all
+#     (entry), queue_slug (queue-lib.sh), plan_snapshot_digest
+#     (exec-sync.sh), owner_confirm_consumed / owner_confirm_consume
+#     (owner-confirm.sh), ledger_lock_acquire / ledger_lock_release /
+#     ledger_rotate_if_needed / ledger_index_upsert (ledger-lib.sh).
+#     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
+#     plan_snapshot_digest (exec-sync.sh), not directly here.
+
+# setup_run_state: task assembly + run state + dispatch log row (globals: TASK STATE MODEL_STATE ROLE_DIR EFFECTIVE_SESSION_ID LOG_FILE)
+setup_run_state() {
+# Brief backstop: the wrapper already synced. The footer is agent-aware:
+# build executors leave changes UNCOMMITTED (the wrapper stages/scans/
+# commits/pushes post-session via scripted-commit.sh, audit-p0 G7);
+# read-only plan agents must not touch the tree. The wrapper restores
+# the base branch afterwards in both cases.
+RUNTIME_FACTS="$(build_runtime_facts || true)"
+# Defense in depth (audit-p0 A4 review): redact the whole facts block
+# before it enters the brief, not only on the last-run append path below.
+# A redaction failure dies 64 like every secret_redact_all call site (the
+# EXIT trap armed at branch-attach restores the start branch).
+RUNTIME_FACTS="$(printf '%s\n' "$RUNTIME_FACTS" | secret_redact_all)"
+if [ "$AGENT" = "plan" ]; then
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: read-only plan agent — do not edit, commit, or run git commands; wrapper restores base branch.]"
+elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards; do not stage or commit ATTENTION.md or RISK-LOG.md unless explicitly requested by the task.]"
+else
+  TASK="$TRUST_BLOCK"$'\n'"[opencode-exec sync: origin fetched; clean tree; on branch $BRANCH (base $BASE).] $RUNTIME_FACTS $TASK [End: leave changes UNCOMMITTED — do not stage, commit, or push; the wrapper stages, credential-scans, commits, and pushes post-session on $BRANCH; if package.json or package-lock.json differ from $BASE, run npm ci before tests; the wrapper restores the checkout to $BASE afterwards.]"
+fi
+
+# (Secret scan, risk gate, preflight, and auth check ran pre-attach above.)
+# REPO_LOG + STATE were derived before the gh block above (single source);
+# the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
+mkdir -p "$STATE"
+# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-run
+# XDG trio; every other lane uses the persistent role dir (role = lane
+# minus -fallback suffix). AUTH_FILE was resolved at the top, before this
+# XDG override — only the trio target changes.
+if [ "$LANE" = "smoke" ]; then
+  MODEL_STATE="$STATE"
+else
+  ROLE="${LANE%-fallback}"
+  ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
+  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
+  MODEL_STATE="$ROLE_DIR"
+fi
+# Effective session id (single source for the last-run header, the spawn
+# --session arg, and the post-run NOTE): explicit --session-id wins, else
+# the generated per-(repo x role) id; empty only for smoke without an
+# explicit id (header records '-', spawn uses --title).
+if [ -n "$SESSION_ID" ]; then
+  EFFECTIVE_SESSION_ID="$SESSION_ID"
+elif [ "$LANE" != "smoke" ]; then
+  EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
+fi
+mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+# 0700 session storage at rest (audit-p0 A1): tighten the per-run dir,
+# the model-state dir (role dir, or per-run dir for smoke), and the
+# data/state/cache trio (XDG_* below; data/ holds the opencode session
+# DB) on every dispatch — idempotent for existing dirs created loose by
+# older runs. (gh dir above is already chmod 700.)
+chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
+# Session-creation marker (R3): read pre-spawn, written post-spawn
+# only on the generated-id path (SESSION_ID empty) and only when the
+# raw spawn exits rc==0 (write site below, before the NOTE append), so a
+# failed spawn never leaves a false marker claiming this run created
+# the session, and an explicit --session-id run never touches it (else
+# the next generated run would falsely say 'continued'). The post-run
+# last-run NOTE reads created vs continued from SESSION_CREATED
+# (derived pre-spawn from marker existence); a marker write failure
+# warns only, outcome unchanged, and the note still treats the run as
+# created.
+
+export XDG_DATA_HOME="$MODEL_STATE/data"
+export XDG_STATE_HOME="$MODEL_STATE/state"
+export XDG_CACHE_HOME="$MODEL_STATE/cache"
+export OPENCODE_DISABLE_AUTOUPDATE=1
+
+TITLE="${TITLE:-$WORKSPACE_SLUG $LANE $TICKET}"
+
+export OPENCODE_LANE="$LANE"
+case "$LANE" in
+  designer|designer-*) export OPENCODE_ROLE="designer" ;;
+  tester|tester-*) export OPENCODE_ROLE="tester" ;;
+  *) export OPENCODE_ROLE="build" ;;
+esac
+export OPENCODE_AGENT="$AGENT"
+export OPENCODE_MODEL="$MODEL"
+export OPENCODE_VARIANT="${VARIANT:--}"
+export OPENCODE_TICKET="$TICKET"
+# Orchestrator slug/variant from routing.json (single home; dispatch-rules.sh
+# getters return empty on missing/malformed config — no built-in fallback
+# defaults; check-model-routing.sh fails closed on bad config).
+OPENCODE_ORCHESTRATOR_MODEL="$(dr_routing_orchestrator_model)"
+export OPENCODE_ORCHESTRATOR_MODEL
+OPENCODE_ORCHESTRATOR_VARIANT="$(dr_routing_orchestrator_variant)"
+export OPENCODE_ORCHESTRATOR_VARIANT
+
+printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
+  "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${EFFECTIVE_SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
+  | secret_redact_all >"$STATE/last-run.txt"
+printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" | secret_redact_all >>"$STATE/last-run.txt"
+  printf 'owner_confirmation_key=%s\n' "$_confirm_key" | secret_redact_all >>"$STATE/last-run.txt"
+fi
+
+LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
+# Ledger rotation + ticket index (audit-p0 B8, ledger-lib.sh): append
+# under the dispatch-log flock; rotate by size BEFORE appending (die
+# loud on rotation failure, never append to an oversized ledger);
+# index the row best-effort after append (index never gates evidence).
+ledger_lock_acquire "$LOG_FILE" || die "cannot lock dispatch ledger $LOG_FILE; refusing dispatch"
+if [ ! -f "$LOG_FILE" ]; then
+  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk\n' >"$LOG_FILE"
+fi
+ledger_rotate_if_needed "$LOG_FILE" $'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk' \
+  || die "dispatch ledger rotation failed for $LOG_FILE; refusing to append to oversized unrotated ledger"
+TS_EPOCH="$(ledger_close_lock_fds; date +%s)"
+TS_ISO="$(ledger_close_lock_fds; date -u +%FT%TZ)"
+REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
+# Optional trailing columns (10/11/12): repo slug + main dir + brief risk
+# (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
+# dispatch-guard --batch binds its smoke row to col 10 when present
+# (legacy 9-col rows: ticket+recency only).
+# (REPO_LOG derived before state setup above; reused here, not re-derived.)
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
+  | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
+ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
+ledger_lock_release
+return 0
+}
+
+# build_spawn_args: spawn argv assembly (globals: args TASK)
+build_spawn_args() {
+if [ -n "$VARIANT" ]; then
+  args=(run --standalone --agent "$AGENT" -m "${MODEL}#${VARIANT}")
+else
+  args=(run --standalone --agent "$AGENT" -m "$MODEL")
+fi
+[ "$AUTO" = "1" ] && args+=(--auto)
+if [ -n "$EFFECTIVE_SESSION_ID" ]; then
+  # Explicit --session-id wins over the generated role session (R3); the
+  # effective id is the single source computed at state setup.
+  args+=(--session "$EFFECTIVE_SESSION_ID")
+else
+  # Smoke only (validated above): ephemeral per-run session via --title.
+  args+=(--title "$TITLE")
+fi
+args+=("$TASK")
+return 0
+}
+
+# spawn_executor: snapshot/capture/consume/spawn (globals: rc spawn_rc REVIEW_WIN_START REVIEW_WIN_END REVIEW_PRE_MAX SESSION_CREATED)
+spawn_executor() {
+# Snapshot BEFORE `trap - EXIT` is cleared: a snapshot failure dies here
+# (exit 64) while the pre-exec EXIT trap is still armed, so the trap
+# restores the start/base branch and deletes a branch this run created --
+# the executor is never spawned on an unverifiable tree.
+PLAN_PRE_DIGEST=""; PLAN_PRE_OK=0
+if [ "$AGENT" = "plan" ]; then
+  if PLAN_PRE_DIGEST="$(plan_snapshot_digest "$REAL_DIR")"; then
+    PLAN_PRE_OK=1
+  fi
+  if [ "$PLAN_PRE_OK" -ne 1 ]; then
+    die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
+  fi
+fi
+# NOTE: the pre-exec EXIT trap stays armed past this point until the
+# approval-consume block below has passed (moved clear site) — consume
+# failures die 64 pre-spawn and must restore like other post-attach
+# pre-exec failures. Nothing between snapshot and consume dies.
+# Token hygiene + permission injection: GH_TOKEN is stripped from the
+# model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
+# for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
+# denying shell/edit/grep via "*" plus explicit shell/edit/grep denies,
+# allowing read/glob/skill/question/webfetch/websearch, with sensitive
+# env reads denied after the read allow (nested read object preserves
+# rule order; verified on opencode v2.6.7 `debug agents --standalone`:
+# injected rules land last, last-match-wins, *.env.example re-allowed
+# after the env denies). With read env-deny + shell deny + grep deny,
+# env-file contents are unreachable to a plan model; the tradeoff is
+# reviewers navigate by the brief's diff/file list + read/glob instead
+# of grep. All spawns pass --standalone (private server per spawn, see
+# args above) so this injected config and the stripped env actually
+# reach the model process rather than a reused background service.
+# Build spawns strip any inherited OPENCODE_CONFIG_CONTENT (no injection).
+# S3: every opencode spawn closes REPO_LOCK_FD in the child via
+# redirection (the wrapper keeps its own copy and holds the lock for the
+# whole run; the model child must not inherit — and so cannot release or
+# leak — the lock FD). Capture pipelines close it on the whole
+# `( opencode | tee )` subshell, so tee cannot inherit it either
+# (an orphaned tee must not wedge the lock).
+rc=0
+# S2 capture (review lanes only, local exec): tee child output to the
+# per-run capture file (0600; the state dir is already 0700) so the
+# verdict marker can be machine-parsed post-run. pipefail (set at the
+# top of this script) preserves the child rc through the tee pipeline;
+# the `|| rc=$?` arm captures it without set -e aborting. Every other
+# lane keeps the direct S1 spawn exactly (env -u GH_TOKEN, plan config
+# injection unchanged); queue-pump dispatches exec this same wrapper,
+# so pump review runs take this same capture+marker path.
+REVIEW_CAPTURE_FILE=""
+case "$LANE" in
+  review|review-fallback) REVIEW_CAPTURE_FILE="$STATE/review-output.txt" ;;
+esac
+if [ -n "$REVIEW_CAPTURE_FILE" ]; then
+  if ! { : >"$REVIEW_CAPTURE_FILE" && chmod 600 "$REVIEW_CAPTURE_FILE"; } 2>/dev/null; then
+    echo "opencode-exec: WARN: cannot create/chmod 600 review capture file $REVIEW_CAPTURE_FILE; spawning without capture (verdict marker will classify as missing)" >&2
+    REVIEW_CAPTURE_FILE=""
+  fi
+fi
+# Session-creation marker (R3): generated-id path only (SESSION_ID
+# empty); explicit --session-id runs never read/write it. Pre-spawn
+# only READ the marker to derive SESSION_CREATED: a regular marker file
+# means the role session was already created by an earlier generated
+# run (continued); anything else is treated as created by this run.
+# The marker WRITE happens post-spawn, only on raw spawn rc==0 (see
+# below), so a spawn that fails leaves no marker and the next run still
+# says created.
+if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
+  if [ -f "$ROLE_DIR/session-created" ]; then
+    SESSION_CREATED=0
+  else
+    SESSION_CREATED=1
+  fi
+fi
+# As-run review window (deerflow-port S3): review lanes only. Capture
+# the spawn-start epoch and the pre-spawn max session_message id anchor
+# for the persistent per-role session DB, so the post-run checker can
+# slice this run's rows out of the shared session. Best-effort: any
+# gap (no checker/DB/python3) degrades to verdict unknown downstream.
+REVIEW_WIN_START=0; REVIEW_WIN_END=0; REVIEW_PRE_MAX=0
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_START="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_START" in ''|*[!0-9]*) REVIEW_WIN_START=0 ;; esac
+  _review_checker="$ROOT/scripts/check-review-model.sh"
+  if [ -x "$_review_checker" ]; then
+    REVIEW_PRE_MAX="$(bash "$_review_checker" --pre-max "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" 2>/dev/null || printf '0')"
+  fi
+  case "$REVIEW_PRE_MAX" in ''|*[!0-9-]*) REVIEW_PRE_MAX=0 ;; esac
+fi
+# Approval consumption (ADR-017): immediately before spawn, after every
+# gate (secret/risk/fence/verify/preflight/snapshot all passed above).
+# The key was derived + verified at the pre-exec gate; consume checks
+# the ledger under lock (replay race loses here) and appends atomically.
+# Any supplied confirmation consumes uniformly, HIGH-required or not.
+# Die here restores via the attach EXIT trap; nothing spawns unapproved.
+if [ -n "$OWNER_CONFIRMATION" ]; then
+  _confirm_ledger="$STATE_ROOT/approvals.tsv"
+  if owner_confirm_consumed "$_confirm_ledger" "$_confirm_key"; then
+    die "refusing --owner-confirmation replay for ticket $TICKET: approval key $_confirm_key already consumed in $_confirm_ledger; one comment authorizes one dispatch — get a fresh owner comment"
+  fi
+  owner_confirm_consume "$_confirm_ledger" "$_confirm_key" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" "${_confirm_repo:-}" \
+    || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
+fi
+trap - EXIT # exec is about to run; post-run restore below owns the outcome
+if [ "$AGENT" = "plan" ]; then
+  if [ -n "$REVIEW_CAPTURE_FILE" ]; then
+    ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  else
+    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
+      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+  fi
+elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
+  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+else
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+fi
+# Raw spawn rc, captured before plan integrity below may rewrite rc to
+# 1: the session-created marker gates on this (spawn succeeded), not on
+# the final rc (a plan integrity failure still proves the session ran).
+spawn_rc=$rc
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
+  case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
+fi
+return 0
+}
