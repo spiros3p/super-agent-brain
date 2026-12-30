@@ -90,15 +90,15 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   case "$mode" in
     match)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=1.2.3' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     mismatch)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=9.9.9' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     unset)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=' \
-        '# HARNESS_OPENCODE_PIN=' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     noslug)
-      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' >"$dir/scripts/workspace.conf" ;;
+      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     missing) : ;; # no workspace.conf at all
   esac
 }
@@ -367,6 +367,7 @@ if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pa
 # FAIL; exit 0 (WARNs allowed).
 FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
 run_doctor "$BIN_OK" "$FIX"
 eq "ph-realtemplate-exit" "$rc" "0"
@@ -394,6 +395,7 @@ has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
 # 35. Guidance lines on template clone: WARN (count includes guidance only).
 FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
 run_doctor "$BIN_OK" "$FIX"
 eq "ph-guide-template-exit" "$rc" "0"
@@ -482,6 +484,46 @@ for _db in supervisorctl setsid curl; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
+
+# 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
+#     cases (sourced conf-lib) + doctor PASS naming the source file,
+#     FAIL when unresolved anywhere, local-overrides-tracked naming.
+. "$HERE/conf-lib.sh"
+mkdir -p "$TMP/cvl"
+printf '# OWNER_CONFIRM_USER=tracked-user\n' >"$TMP/cvl/workspace.conf"
+printf '# OWNER_CONFIRM_USER=local-user\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "local-user"
+printf '# OWNER_CONFIRM_USER=\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+rm -f "$TMP/cvl/workspace.local.conf"
+eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+printf '# OWNER_CONFIRM_USER=first-local\n# OWNER_CONFIRM_USER=\n# OWNER_CONFIRM_USER=last-local\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "last-local"
+# Release-scan guard (S2 fix, raw scan): tracked repo conf carries NO
+# commented-or-bare non-empty OWNER_CONFIRM_USER line anywhere, and the
+# exact empty template line is present.
+if grep -Eq '^[[:space:]]*#[[:space:]]*OWNER_CONFIRM_USER=[[:space:]]*[^[:space:]]|^OWNER_CONFIRM_USER=[^[:space:]]' "$HERE/workspace.conf"; then
+  bad "tracked-conf-raw-scan-empty-approver"
+else
+  ok "tracked-conf-raw-scan-empty-approver"
+fi
+if grep -qxF -- "# OWNER_CONFIRM_USER=" "$HERE/workspace.conf"; then ok "tracked-conf-empty-template-line"; else bad "tracked-conf-empty-template-line"; fi
+# Doctor: local-only PASS names the local file.
+FIX="$TMP/fix-approver-local"; make_fixture "$FIX" match
+sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=local-only-user\n' >"$FIX/scripts/workspace.local.conf"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-only-pass-names-local"; else bad "approver-local-only-pass-names-local"; cat "$TMP/out"; fi
+# Doctor: both set -> PASS names local (precedence).
+printf '# OWNER_CONFIRM_USER=test-owner\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-overrides-tracked"; else bad "approver-local-overrides-tracked"; cat "$TMP/out"; fi
+# Doctor: unresolved anywhere -> FAIL naming the init fix.
+rm -f "$FIX/scripts/workspace.local.conf"
+sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+eq "approver-unresolved-exit" "$rc" "1"
+if grep -qE "^FAIL[[:space:]]+approver-owner" "$TMP/out" && grep -qF -- "--owner-confirm-user" "$TMP/out"; then ok "approver-unresolved-fail-names-fix"; else bad "approver-unresolved-fail-names-fix"; cat "$TMP/out"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

@@ -176,6 +176,23 @@ else
   fi
 fi
 
+# --- Owner approver configured (audit-fixes S2/U1): resolved via
+# conf_value_local (gitignored workspace.local.conf first, tracked
+# workspace.conf fallback); FAIL when unresolved anywhere. ---
+if command -v conf_value_local >/dev/null 2>&1; then
+  _approver_local="$(conf_value "$ROOT/scripts/workspace.local.conf" OWNER_CONFIRM_USER)"
+  _approver="$(conf_value_local "$ROOT/scripts/workspace.conf" OWNER_CONFIRM_USER)"
+  if [ -z "$_approver" ]; then
+    add_check FAIL "approver-owner" "unresolved: set via init --owner-confirm-user <login> (writes gitignored scripts/workspace.local.conf) or tracked OWNER_CONFIRM_USER in scripts/workspace.conf"
+  elif [ -n "$_approver_local" ]; then
+    add_check PASS "approver-owner" "resolved from scripts/workspace.local.conf"
+  else
+    add_check PASS "approver-owner" "resolved from scripts/workspace.conf"
+  fi
+else
+  add_check FAIL "approver-owner" "conf-lib.sh conf_value_local unavailable"
+fi
+
 # --- Placeholders (audit-p0 A2): an instantiated workspace must not pass
 # while template markers remain in root *.md; a template
 # clone WARNs. Excluded: CHANGELOG.md (historical record), INIT.md

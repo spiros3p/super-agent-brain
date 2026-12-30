@@ -815,7 +815,7 @@ mkdir -p "$TMP/oc-noconf/scripts"
 : >"$TMP/oc-noconf/scripts/workspace.conf"
 oc_lib_rc=0; : >"$GH_STUB_LOG"
 ROOT="$TMP/oc-noconf" owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
-if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "OWNER_CONFIRM_USER not configured in scripts/workspace.conf; refusing" "$TMP/oc-lib.err"; then echo "ok: oc-lib-owner-unset-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-owner-unset rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "OWNER_CONFIRM_USER not configured in scripts/workspace.local.conf or scripts/workspace.conf; refusing" "$TMP/oc-lib.err"; then echo "ok: oc-lib-owner-unset-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-owner-unset rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # ADR-017 lib cases: head-less old phrase refuses; wrong head refuses;
 # bad head shape refuses pre-gh; key helper both forms; consume ledger
 # (first ok exact row, replay rc1 no dup, different key ok, consumed rc0).

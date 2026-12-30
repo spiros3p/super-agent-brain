@@ -1,4 +1,5 @@
 .DS_Store
+scripts/workspace.local.conf
 
 # Operational state (never committed)
 .npm-cache/

@@ -298,6 +298,47 @@ eq "gitleaks-real-offline-exit" "$rc" "0"
 if grep -qF "manual install" "$TMP/err"; then ok "gitleaks-offline-warn-manual"; else bad "gitleaks-offline-warn-manual"; cat "$TMP/err"; fi
 if [ ! -e "$TMP/home-nogl/.local/bin/gitleaks" ]; then ok "gitleaks-offline-home-clean"; else bad "gitleaks-offline-home-clean"; fi
 
+# Approver local conf (audit-fixes S2/U1): flag writes gitignored local
+# file 0600 and tracked line stays empty; tracked value migrates.
+WSF="$TMP/ws-flag"; mkdir -p "$WSF"
+run_init --dir "$WSF" --owner-confirm-user alice
+eq "approver-flag-exit" "$rc" "0"
+if [ -f "$WSF/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=alice' "$WSF/scripts/workspace.local.conf"; then ok "approver-flag-local-written"; else bad "approver-flag-local-written"; fi
+_eq_mode="$(stat -c '%a' "$WSF/scripts/workspace.local.conf" 2>/dev/null || true)"
+eq "approver-flag-local-mode600" "$_eq_mode" "600"
+if grep -qxF '# OWNER_CONFIRM_USER=' "$WSF/scripts/workspace.conf"; then ok "approver-flag-tracked-empty"; else bad "approver-flag-tracked-empty"; fi
+WSM="$TMP/ws-mig"; mkdir -p "$WSM/scripts"
+printf '# WORKSPACE_SLUG=migws\n# OWNER_CONFIRM_USER=bob\n' >"$WSM/scripts/workspace.conf"
+run_init --dir "$WSM"
+eq "approver-migrate-exit" "$rc" "0"
+if [ -f "$WSM/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.local.conf"; then ok "approver-migrated-to-local"; else bad "approver-migrated-to-local"; fi
+if grep -qxF '# OWNER_CONFIRM_USER=' "$WSM/scripts/workspace.conf" && ! grep -qF 'OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.conf"; then ok "approver-migrate-tracked-cleared"; else bad "approver-migrate-tracked-cleared"; fi
+has "approver-migrate-notice" "$TMP/out" "moved tracked approver"
+# Regression (S2 fix): uncommented approver line migrates too.
+WSU="$TMP/ws-uncommented"; mkdir -p "$WSU/scripts"
+printf '# WORKSPACE_SLUG=uws\nOWNER_CONFIRM_USER=dave\n' >"$WSU/scripts/workspace.conf"
+run_init --dir "$WSU"
+eq "approver-uncommented-exit" "$rc" "0"
+if [ -f "$WSU/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.local.conf"; then ok "approver-uncommented-migrated"; else bad "approver-uncommented-migrated"; fi
+has "approver-uncommented-notice" "$TMP/out" "moved tracked approver"
+if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.conf"; then bad "approver-uncommented-tracked-cleared"; else ok "approver-uncommented-tracked-cleared"; fi
+# Regression (S2 fix): shadowed-commented edge must not lose the
+# diverted approver (pre-fix: shadow-dedup else-branch cleared it).
+WSS="$TMP/ws-shadow"; mkdir -p "$WSS/scripts"
+printf '# WORKSPACE_SLUG=sws\n# OWNER_CONFIRM_USER=dave\nFOO=bar\n# FOO=baz\n' >"$WSS/scripts/workspace.conf"
+run_init --dir "$WSS"
+eq "approver-shadow-exit" "$rc" "0"
+if [ -f "$WSS/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.local.conf"; then ok "approver-shadow-migrated"; else bad "approver-shadow-migrated"; cat "$TMP/out"; fi
+has "approver-shadow-notice" "$TMP/out" "moved tracked approver"
+if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.conf"; then bad "approver-shadow-tracked-cleared"; else ok "approver-shadow-tracked-cleared"; fi
+if grep -qxF 'FOO=bar' "$WSS/scripts/workspace.conf"; then ok "approver-shadow-foo-preserved"; else bad "approver-shadow-foo-preserved"; fi
+WSD="$TMP/ws-dry"; mkdir -p "$WSD/scripts"
+printf '# WORKSPACE_SLUG=dryws\n# OWNER_CONFIRM_USER=carol\n' >"$WSD/scripts/workspace.conf"
+run_init --dir "$WSD" --dry-run
+eq "approver-dryrun-exit" "$rc" "0"
+has "approver-dryrun-intent" "$TMP/out" "would migrate tracked OWNER_CONFIRM_USER"
+if [ ! -e "$WSD/scripts/workspace.local.conf" ]; then ok "approver-dryrun-writes-nothing"; else bad "approver-dryrun-writes-nothing"; fi
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
