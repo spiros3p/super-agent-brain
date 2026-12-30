@@ -308,19 +308,27 @@ scripted_commit_push() {
       return 21
     fi
     while IFS= read -r _dline || [ -n "${_dline:-}" ]; do
+      # 'diff --git ' FIRST every iteration, regardless of hunk state:
+      # a new file section flushes the previous file's accumulated
+      # added lines (scan + stderr relay) and resets hunk state.
+      # (Inside-hunk check would strand _in_hunk=1 forever after file 1
+      # and mis-attribute every later file to file 1.)
+      case "$_dline" in
+        'diff --git '*)
+          if [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
+            _frc=0
+            bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>"$_err_tmp" || _frc=$?
+            cat "$_err_tmp" >&2
+            : >"$_err_tmp"
+            if [ "$_frc" -ne 0 ]; then scan_rc="$_frc"; break; fi
+          fi
+          _cur_file=""; _in_hunk=0
+          : >"$_added_tmp"
+          continue
+          ;;
+      esac
       if [ "$_in_hunk" -eq 0 ]; then
         case "$_dline" in
-          'diff --git '*)
-            if [ -n "$_cur_file" ] && [ -s "$_added_tmp" ]; then
-              _frc=0
-              bash "$checker" --exceptions "$exc_tmp" --label "$_cur_file" <"$_added_tmp" >/dev/null 2>"$_err_tmp" || _frc=$?
-              cat "$_err_tmp" >&2
-              : >"$_err_tmp"
-              if [ "$_frc" -ne 0 ]; then scan_rc="$_frc"; break; fi
-            fi
-            _cur_file=""; _in_hunk=0
-            : >"$_added_tmp"
-            ;;
           '+++ '*)
             _cur_file="${_dline#+++ }"
             [ "$_cur_file" = "/dev/null" ] && _cur_file=""
@@ -347,7 +355,6 @@ scripted_commit_push() {
       [ "$_frc" -ne 0 ] && scan_rc="$_frc"
     fi
     rm -f "$_added_tmp" "$exc_tmp" "$_err_tmp"
-    rm -f "$_added_tmp" "$exc_tmp"
   else
     scan_rc=2
     echo "scripted-commit: FAIL: missing sibling credential checker: $checker" >&2

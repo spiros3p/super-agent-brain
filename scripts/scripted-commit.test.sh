@@ -535,6 +535,45 @@ check "hunkbypass-rc21" "$rc" "21"
 check "hunkbypass-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
 if git -C "$R" diff --cached --quiet; then ok "hunkbypass-unstaged"; else bad "hunkbypass-unstaged"; fi
 
+# Multi-file hunk reset (S1 fix MUST): file1 harmless + file2 secret,
+# base exception scoped to file1 ONLY -> rc21 HIT labeled file2 (the
+# pre-fix parser attributed file2 lines to file1 and the exception
+# swallowed the hit). Base carries the exceptions row (direct commit).
+R="$(mkrepo multifile opencode/t-mfile)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\ta.py\tfixture exception\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+git -C "$R" add scripts/secret-exceptions.tsv && git -C "$R" commit -qm "seed exceptions" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:main >/dev/null 2>&1 || true
+git -C "$R" config "branch.opencode/t-mfile.opencodeBase" main
+printf 'x = "innocuous"\n' >"$R/a.py"
+_faketok3="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf 'token = "%s"\n' "$_faketok3" >"$R/b.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-mfile t-mfile "build(t-mfile): sabo dispatch" 2>"$TMP/mfile.err")" && rc=0 || rc=$?
+check "mfile-rc21" "$rc" "21"
+check "mfile-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "HIT: b.py" "$TMP/mfile.err" && ok "mfile-hit-labeled-b" || bad "mfile-hit-labeled-b"
+# Deletion-only first file + secret second file -> rc21 HIT on second
+# (pre-fix parser never left hunk state and never scanned file 2).
+R="$(mkrepo delfirst opencode/t-delfirst)"
+printf 'seed\n' >"$R/aaa-old.txt"
+git -C "$R" add aaa-old.txt && git -C "$R" commit -qm "seed old" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:opencode/t-delfirst >/dev/null 2>&1 || true
+rm -f "$R/aaa-old.txt"
+printf 'token = "%s"\n' "$_faketok3" >"$R/zzz-secret.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-delfirst t-delfirst "build(t-delfirst): sabo dispatch" 2>"$TMP/delfirst.err")" && rc=0 || rc=$?
+check "delfirst-rc21" "$rc" "21"
+check "delfirst-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "HIT: zzz-secret.py" "$TMP/delfirst.err" && ok "delfirst-hit-labeled-second" || bad "delfirst-hit-labeled-second"
+# Multi-file clean: two innocent files both land.
+R="$(mkrepo multiclean opencode/t-mclean)"
+printf 'one = 1\n' >"$R/one.py"
+printf 'two = 2\n' >"$R/two.py"
+out="$(scripted_commit_push "$R" opencode/t-mclean t-mclean "build(t-mclean): sabo dispatch" 2>"$TMP/mclean.err")" && rc=0 || rc=$?
+check "multiclean-rc0" "$rc" "0"
+check "multiclean-tip-has-both" "$(git --git-dir="$TMP/multiclean.git" ls-tree --name-only refs/heads/opencode/t-mclean | grep -cE '^(one|two)\.py$')" "2"
+
 # Absent gitleaks -> rc24, unstaged, no commit (S1 required scanner 2).
 NOGL="$TMP/nogl-bin"; mkdir -p "$NOGL"
 for _tool in bash git mktemp rm cat cut grep sed awk date dirname basename tr sort head tail env sha256sum; do
