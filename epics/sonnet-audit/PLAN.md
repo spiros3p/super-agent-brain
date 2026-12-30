@@ -82,7 +82,7 @@ Epic→main PR left unmerged for owner merge/tag.
   (else this repo's own merges refuse by design).
 - **S3-deny:** review/review-fallback injected config denies webfetch +
   websearch (exec-spawn); other lanes unchanged.
-- **S1 spike (ADR-018, doc-only):** isolation options table (separate
+- **S1 spike (ADR-019, doc-only):** isolation options table (separate
   user / container / GitHub-posted required check + model proxy), egress,
   honest non-goals; no code slice claiming S1 closure.
 
@@ -104,7 +104,7 @@ Epic→main PR left unmerged for owner merge/tag.
 - **S6 S2 ruleset:** default-branch ruleset verification in pr-merge +
   doctor WARN + init prompt-apply. Blocked on owner ruleset pre-step.
 - **S7 S3-deny:** review-lane web-tool deny.
-- **Spike S1:** ADR-018 doc-only.
+- **Spike S1:** ADR-019 doc-only.
 - **F1 Promotion:** VERSION 0.8.0 + CHANGELOG [0.8.0] (breaking,
   pre-1.0) + PRODUCT; phase-1 IDEA rows deleted w/ closures (phase-2 rows
   stay parked); GLM whole-epic final review; epic→main PR owner-merged.
