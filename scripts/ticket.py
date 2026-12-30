@@ -106,6 +106,8 @@ def cmd_pr(args) -> None:
     repo = args.repo.strip().lower()
     if not repo or " " in repo:
         raise SystemExit("repo must be one non-space token")
+    if not args.url or not args.url.strip():
+        raise SystemExit("pr url must be non-empty (empty url would degenerate dedupe matching)")
     summary = f"PR #{args.number}: {args.title}. {args.context}"
     action = "Review the diff and merge per the repo base branch; CI is the oracle."
     # Atomic dedupe: existence check AND unsent-row insert under ONE
