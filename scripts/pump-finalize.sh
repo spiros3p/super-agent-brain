@@ -16,8 +16,13 @@
 #     PREP_PIDFILE, PREP_JOB_ID, PREP_EXEC_PID, PREP_START_TS, QUEUE_BIN,
 #     JOBS_BIN, ROOT; critic_verdict additionally reads caller locals lane,
 #     have_dir, tip_before, ticket, repo, pidfile (dynamic scope).
-#   Written: none (rc only: 0 done, 2 continue); critic_verdict writes
-#     only its own locals (critic_*).
+#   Written: _marker_now, _critic_rc (globals); rc only otherwise
+#     (0 done, 2 continue). Locals: run_one_finalize exec_code/repo/
+#     ticket/lane/have_dir/tip_before/pidfile/JOB_ID/exec_pid/start_ts/
+#     _cp/_cs/_cj/_cm; critic_verdict critic_agent/critic_dir/
+#     critic_dirty/critic_reason/base_ref/base_name/evidence/merge_base/
+#     critic_dirty_rc/critic_status_failed/_critic_head_ref/
+#     _critic_cand/tip_after.
 #   FDs touched: none.
 #   External commands: bash "$QUEUE_BIN"/"$JOBS_BIN", git, jq (lane agent
 #     lookup), cut, grep, rm, printf; sibling write_sidecar_marker
