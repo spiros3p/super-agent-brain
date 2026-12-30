@@ -33,7 +33,7 @@ make_bin() { # <dir> [omit-binary ...]
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -477,14 +477,26 @@ done
 # 41. Tiered deps (S3; R2; audit-fixes S1): supervisorctl/setsid/curl
 #     absent -> WARN (optional), exit still 0, no FAIL (free no longer
 #     checked; gitleaks moved to the required FAIL tier above).
-BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl timeout
+BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl
 FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
 run_doctor "$BIN_NOOPT" "$FIX"
 eq "deps-optional-absent-exit" "$rc" "0"
-for _db in supervisorctl setsid curl timeout; do
+for _db in supervisorctl setsid curl; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
+
+# 43. Timeout tier (sonnet-audit S5 fix): absent timeout FAILs while
+#     EXEC_TIMEOUT_SEC is enabled (default), WARNs when explicitly 0.
+BIN_TOUT="$TMP/bin-notimeout"; make_bin "$BIN_TOUT" timeout
+FIX="$TMP/fix-timeout-enabled"; make_fixture "$FIX" match
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-enabled-exit" "$rc" "1"
+if grep -qE "^FAIL[[:space:]]+binary-timeout" "$TMP/out" && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/out"; then ok "timeout-absent-enabled-fail"; else bad "timeout-absent-enabled-fail"; cat "$TMP/out"; fi
+printf '# EXEC_TIMEOUT_SEC=0\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-disabled-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
 
 # 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
 #     cases (sourced conf-lib) + doctor PASS naming the source file,

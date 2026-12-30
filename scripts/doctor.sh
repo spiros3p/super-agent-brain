@@ -126,13 +126,29 @@ for bin in flock pgrep gitleaks; do
     add_check FAIL "binary-$bin" "not found on PATH (required)"
   fi
 done
-for bin in supervisorctl setsid curl timeout; do
+for bin in supervisorctl setsid curl; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else
     add_check WARN "binary-$bin" "not found on PATH (optional)"
   fi
 done
+# timeout (sonnet-audit S5): required while EXEC_TIMEOUT_SEC is enabled
+# (resolved platform conf value; empty/absent resolves to the 3600
+# default, i.e. enabled); WARN-only when explicitly 0 disables it.
+if command -v timeout >/dev/null 2>&1; then
+  add_check PASS "binary-timeout" "found on PATH"
+else
+  _exec_timeout=""
+  if command -v conf_value >/dev/null 2>&1; then
+    _exec_timeout="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
+  fi
+  if [ "$_exec_timeout" = "0" ]; then
+    add_check WARN "binary-timeout" "absent but EXEC_TIMEOUT_SEC=0 disables spawn timeout"
+  else
+    add_check FAIL "binary-timeout" "not found on PATH (required while EXEC_TIMEOUT_SEC enabled; install coreutils timeout or set EXEC_TIMEOUT_SEC=0)"
+  fi
+fi
 
 # --- Git identity configured (values never printed). ---
 for key in user.name user.email; do

@@ -32,6 +32,7 @@
 #     setup_run_state); trap state: spawn_executor clears the EXIT trap
 #     (trap - EXIT) after the consume point, verbatim position.
 #   External commands: git (snapshot git via plan_snapshot_digest),
+#     timeout (GNU coreutils spawn wrap, when EXEC_TIMEOUT_SEC enabled),
 #     mkdir, chmod, ln, date, printf, tee (capture pipelines), env, bash
 #     (checker --pre-max invocation); entry helpers die,
 #     dr_routing_orchestrator_model / dr_routing_orchestrator_variant

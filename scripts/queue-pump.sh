@@ -232,16 +232,19 @@ main() {
     # collect above is unchanged and slots are NOT refilled. Accounting
     # identical to the old barrier (processed++ on fin rc0, rc2 continue,
     # fin rc1 stops the drain after draining remaining waits). Fallback:
-    # if wait -n -p is unsupported (exit 127, no pid), reap remaining
-    # slots with per-pid waits in batch order through the same finalize
-    # path.
+    # capability seeded per batch via pump_wait_n_supported (bash >= 5.1
+    # for wait -n -p; older bashes reject -p with EX_USAGE rc2), and any
+    # nonzero wait -n -p result with an empty pid flips immediately —
+    # reap remaining slots with per-pid waits in batch order through
+    # the same finalize path (never loops unfinalized).
     declare -A B_DONE=()
     local _waitn_ok=1 _wpid="" _wrc=0 _fb_slot=-1
+    pump_wait_n_supported || _waitn_ok=0
     while [ "${#B_DONE[@]}" -lt "${#B_SUP_PIDS[@]}" ]; do
       _wpid=""; _wrc=0
       if [ "$_waitn_ok" -eq 1 ]; then
         wait -n -p _wpid 2>/dev/null || _wrc=$?
-        if [ "$_wrc" -eq 127 ] && [ -z "$_wpid" ]; then
+        if [ -z "$_wpid" ]; then
           _waitn_ok=0
         fi
       fi

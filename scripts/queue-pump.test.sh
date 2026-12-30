@@ -897,6 +897,30 @@ else
   echo "NOT OK: pump wait-n rc=$_wn_rc fast_early=$_fast_early hang=[$(row_status svc-a waitn-hang)] fast=[$(row_status svc-b waitn-fast)]"; cat "$TMP/waitn.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# wait-n capability (S5 fix): pump_wait_n_supported version gate.
+# BASH_VERSINFO is readonly on bash 5.x, so assignment may be refused:
+# then assert current-bash support + threshold constants by grep.
+_ws_probe="$( ( . "$HERE/pump-queue.sh"; BASH_VERSINFO=(4 4) 2>/dev/null; printf '%s' "${BASH_VERSINFO[0]}" ) 2>/dev/null || true)"
+if [ "$_ws_probe" = "4" ]; then
+  # shellcheck disable=SC2206 # numeric literals, intentional splitting
+  _wsup_ver() { ( . "$HERE/pump-queue.sh"; BASH_VERSINFO=($1 $2); pump_wait_n_supported ) >/dev/null 2>&1; }
+  if _wsup_ver 4 4; then echo "NOT OK: waitn-supported-4-4-false"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: waitn-supported-4-4-false"; PASS=$((PASS+1)); fi
+  if _wsup_ver 5 0; then echo "NOT OK: waitn-supported-5-0-false"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: waitn-supported-5-0-false"; PASS=$((PASS+1)); fi
+  if _wsup_ver 5 1; then echo "ok: waitn-supported-5-1-true"; PASS=$((PASS+1)); else echo "NOT OK: waitn-supported-5-1-true"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+  if _wsup_ver 5 2; then echo "ok: waitn-supported-5-2-true"; PASS=$((PASS+1)); else echo "NOT OK: waitn-supported-5-2-true"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+else
+  if ( . "$HERE/pump-queue.sh"; pump_wait_n_supported ) >/dev/null 2>&1; then
+    echo "ok: waitn-supported-current-bash"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: waitn-supported-current-bash"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  if grep -qF 'BASH_VERSINFO[0]' "$HERE/pump-queue.sh" && grep -qF '"$_maj" -gt 5' "$HERE/pump-queue.sh" && grep -qF '"$_min" -ge 1' "$HERE/pump-queue.sh"; then
+    echo "ok: waitn-threshold-constants"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: waitn-threshold-constants"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+fi
+
 # Size guard (seam-splits S5): entry + every pump lib ≤600 lines.
 for _szf in queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh; do
   _sz="$(wc -l <"$HERE/$_szf" | tr -d ' ')"
