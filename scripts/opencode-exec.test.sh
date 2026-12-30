@@ -22,7 +22,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/delivery-receipt.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/delivery-receipt.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$HERE/exec-facts.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh" "$HERE/exec-spawn.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -407,9 +407,14 @@ git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-behind >/dev/null 2>&1 || true
 git -C "$SVC" config --unset "branch.opencode/t-behind.opencodeBase" 2>/dev/null || true
 # wrapper never uses the ancestry lie or an unqualified base ref.
-if grep -qF -- "merge-base --is-ancestor" "$HERE/opencode-exec.sh"; then echo "NOT OK: wrapper still uses merge-base ancestry"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-merge-base-ancestry"; PASS=$((PASS+1)); fi
-if grep -qF -- 'rev-parse --verify --quiet "origin/$BASE"' "$HERE/opencode-exec.sh"; then echo "NOT OK: wrapper still has unqualified existence check"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-unqualified-existence-check"; PASS=$((PASS+1)); fi
-if grep -qF -- 'refs/remotes/origin/$BASE' "$HERE/opencode-exec.sh"; then echo "ok: fully-qualified-base-ref"; PASS=$((PASS+1)); else echo "NOT OK: wrapper misses fully-qualified base ref"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF -- "merge-base --is-ancestor" "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh"; then echo "NOT OK: wrapper still uses merge-base ancestry"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-merge-base-ancestry"; PASS=$((PASS+1)); fi
+if grep -qF -- 'rev-parse --verify --quiet "origin/$BASE"' "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh"; then echo "NOT OK: wrapper still has unqualified existence check"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-unqualified-existence-check"; PASS=$((PASS+1)); fi
+if grep -qF -- 'refs/remotes/origin/$BASE' "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh"; then echo "ok: fully-qualified-base-ref"; PASS=$((PASS+1)); else echo "NOT OK: wrapper misses fully-qualified base ref"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# (ss4) Size guard: entry + every exec lib ≤600 lines (seam-splits S4).
+for _szf in opencode-exec.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh; do
+  _sz="$(wc -l <"$HERE/$_szf" | tr -d ' ')"
+  if [ "$_sz" -le 600 ]; then echo "ok: size-${_szf}-le600 ($_sz)"; PASS=$((PASS+1)); else echo "NOT OK: size-${_szf}-le600 ($_sz > 600)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+done
 
 # (i) G7 footer: the model is told NOT to commit/push; the wrapper
 # stages/scans/commits/pushes post-session. No model push instruction.

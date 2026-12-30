@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# exec-sync.sh - repo-sync helpers extracted from opencode-exec.sh
+# (seam-splits S2). Function bodies verbatim from entry.
+# Sourced only by opencode-exec.sh: function definitions, no exec side effects.
+#
+# Globals contract:
+#   Read: ROOT, REAL_DIR, BASE, BRANCH, BRANCH_CREATED, START_BRANCH,
+#     CURRENT_BRANCH, TICKET (check_branch_base / restore_on_preexec_fail /
+#     sync_and_attach / attach_branch; ${VAR:-} guards kept).
+#   Written: BRANCH, BASE, BASE_REF, BASE_HEAD_REF (sync_and_attach),
+#     BRANCH_CREATED (attach_branch); otherwise none (stdout/rc only),
+#     except restore_on_preexec_fail clears the EXIT trap and
+#     checkouts/deletes branches via git, and attach_branch arms the
+#     pre-exec EXIT trap (trap restore_on_preexec_fail EXIT).
+#   FDs touched: none (trap state only, in restore_on_preexec_fail /
+#     attach_branch).
+#   External commands: tr (repo_slug); git status + grep (dirty_lines);
+#     git remote get-url + awk (dispatch_repo_of); git config
+#     (check_branch_base); git checkout/branch (restore_on_preexec_fail);
+#     git rev-parse/diff/status, sha256sum, awk, sort, find, mktemp, rm,
+#     readlink (plan_snapshot_digest); git remote set-head, fetch --prune,
+#     rev-parse, symbolic-ref, config, checkout, checkout -b (sync_and_attach,
+#     attach_branch); die (entry helper) on git failures in the sync
+#     phases. Builtin printf throughout.
+
+# Per-repo hard gate: exclusive flock on a per-repo lock, held for the
+# lifetime of the executor. The queue
+# (repo-queue.sh) is the waiting room; this lock is the enforcement:
+# at most one running executor per repo.
+repo_slug() {
+  local rel="$1"
+  if [ "$rel" = "$ROOT" ]; then
+    printf 'platform'
+  else
+    printf '%s' "${rel#$ROOT/}" | tr '/' '_' | tr -c 'A-Za-z0-9_.-' '_'
+  fi
+}
+
+# Shared dirty-lines helper (Must-fix 1): at the platform root, live
+# orchestrator state (ATTENTION.md, RISK-LOG.md) never blocks a dispatch
+# and never blocks the post-run branch restore; child repo checks stay
+# strict. Both the pre-dispatch gate and the post-run restore check use
+# this helper so a dirty ATTENTION.md at the platform root still restores
+# the branch after a run. Fail closed (E1): on git status failure this
+# returns nonzero with empty output; callers propagate it distinctly
+# (pre-exec gate refuses; restore paths treat the tree as dirty/unknown).
+# The ATTENTION/RISK-LOG exemption applies only to successful output.
+dirty_lines() {
+  local _d="${1:-$REAL_DIR}"
+  local _out _rc=0
+  _out="$(git -C "$_d" status --porcelain 2>/dev/null)" || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    return "$_rc"
+  fi
+  if [ "$_d" = "$(cd "$ROOT" && pwd -P)" ]; then
+    _out="$(printf '%s\n' "$_out" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"
+  fi
+  printf '%s' "$_out"
+}
+
+# Owner/repo from the dispatch dir origin URL (https or ssh form; a
+# local-path remote contributes its owner/repo tail). Empty when
+# underivable.
+dispatch_repo_of() { # <dir>
+  local _r=""
+  _r="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+  _r="${_r%.git}"
+  _r="${_r%/}"
+  case "$_r" in
+    *://*) _r="${_r#*://*/}" ;;
+    *@*:*) _r="${_r#*:}" ;;
+  esac
+  case "$_r" in
+    */*) ;;
+    *) printf ''; return 0 ;;
+  esac
+  case "$_r" in
+    /*) _r="$(printf '%s' "$_r" | awk -F/ '{print $(NF-1)"/"$NF}')" ;;
+  esac
+  if [[ "$_r" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    printf '%s' "$_r"
+  fi
+}
+
+# Recorded-base guard (incident 2026-11-24): a merge-base ancestry check
+# false-refuses a merely-behind branch (base advanced after the cut), then
+# lies that the merge-base is not on origin/<base>. Track the base instead:
+# the wrapper records it at branch creation
+# (git config branch.<name>.opencodeBase). Refuse ONLY on recorded mismatch.
+# A merely-behind branch (recorded == current BASE) PASSES. Legacy branches
+# with no record refuse once with the record command.
+check_branch_base() {
+  local _b="$1" _rec=""
+  _rec="$(git -C "$REAL_DIR" config --get "branch.${_b}.opencodeBase" 2>/dev/null || true)"
+  if [ -n "$_rec" ]; then
+    if [ "$_rec" != "$BASE" ]; then
+      die "refusing dispatch on wrong-base branch $_b in $REAL_DIR: recorded base $_rec differs from current base $BASE (expected origin/$BASE); merge origin/$BASE into $_b and rerun; the owner must authorize a resume"
+    fi
+  else
+    die "refusing dispatch on branch $_b with no recorded base in $REAL_DIR: confirm the base is $BASE, then record it (git config branch.${_b}.opencodeBase $BASE) and rerun; the owner must authorize a resume"
+  fi
+}
+
+# Post-attach pre-exec failures (redaction/config die) would strand the
+# checkout on the ticket branch; the EXIT trap below restores START_BRANCH
+# (tree-clean, as post-run restore) and deletes a branch this run created.
+restore_on_preexec_fail() {
+  trap - EXIT
+  local _target="${START_BRANCH:-$BASE}" _dl_rc=0 _dl_out=""
+  # E1: a failed git status is dirty/unknown here too: never check out
+  # over a tree whose state could not be read.
+  _dl_out="$(dirty_lines "$REAL_DIR")" || _dl_rc=$?
+  if [ "$_dl_rc" -eq 0 ] && [ -z "$_dl_out" ]; then
+    git -C "$REAL_DIR" checkout --quiet "$_target" 2>/dev/null || true
+  fi
+  if [ "$BRANCH_CREATED" = "1" ]; then
+    git -C "$REAL_DIR" branch -D "$BRANCH" >/dev/null 2>&1 || true
+  fi
+}
+
+# Plan-lane lockdown (sonnet-phase1 S1): content-aware snapshot after the
+# sync preamble/branch-attach (clean tree already enforced pre-attach,
+# exempt-aware) and immediately before spawn. The digest covers HEAD, a
+# streamed sha256 of `git diff --binary HEAD` (staged+unstaged tracked,
+# incl. already-dirty exempt files such as ATTENTION.md), and the sha256
+# of every untracked path from `git status --porcelain -z` ?? records
+# (NUL-safe: no C-quoting blind spot; rename/copy source records skipped;
+# sorted; symlinks hash as `LINK <rel> -> <target>` lines; a path truly
+# absent between listing and hashing hashes as a MISSING marker).
+# The post-run check recomputes the same digest and fails on any drift --
+# a bare porcelain listing cannot see appends to an already-dirty or
+# already-untracked file, the content digest can. Wrapper state under
+# .opencode-exec postdates this only via the gitignored state dir, which
+# porcelain already excludes. Prints the digest; nonzero on any git /
+# hash failure (exactly one `status --porcelain -z` call per snapshot).
+plan_snapshot_digest() {
+  local _d="$1" _head="" _diff_hash="" _out="" _h="" _f="" _rel="" _nentries=0
+  local _status_file="" _paths_file="" _sorted_file="" _rec="" _xy="" _path="" _target="" _skip_next=0
+  _head="$(git -C "$_d" rev-parse HEAD 2>/dev/null)" || return 1
+  _diff_hash="$(git -C "$_d" diff --binary HEAD 2>/dev/null | sha256sum 2>/dev/null)" || return 1
+  _diff_hash="${_diff_hash%% *}"
+  [ -n "$_diff_hash" ] || return 1
+  _status_file="$(mktemp 2>/dev/null)" || return 1
+  _paths_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file"; return 1; }
+  _sorted_file="$(mktemp 2>/dev/null)" || { rm -f "$_status_file" "$_paths_file"; return 1; }
+  if ! git -C "$_d" status --porcelain -z >"$_status_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
+  fi
+  # -z records are NUL-separated `XY <path>` with no C-quoting; a rename/copy
+  # record (R/C in XY) is followed by a bare source-path record: skip it.
+  # Only ?? paths are collected.
+  while IFS= read -r -d '' _rec || [ -n "${_rec:-}" ]; do
+    if [ "$_skip_next" -eq 1 ]; then _skip_next=0; continue; fi
+    _xy="${_rec:0:2}"
+    case "$_xy" in *R*|*C*) _skip_next=1 ;; esac
+    if [ "$_xy" = '??' ]; then
+      printf '%s\0' "${_rec:3}" >>"$_paths_file" \
+        || { rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1; }
+    fi
+  done <"$_status_file"
+  if ! LC_ALL=C sort -z "$_paths_file" >"$_sorted_file" 2>/dev/null; then
+    rm -f "$_status_file" "$_paths_file" "$_sorted_file"; return 1
+  fi
+  rm -f "$_status_file" "$_paths_file"
+  while IFS= read -r -d '' _path || [ -n "${_path:-}" ]; do
+    [ -n "$_path" ] || continue
+    if [ -L "$_d/$_path" ]; then
+      _target="$(readlink "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+      _out="${_out}LINK ${_path} -> ${_target}"$'\n'
+    elif [ -f "$_d/$_path" ]; then
+      _h="$(sha256sum "$_d/$_path" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+      _out="${_out}${_path} ${_h%% *}"$'\n'
+    elif [ -d "$_d/$_path" ]; then
+      _nentries=0
+      while IFS= read -r -d '' _f; do
+        _rel="${_f#"$_d"/}"
+        if [ -L "$_f" ]; then
+          _target="$(readlink "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}LINK ${_rel} -> ${_target}"$'\n'
+        else
+          _h="$(sha256sum "$_f" 2>/dev/null)" || { rm -f "$_sorted_file"; return 1; }
+          _out="${_out}${_rel} ${_h%% *}"$'\n'
+        fi
+        _nentries=$((_nentries + 1))
+      done < <(find "$_d/$_path" \( -type f -o -type l \) -print0 2>/dev/null | LC_ALL=C sort -z 2>/dev/null)
+      if [ "$_nentries" -eq 0 ]; then
+        _out="${_out}${_path} MISSING"$'\n'
+      fi
+    else
+      _out="${_out}${_path} MISSING"$'\n'
+    fi
+  done <"$_sorted_file"
+  rm -f "$_sorted_file"
+  printf 'HEAD %s\nDIFF %s\nUNTRACKED\n%s' "$_head" "$_diff_hash" "$_out" \
+    | sha256sum 2>/dev/null | awk '{print $1}'
+}
+
+# sync_and_attach: fetch + base resolution (globals: BRANCH BASE BASE_REF START_BRANCH)
+sync_and_attach() {
+# Sync + safe-attach (ADR-009): the main checkout is the executor seat.
+# Fetch, require a clean tree, then attach branch opencode/<ticket> without
+# ever moving it (-B is forbidden): on the right branch proceed; existing
+# branch checks out as-is; missing branch is created from the base.
+# Fail-closed base (incident 2026-11-24): a stale cached
+# refs/remotes/origin/HEAD once cut a run from origin/main while the true
+# default was dev (63 commits ahead), staging a 106-file / -62,725-line
+# wrong-base diff. Refresh origin/HEAD before trusting it (ignore failure
+# when offline), then verify refs/remotes/origin/$BASE exists before attach.
+# Base identity uses the fully qualified refs/remotes/origin/$BASE ref so a
+# stray local branch named origin/<base> cannot shadow the remote-tracking ref.
+BRANCH="opencode/$TICKET"
+BASE=""
+git -C "$REAL_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
+BASE_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+if [ -n "$BASE_REF" ]; then
+  BASE="${BASE_REF#refs/remotes/origin/}"
+elif git -C "$REAL_DIR" rev-parse --verify --quiet refs/remotes/origin/dev >/dev/null; then
+  BASE="dev"
+else
+  BASE="main"
+fi
+git -C "$REAL_DIR" fetch --prune origin \
+  || die "fetch failed in $REAL_DIR; sync before dispatch"
+BASE_HEAD_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BASE" >/dev/null; then
+  die "refusing dispatch in $REAL_DIR: base branch origin/$BASE does not exist (origin/HEAD=${BASE_HEAD_REF:-unknown} BASE=$BASE); report the wrong default branch and fix it before dispatch"
+fi
+return 0
+}
+
+# attach_branch: safe-attach + pre-exec trap arms (globals: BRANCH_CREATED START_BRANCH CURRENT_BRANCH)
+attach_branch() {
+if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
+  check_branch_base "$BRANCH"
+  trap restore_on_preexec_fail EXIT
+elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
+  check_branch_base "$BRANCH"
+  git -C "$REAL_DIR" checkout "$BRANCH" \
+    || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+  trap restore_on_preexec_fail EXIT
+else
+  git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
+    || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
+  # shellcheck disable=SC2034 # read by restore_on_preexec_fail (exec-sync.sh)
+  BRANCH_CREATED=1
+  trap restore_on_preexec_fail EXIT
+  git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
+    || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
+fi
+return 0
+}

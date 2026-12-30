@@ -18,6 +18,9 @@ cp "$HERE/main-dir.sh" "$TMP/scripts/main-dir.sh"
 cp "$HERE/repo-queue.sh" "$TMP/scripts/repo-queue.sh"
 cp "$HERE/queue-pump.sh" "$TMP/scripts/queue-pump.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
+cp "$HERE/pump-queue.sh" "$TMP/scripts/pump-queue.sh"
+cp "$HERE/pump-prepare.sh" "$TMP/scripts/pump-prepare.sh"
+cp "$HERE/pump-finalize.sh" "$TMP/scripts/pump-finalize.sh"
 cp "$HERE/queue-supervisor.sh" "$TMP/scripts/queue-supervisor.sh"
 cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
 cp "$HERE/stuck-detect.sh" "$TMP/scripts/stuck-detect.sh"
@@ -868,6 +871,12 @@ for qcode in 2 3; do
   env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" QUOTA_METER_EXIT="$qcode" bash "$PUMP" --root "$TMP" >"$TMP/pump-quota-exit$qcode.out" 2>"$TMP/pump-quota-exit$qcode.err" || qref_rc=$?
   if [ "$qref_rc" = "0" ] && ! grep -qF "refresh failed" "$TMP/pump-quota-exit$qcode.err"; then echo "ok: pump-quota-exit$qcode-no-refresh-failed-warning"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode want rc0 + no 'refresh failed' warning (rc=$qref_rc):"; cat "$TMP/pump-quota-exit$qcode.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
   if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-exit$qcode-snapshot-fresh"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+done
+
+# Size guard (seam-splits S5): entry + every pump lib ≤600 lines.
+for _szf in queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh; do
+  _sz="$(wc -l <"$HERE/$_szf" | tr -d ' ')"
+  if [ "$_sz" -le 600 ]; then echo "ok: size-${_szf}-le600 ($_sz)"; PASS=$((PASS+1)); else echo "NOT OK: size-${_szf}-le600 ($_sz > 600)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 done
 
 echo "---"
