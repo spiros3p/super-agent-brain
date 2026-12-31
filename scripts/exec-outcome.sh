@@ -45,11 +45,9 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence resolves clean (others keep precedence).
-    # Strict grammar: LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines between
-    # header and marker (later header resets; other non-blank -> files-count). Classes: files-missing (no header),
-    # files-count (bad/!=n, dupes, malformed path), files-mismatch (set != recorded-base diff, or uncomputable).
-    # Rejected+invalid -> unverified files-*.
+    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' header before marker;
+    # blanks + exactly n 'SABO_FILE <path>' lines between (later header resets; other non-blank -> files-count).
+    # Classes: files-missing (no header), files-count (bad/!=n, dupes, malformed path), files-mismatch (set != diff/uncomputable). Rejected+invalid -> unverified.
     if [ -z "$_marker_class" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
       _fb_paths=(); _fb_lines=()
@@ -235,9 +233,10 @@ _c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail;
 }
 
 run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim, approval never re-consumed); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
-  local _vc="" _slug="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg=""
+  local _vc="" _slug="" _top="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg="" _vto_sec="" _raw=""
+  _top="$(git -C "$REAL_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$REAL_DIR")"
   if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
-    _slug="$(conf_slug_of "$(repo_slug_of "$REAL_DIR")")"; [ -n "$_slug" ] && _vc="$(conf_value "$ROOT/scripts/workspace.conf" "VERIFY_CMD_${_slug}")"
+    _slug="$(conf_slug_of "$(repo_slug_of "$_top")")"; [ -n "$_slug" ] && _vc="$(conf_value "$ROOT/scripts/workspace.conf" "VERIFY_CMD_${_slug}")"
   fi
   if [ -z "$_vc" ]; then
     printf 'verify=unverified verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" || true
@@ -245,16 +244,32 @@ run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via con
     return 1
   fi
   local _orig_task="$TASK"
+  local _vto_sec=""
+  if command -v conf_value >/dev/null 2>&1; then
+    _vto_sec="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_VERIFY_TIMEOUT_SEC)"
+  fi
+  case "$_vto_sec" in '') _vto_sec="900" ;; *[!0-9]*) echo "opencode-exec: FAIL: EXEC_VERIFY_TIMEOUT_SEC must be a non-negative integer or 0 (got: $_vto_sec) in platform conf; verifying blocked fail-closed" >&2; return 1 ;; esac
+  : >>"$_log" 2>/dev/null || true; chmod 600 "$_log" 2>/dev/null || true
+  _raw="$(mktemp "$STATE/.verify-raw.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$_raw" ] || [ ! -f "$_raw" ]; then echo "opencode-exec: FAIL: cannot create verify raw-output temp file in $STATE; refusing to run verify (ticket $TICKET)" >&2; return 1; fi
   while [ "$_turn" -le 2 ]; do
-    printf '\n=== verify turn %s (%s) ===\n' "$_turn" "$_vc" >>"$_log" 2>/dev/null || true
+    printf '\n=== verify turn %s (%s) ===\n' "$_turn" "$_vc" | secret_redact_all >>"$_log" 2>/dev/null || true
+    : >"$_raw"
     _vrc=0
-    _vto=(); command -v timeout >/dev/null 2>&1 && _vto=(timeout --signal=TERM --kill-after=30s 900s)
-    (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >>"$_log" 2>&1 || _vrc=$?
-    if [ "$_vrc" -eq 0 ]; then
-      printf 'verify=pass verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
-      echo "opencode-exec: verify passed (turn $_turn, log $_log) for ticket $TICKET" >&2
+    _vto=(); command -v timeout >/dev/null 2>&1 && [ "$_vto_sec" != "0" ] && _vto=(timeout --signal=TERM --kill-after=30s "${_vto_sec}s")
+    (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >"$_raw" 2>&1 || _vrc=$?
+    # Redact BEFORE the log (and before any repair tail is built from it):
+    # raw verify output may echo registered secrets; a redaction failure
+    # blocks the gate fail-closed (never persist raw output).
+    if ! secret_redact_all <"$_raw" >>"$_log" 2>/dev/null; then
+      rm -f "$_raw"
+      echo "opencode-exec: FAIL: verify output redaction failed (turn $_turn, ticket $TICKET); refusing to persist or feed unredacted output; gate blocked" >&2
       TASK="$_orig_task"
-      return 0
+      return 1
+    fi
+    if [ "$_vrc" -eq 0 ]; then
+      rm -f "$_raw"; printf 'verify=pass verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
+      echo "opencode-exec: verify passed (turn $_turn, log $_log) for ticket $TICKET" >&2; TASK="$_orig_task"; return 0
     fi
     if [ "$_turn" -ge 2 ]; then
       _gate_msg="verify still failing after $_turn repair turns for ticket $TICKET (log $_log); ticket failed, nothing committed by this path"
@@ -268,6 +283,7 @@ $_tail"
     # shellcheck disable=SC2034 # consumed by spawn_executor on respawn (cleared: approval already consumed this dispatch)
     OWNER_CONFIRMATION=""
     _turn=$((_turn + 1))
+    start_model_proxy # fresh proxy+token+dummy auth per turn (spawn end stops it; stale cfg port would be dead)
     build_spawn_args
     spawn_executor || true
     if [ "$rc" -ne 0 ]; then
@@ -277,16 +293,14 @@ $_tail"
     _c2_precheck
     if [ "$_c2_fail" -eq 1 ]; then break; fi
   done
-  printf 'verify=fail verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
+  rm -f "$_raw" 2>/dev/null || true; printf 'verify=fail verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
   [ -n "${_gate_msg:-}" ] && echo "opencode-exec: FAIL: $_gate_msg" >&2
-  TASK="$_orig_task"
-  return 1
+  TASK="$_orig_task"; return 1
 }
 
 run_scripted_commit() {
-# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes: stages/scans/commits/pushes via scripted-commit.sh.
-# 0/10 proceed; 21 credential-blocked: no stash, tree dirty unstaged, exit 1; 22/23/24 -> dirty-finish fallthrough (23 clean post-commit).
-# Wrapper exits with helper code for 22/23/24 when exec rc==0 (nonzero exec rc always wins).
+# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes -> scripted-commit.sh (0/10 proceed; 21 no-stash exit1; 22/23/24 dirty-finish fallthrough).
+# Wrapper exits with helper code for 22/23/24 when exec rc==0.
 _credential_blocked=0
 _blocked_ref="BLOCKED-CREDENTIAL"
 _scripted_exit=0
@@ -296,6 +310,7 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
   if [ "$_c2_fail" -eq 0 ]; then
     run_verify_gate || _verify_blocked=1
   fi
+  sweep_session_transcripts || true # post-gate: repair-spawn transcripts + verify-adjacent logs (first sweep ran pre-gate)
   if [ "$_c2_fail" -eq 1 ] || [ "$_verify_blocked" -eq 1 ]; then
     _scripted_exit=24
   else
