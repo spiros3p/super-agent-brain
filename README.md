@@ -11,7 +11,7 @@ Project-agnostic, plug-and-play **multi-repository platform orchestrator workspa
 ## Core Architecture
 
 1. **The Brain (Markdown)** — platform knowledge base; trigger→file index: `AGENTS.md` §Open on demand. Outlives any model/harness.
-2. **Swappable Seats (Harnesses & Models)** — default **dsh** orchestrator seat, **opencode** executors with per-(repo,ticket) evidence state + persistent per-(repo×role) model sessions (`build` agent edits; read-only `plan` agent reviews/audits/decisions). Seats/customization: `ROUTING.md` §Seats + §Routing table.
+2. **Swappable Seats (Harnesses & Models)** — default **dsh** orchestrator seat, **opencode** executors with per-(repo,ticket) evidence state + persistent per-(repo×role) model sessions (review lanes ephemeral per-run since sonnet-audit-2 P2-2; `build` agent edits; read-only `plan` agent reviews/audits/decisions). Seats/customization: `ROUTING.md` §Seats + §Routing table.
 3. **Deterministic Guardrails (`scripts/`)** — script index: `scripts/README.md`; offline suites: `scripts/run-tests.sh`.
 4. **Zero Worktrees, Main-Checkout Queued Execution** — mechanics: `.agents/skills/executor-dispatch/SKILL.md` §Steps (step 4).
 

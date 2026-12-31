@@ -23,7 +23,8 @@
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
 #   at completion (pre-restore), else an 'unverified' review-outcomes
-#   row with evidence_class (ADR-016) + FAIL.
+#   row with evidence_class (ADR-016) + FAIL. Immediately before the
+#   marker: SABO_FILES block (P2-3), set-validated vs recorded-base diff.
 #   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
 #   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
 # - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
