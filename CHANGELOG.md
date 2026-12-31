@@ -17,7 +17,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 - Structured reviewer verdict (P2-3, C3): `SABO_FILES <n>` + n `SABO_FILE` lines immediately before the `SABO_RESULT` marker, validated at outcome-write by exact set equality against the recorded-base diff (`files-missing`/`files-count`/`files-mismatch` evidence classes; legacy marker-only output now unverified).
 - Builder model from the dispatch log (P2-4, C4): merge family check reads the wrapper's run record joined to dispatch-outcomes by PR head; opencode builders have NO footer fallback, footer/log disagreement refuses; dsh builders stay footer-keyed (documented exception).
-- Full env-hook family gated (P2-1, S4): `OWNER_CONFIRM_GH_BIN`/`GH_AGENT_BIN`/`GH_BIN`/`GH_AGENT`/`TOKEN_SCOPE_GH_BIN` honored only under `ROLE_SCOPE_ALLOW_TESTS=1` (production falls straight to sibling `gh-agent.sh`); approval verification additionally requires a distinct bot identity (`gh api user` login != approver, fail-closed).
+- Full env-hook family gated (P2-1, S4): `OWNER_CONFIRM_GH_BIN`/`GH_AGENT_BIN`/`GH_BIN`/`GH_AGENT`/`TOKEN_SCOPE_GH_BIN` honored only under `ROLE_SCOPE_ALLOW_TESTS=1` (production: gh-identity hooks fall straight to sibling `gh-agent.sh`; `TOKEN_SCOPE_GH_BIN` ignored — plain `gh` with the `GH_AGENT_ENV` token); approval verification additionally requires a distinct bot identity (`gh api user` login != approver, fail-closed).
 
 ## [0.8.0] - 2026-12-30
 
