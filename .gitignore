@@ -30,3 +30,4 @@ IDEAS/raw/*/*
 # Add each top-level child repo directory below so the workspace brain repo never commits child code:
 # /example-web
 # /example-api
+.opencode-exec-sessions/

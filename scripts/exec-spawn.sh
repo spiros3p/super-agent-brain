@@ -14,7 +14,8 @@
 #     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
 #     OPENCODE_BIN, _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL,
 #     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off),
-#     EXEC_MODEL_PROXY (entry init, P2-5 gated proxy; 0=off default).
+#     EXEC_MODEL_PROXY (entry init, P2-5 gated proxy; 0=off default),
+#     EXEC_SANDBOX_USER/UID/GID + EXEC_RUNTIME_ROOT (entry init, P2-6).
 #     REPO_LOCK_FD inherited at call time.
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
 #     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
@@ -73,6 +74,10 @@ validate_sandbox_user() { # P2-6a entry validation: EXEC_SANDBOX_USER nonempty r
   fi
   if [ "$_sb_probe" != "$EXEC_SANDBOX_UID" ]; then
     echo "opencode-exec: FAIL: cannot verify sudo setpriv drop to $EXEC_SANDBOX_USER (uid $EXEC_SANDBOX_UID, probe output '$_sb_probe'); run scripts/exec-user-setup.sh and grant passwordless sudo for setpriv; refusing fail-closed" >&2
+    exit 64
+  fi
+  if [ ! -d "${EXEC_RUNTIME_ROOT:-}" ] || [ ! -x "${EXEC_RUNTIME_ROOT:-}" ]; then
+    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '${EXEC_RUNTIME_ROOT:-}' does not exist or is not traversable; run scripts/exec-user-setup.sh to create it; refusing fail-closed" >&2
     exit 64
   fi
 }
@@ -140,8 +145,19 @@ mkdir -p "$STATE"
 # two review tickets/commits never share a session). AUTH_FILE was
 # resolved at the top, before this XDG override — only the trio
 # target changes.
+# Sandbox layout (P2-6b): when the drop is active (sandbox user set and
+# test-hook flag off), model-state dirs live under EXEC_RUNTIME_ROOT
+# (group-writable runtime tree) instead of the ledger STATE_ROOT tree.
+_sandbox_on=0; _state_base="$STATE_ROOT"
+if [ -n "${EXEC_SANDBOX_USER:-}" ] && ! { declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; }; then
+  _sandbox_on=1; _state_base="$EXEC_RUNTIME_ROOT"
+fi
 if [ "$LANE" = "smoke" ]; then
-  MODEL_STATE="$STATE"
+  if [ "$_sandbox_on" -eq 1 ]; then
+    MODEL_STATE="$EXEC_RUNTIME_ROOT/smoke/${TICKET}-$$"
+  else
+    MODEL_STATE="$STATE"
+  fi
 elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   # Ephemeral review session (P2-2): fresh dir + fresh session id per
   # dispatch (epoch+pid suffix; ticket is kebab-validated in the entry
@@ -152,10 +168,10 @@ elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   ROLE=""
   ROLE_DIR=""
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_review_${TICKET}_${_eph_epoch}$$"
-  MODEL_STATE="$STATE_ROOT/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
+  MODEL_STATE="$_state_base/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
 else
   ROLE="${LANE%-fallback}"
-  ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
+  ROLE_DIR="$_state_base/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
   MODEL_STATE="$ROLE_DIR"
 fi
@@ -175,7 +191,19 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # data/state/cache trio (XDG_* below; data/ holds the opencode session
 # DB) on every dispatch — idempotent for existing dirs created loose by
 # older runs. (gh dir above is already chmod 700.)
-chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+if [ "$_sandbox_on" -eq 1 ]; then
+  chmod 700 "$STATE"
+  chmod 2770 "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+  # Hand the fresh trio to the sandbox user (still symlink-free: real
+  # auth symlink/dummy is created below, after the chown, so chown -R
+  # can never follow it to the real auth file).
+  if [ "$EXEC_SANDBOX_UID" != "$(id -u)" ]; then
+    sudo -n chown -R "$EXEC_SANDBOX_UID:$EXEC_SANDBOX_GID" "$MODEL_STATE" \
+      || die "sandbox chown of $MODEL_STATE to $EXEC_SANDBOX_USER failed; run scripts/exec-user-setup.sh and grant passwordless sudo for chown; refusing fail-closed"
+  fi
+else
+  chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+fi
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # Model proxy (P2-5, gated EXEC_MODEL_PROXY=1, default OFF = zero change):
 # owner-side key-injecting proxy on 127.0.0.1 (scripts/model-proxy.py);
@@ -223,7 +251,7 @@ if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
   case "$_proxy_token" in ''|*[!0-9a-f]*) die "model proxy wrote an invalid token file; refusing fail-closed" ;; esac
   rm -f "$MODEL_STATE/data/opencode/auth.json"
   printf '{"%s":{"type":"api","key":"%s"}}' "$_proxy_provider" "$_proxy_token" >"$MODEL_STATE/data/opencode/auth.json"
-  chmod 600 "$MODEL_STATE/data/opencode/auth.json"
+  if [ "$_sandbox_on" -eq 1 ]; then chmod 644 "$MODEL_STATE/data/opencode/auth.json"; else chmod 600 "$MODEL_STATE/data/opencode/auth.json"; fi
   _proxy_cfg="{\"provider\":{\"$_proxy_provider\":{\"options\":{\"baseURL\":\"http://127.0.0.1:$_proxy_port/${_proxy_upstream#*://*/}\",\"apiKey\":\"$_proxy_token\"}}}}"
 fi
 # Session-creation marker (R3; skipped entirely for review lanes,
@@ -453,18 +481,38 @@ if [ -n "${_proxy_cfg:-}" ]; then
   fi
   _cfg_env=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
 fi
+# Sandbox drop prefix (P2-6b, built once before the arms): privileged
+# sudo setpriv when the target uid differs from the invoker, plain
+# setpriv --keep-groups when same-uid (--clear-groups is EPERM
+# unprivileged; Step-0 probe). env -i allowlist replaces the ambient
+# environment (secrets never reach the child). No setsid: Step-0 proved
+# TERM forwarding through timeout->sudo/setpriv->env->binary in both
+# uid forms (setsid only adds fork risk). Empty when sandbox off.
+_drop_prefix=(); _env_prefix=()
+if [ "${_sandbox_on:-0}" = "1" ]; then
+  if [ "$EXEC_SANDBOX_UID" != "$(id -u)" ]; then
+    _drop_prefix=(sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs)
+  else
+    _drop_prefix=(setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --keep-groups --no-new-privs)
+  fi
+  _env_prefix=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$MODEL_STATE" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_STATE_HOME="$XDG_STATE_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_LANE="$LANE" OPENCODE_ROLE="$OPENCODE_ROLE" OPENCODE_AGENT="$AGENT" OPENCODE_MODEL="$MODEL" OPENCODE_VARIANT="$OPENCODE_VARIANT" OPENCODE_TICKET="$TICKET" OPENCODE_ORCHESTRATOR_MODEL="$OPENCODE_ORCHESTRATOR_MODEL" OPENCODE_ORCHESTRATOR_VARIANT="$OPENCODE_ORCHESTRATOR_VARIANT")
+  [ -n "$_plan_cfg" ] && _env_prefix+=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
+  [ -n "${LANG:-}" ] && _env_prefix+=(LANG="$LANG")
+  [ -n "${LC_ALL:-}" ] && _env_prefix+=(LC_ALL="$LC_ALL")
+  [ -n "${TERM:-}" ] && _env_prefix+=(TERM="$TERM")
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
 # Raw spawn rc, captured before plan integrity below may rewrite rc to
 # 1: the session-created marker gates on this (spawn succeeded), not on

@@ -253,7 +253,8 @@ else
   else
     add_check FAIL "sandbox-user" "user $_sb_user not found; run scripts/exec-user-setup.sh"
   fi
-  _sb_root="${EXEC_RUNTIME_ROOT:-$ROOT/.opencode-exec-sessions}"
+  _sb_root="$(conf_value "$CONF_FILE" EXEC_RUNTIME_ROOT)"
+  [ -n "$_sb_root" ] || _sb_root="$ROOT/.opencode-exec-sessions"
   if [ -d "$_sb_root" ]; then
     add_check PASS "sandbox-runtime-root" "exists (group $(stat -c %G "$_sb_root" 2>/dev/null || echo unknown))"
   else
