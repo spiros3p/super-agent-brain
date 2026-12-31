@@ -9,11 +9,16 @@
 # (pass-through env on the sudo command line) with SUDO_USER (sudo sets
 # it itself) and plain `id -un` as fallbacks.
 #
-# Usage: exec-user-setup.sh [--repo <dir>]... [--dry-run]
+# Usage: exec-user-setup.sh [--repo <dir>]... [--dry-run] [--egress|--egress-remove]
 #   --repo <dir>  worktree to group-share (repeatable; default: the
 #                 workspace root, i.e. parent of this script's dir)
 #   --dry-run     print planned commands (with match counts for the
 #                 find-based permission passes), execute nothing
+#   --egress      install the per-user egress firewall for the sandbox
+#                 uid (iptables owner-match drop, else nft skuid drop;
+#                 idempotent flush+rebuild; repo args ignored)
+#   --egress-remove  teardown the egress rules (idempotent when absent;
+#                 with --egress both given, remove runs first)
 # Requires root: re-execs via `sudo -n` when possible, else dies 64.
 set -euo pipefail
 
@@ -24,15 +29,29 @@ SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
 usage() {
-  echo "usage: exec-user-setup.sh [--repo <dir>]... [--dry-run]" >&2
+  echo "usage: exec-user-setup.sh [--repo <dir>]... [--dry-run] [--egress|--egress-remove]" >&2
 }
 
+# Sandbox username for egress rules: workspace.conf EXEC_SANDBOX_USER
+# (commented form via conf-lib beside this script), fallback sabo-exec.
+if ! declare -F conf_value >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/conf-lib.sh"
+fi
+EGRESS_USER=""
+if declare -F conf_value >/dev/null 2>&1; then
+  EGRESS_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER)"
+fi
+[ -n "$EGRESS_USER" ] || EGRESS_USER="$SANDBOX_USER"
+
 ORIG_ARGS=("$@")
-REPOS=(); DRY_RUN=0
+REPOS=(); DRY_RUN=0; EGRESS_INSTALL=0; EGRESS_REMOVE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) [ "$#" -ge 2 ] || { echo "exec-user-setup: --repo needs a value" >&2; usage; exit 2; }; REPOS+=("$2"); shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --egress) EGRESS_INSTALL=1; shift ;;
+    --egress-remove) EGRESS_REMOVE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "exec-user-setup: unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -63,6 +82,105 @@ run() { # <cmd...>: plan-line in dry-run, execute otherwise
     "$@"
   fi
 }
+
+# --- Egress firewall (P2-7): per-user OUTPUT drop for the sandbox uid.
+# Mechanism: iptables (owner match) preferred, nft (meta skuid) fallback;
+# SABO_EGRESS_MECHANISM=iptables|nft overrides auto-detection (test seam).
+egress_mechanism() {
+  if [ -n "${SABO_EGRESS_MECHANISM:-}" ]; then
+    case "$SABO_EGRESS_MECHANISM" in
+      iptables|nft) printf '%s' "$SABO_EGRESS_MECHANISM"; return 0 ;;
+      *) echo "exec-user-setup: unknown SABO_EGRESS_MECHANISM=$SABO_EGRESS_MECHANISM (want iptables|nft)" >&2; exit 64 ;;
+    esac
+  fi
+  if command -v iptables >/dev/null 2>&1; then printf 'iptables'; return 0; fi
+  if command -v nft >/dev/null 2>&1; then printf 'nft'; return 0; fi
+  return 1
+}
+
+egress_probe_permission() { # <mechanism>: die64 when listing rules is denied (NET_ADMIN/root)
+  case "$1" in
+    iptables)
+      iptables -L OUTPUT >/dev/null 2>&1 || {
+        echo "exec-user-setup: cannot list iptables rules (root + NET_ADMIN required; this container may lack the iptables binary or the capability); refusing" >&2
+        exit 64
+      } ;;
+    nft)
+      nft list ruleset >/dev/null 2>&1 || {
+        echo "exec-user-setup: cannot list nft ruleset (root + NET_ADMIN required; this container may lack the nft binary or the capability); refusing" >&2
+        exit 64
+      } ;;
+  esac
+}
+
+egress_install_iptables() { # <uid>
+  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
+    run iptables -F SABO-EGRESS
+  else
+    run iptables -N SABO-EGRESS
+  fi
+  run iptables -A SABO-EGRESS -o lo -j RETURN
+  run iptables -A SABO-EGRESS -m owner --uid-owner "$1" -j DROP
+  if iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then
+    if [ "$DRY_RUN" -eq 1 ]; then printf 'plan: OUTPUT jump to SABO-EGRESS already present, skip insert\n'; fi
+  else
+    run iptables -I OUTPUT 1 -j SABO-EGRESS
+  fi
+}
+
+egress_remove_iptables() {
+  while iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; do
+    run iptables -D OUTPUT -j SABO-EGRESS
+    if [ "$DRY_RUN" -eq 1 ]; then break; fi
+  done
+  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
+    run iptables -F SABO-EGRESS
+    run iptables -X SABO-EGRESS
+  fi
+}
+
+egress_install_nft() { # <uid>
+  if nft list table inet sabo_egress >/dev/null 2>&1; then
+    run nft delete table inet sabo_egress
+  fi
+  run nft add table inet sabo_egress
+  run nft add chain inet sabo_egress output '{ type filter hook output priority 0; policy accept; }'
+  run nft add rule inet sabo_egress output oifname '"lo"' accept
+  run nft add rule inet sabo_egress output meta skuid "$1" drop
+}
+
+egress_remove_nft() {
+  if nft list table inet sabo_egress >/dev/null 2>&1; then
+    run nft delete table inet sabo_egress
+  fi
+}
+
+if [ "$EGRESS_INSTALL" -eq 1 ] || [ "$EGRESS_REMOVE" -eq 1 ]; then
+  _egress_mech="$(egress_mechanism)" || {
+    echo "exec-user-setup: no egress firewall tooling found (need iptables with owner match or nftables; neither binary present, or NET_ADMIN missing); refusing" >&2
+    exit 64
+  }
+  egress_probe_permission "$_egress_mech"
+  _egress_uid="$(id -u "$EGRESS_USER" 2>/dev/null)" || {
+    echo "exec-user-setup: cannot resolve uid for sandbox user '$EGRESS_USER'; provision it first (run without --egress) or set EXEC_SANDBOX_USER; refusing" >&2
+    exit 64
+  }
+  case "$_egress_uid" in ''|*[!0-9]*) echo "exec-user-setup: resolved uid for '$EGRESS_USER' is not numeric; refusing" >&2; exit 64 ;; esac
+  if [ "$EGRESS_REMOVE" -eq 1 ]; then
+    case "$_egress_mech" in
+      iptables) egress_remove_iptables ;;
+      nft) egress_remove_nft ;;
+    esac
+  fi
+  if [ "$EGRESS_INSTALL" -eq 1 ]; then
+    case "$_egress_mech" in
+      iptables) egress_install_iptables "$_egress_uid" ;;
+      nft) egress_install_nft "$_egress_uid" ;;
+    esac
+  fi
+  printf 'exec-user-setup: egress %s done (mechanism=%s uid=%s dry-run=%s)\n' "$([ "$EGRESS_REMOVE" -eq 1 ] && printf 'remove' || printf 'install')" "$_egress_mech" "$_egress_uid" "$DRY_RUN"
+  exit 0
+fi
 
 # a) group
 if getent group "$GROUP" >/dev/null 2>&1; then

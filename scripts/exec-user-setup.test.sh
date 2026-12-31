@@ -28,6 +28,7 @@ chmod 640 "$TMP/repo1/sub/file.txt"
 chmod 600 "$TMP/repo1/.opencode-exec/review-outcomes.tsv"
 chmod 444 "$TMP/repo1/.git/objects/pack/p1.pack"
 REAL_CHMOD="$(type -P chmod)"; export REAL_CHMOD
+REAL_MKDIR="$(type -P mkdir)"
 export STUB_LOG="$TMP/stub.log"
 
 for _tool in groupadd useradd usermod chgrp mkdir; do
@@ -206,6 +207,127 @@ else
   bad "setup-sudo-reexec-invoker-passthrough rc=$setup_rc"; cat "$TMP/sudoed.out" "$TMP/sudoed.err" "$STUB_LOG"
 fi
 export STUB_UID=0
+
+# --- Egress firewall (P2-7): stateful iptables/nft stubs. ---
+"$REAL_MKDIR" -p "$TMP/bin-egress"
+cat >"$TMP/bin-egress/iptables" <<'EOF'
+#!/usr/bin/env bash
+printf 'iptables %s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_state="${FAKE_IPT_STATE:?missing FAKE_IPT_STATE}"
+case "${1:-}" in
+  -L)
+    if [ "${2:-}" = "OUTPUT" ]; then exit 0; fi
+    [ -f "$_state.chain" ] ;;
+  -N) : >"$_state.chain" ;;
+  -F) [ -f "$_state.chain" ] ;;
+  -X) rm -f "$_state.chain" ;;
+  -A) [ -f "$_state.chain" ] ;;
+  -I) [ -f "$_state.chain" ] && echo jump >>"$_state.jump" ;;
+  -C) [ -s "$_state.jump" ] ;;
+  -D) [ -s "$_state.jump" ] && : >"$_state.jump" ;;
+  -S)
+    [ -f "$_state.chain" ] && {
+      echo "-N SABO-EGRESS"
+      echo "-A SABO-EGRESS -o lo -j RETURN"
+      echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_SANDBOX_UID:-99001} -j DROP"
+    } ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$TMP/bin-egress/nft" <<'EOF'
+#!/usr/bin/env bash
+printf 'nft %s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_state="${FAKE_NFT_STATE:?missing FAKE_NFT_STATE}"
+case "$*" in
+  "list ruleset") exit 0 ;;
+  "list table inet sabo_egress") [ -f "$_state.table" ] ;;
+  "add table inet sabo_egress") : >"$_state.table" ;;
+  "add chain inet sabo_egress output "*) [ -f "$_state.table" ] ;;
+  "add rule inet sabo_egress output "*) [ -f "$_state.table" ] ;;
+  "delete table inet sabo_egress") [ -f "$_state.table" ] && rm -f "$_state.table" ;;
+  *) exit 1 ;;
+esac
+EOF
+"$REAL_CHMOD" +x "$TMP/bin-egress/iptables" "$TMP/bin-egress/nft"
+export PATH="$TMP/bin-egress:$PATH"
+export FAKE_IPT_STATE="$TMP/ipt-state" FAKE_NFT_STATE="$TMP/nft-state"
+export STUB_UID=0 STUB_GROUP_EXISTS=1 STUB_USER_EXISTS=1 STUB_GROUPS="tester sabo-exec"
+
+# 6. Egress install (iptables): chain flush/create + rules + single jump.
+rm -f "$FAKE_IPT_STATE.chain" "$FAKE_IPT_STATE.jump"
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=iptables run_setup egress1 --egress
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qE '^iptables -N SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qF 'iptables -A SABO-EGRESS -o lo -j RETURN' "$STUB_LOG" \
+    && grep -qF 'iptables -A SABO-EGRESS -m owner --uid-owner 99001 -j DROP' "$STUB_LOG" \
+    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS$' "$STUB_LOG"; then
+  ok "setup-egress-iptables-install"
+else
+  bad "setup-egress-iptables-install rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"
+fi
+# 7. Second install: flush/rebuild, no duplicate OUTPUT jump.
+SABO_EGRESS_MECHANISM=iptables run_setup egress2 --egress
+if [ "$setup_rc" -eq 0 ] && grep -qE '^iptables -F SABO-EGRESS$' "$STUB_LOG" \
+    && [ "$(grep -cE '^iptables -I OUTPUT' "$STUB_LOG")" -eq 1 ]; then
+  ok "setup-egress-iptables-idempotent"
+else
+  bad "setup-egress-iptables-idempotent rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"
+fi
+# 8. Teardown: jump deleted, chain flushed+removed; second teardown no-op.
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm --egress-remove
+if [ "$setup_rc" -eq 0 ] && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -X SABO-EGRESS$' "$STUB_LOG" \
+    && [ ! -f "$FAKE_IPT_STATE.chain" ]; then
+  ok "setup-egress-iptables-remove"
+else
+  bad "setup-egress-iptables-remove rc=$setup_rc"; cat "$TMP/egressrm.out" "$TMP/egressrm.err" "$STUB_LOG"
+fi
+_lines_before="$(grep -cE '^iptables -(D|F|X) ' "$STUB_LOG")"
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm2 --egress-remove
+if [ "$setup_rc" -eq 0 ] && [ "$(grep -cE '^iptables -(D|F|X) ' "$STUB_LOG")" = "$_lines_before" ]; then
+  ok "setup-egress-remove-idempotent-absent"
+else
+  bad "setup-egress-remove-idempotent-absent rc=$setup_rc"; cat "$TMP/egressrm2.err" "$STUB_LOG"
+fi
+# 9. Dry-run --egress: plan lines, zero mutating calls.
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=iptables run_setup egressdry --dry-run --egress
+if [ "$setup_rc" -eq 0 ] && grep -qF 'SABO-EGRESS' "$TMP/egressdry.out" \
+    && ! grep -qE '^iptables -(N|F|A|I|D|X) ' "$STUB_LOG"; then
+  ok "setup-egress-dry-run-no-mutations"
+else
+  bad "setup-egress-dry-run-no-mutations rc=$setup_rc"; cat "$TMP/egressdry.out" "$TMP/egressdry.err" "$STUB_LOG"
+fi
+# 10. nft mechanism install + remove.
+rm -f "$FAKE_NFT_STATE.table"
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=nft run_setup egressnft --egress
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qF 'nft add table inet sabo_egress' "$STUB_LOG" \
+    && grep -qF 'input placeholder' /dev/null 2>/dev/null; then :; fi
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qF 'nft add table inet sabo_egress' "$STUB_LOG" \
+    && grep -qF 'nft add chain inet sabo_egress output' "$STUB_LOG" \
+    && grep -qF 'nft add rule inet sabo_egress output meta skuid 99001 drop' "$STUB_LOG"; then
+  ok "setup-egress-nft-install"
+else
+  bad "setup-egress-nft-install rc=$setup_rc"; cat "$TMP/egressnft.out" "$TMP/egressnft.err" "$STUB_LOG"
+fi
+SABO_EGRESS_MECHANISM=nft run_setup egressnftrm --egress-remove
+if [ "$setup_rc" -eq 0 ] && grep -qF 'nft delete table inet sabo_egress' "$STUB_LOG" && [ ! -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-remove"
+else
+  bad "setup-egress-nft-remove rc=$setup_rc"; cat "$TMP/egressnftrm.err" "$STUB_LOG"
+fi
+# 11. No tooling (auto-detect, stub-less PATH): die64 naming the requirement.
+setup_rc=0
+env -i PATH="$TMP/bin:/usr/bin:/bin" STUB_LOG="$STUB_LOG" STUB_UID=0 /usr/bin/bash "$SETUP_SCRIPT" --egress >"$TMP/egressnone.out" 2>"$TMP/egressnone.err" || setup_rc=$?
+if [ "$setup_rc" -eq 64 ] && grep -qiF 'no egress firewall tooling' "$TMP/egressnone.err"; then
+  ok "setup-egress-no-tooling-die64"
+else
+  bad "setup-egress-no-tooling-die64 rc=$setup_rc"; cat "$TMP/egressnone.err"
+fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

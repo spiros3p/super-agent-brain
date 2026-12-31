@@ -47,6 +47,43 @@
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
 
+egress_rule_present() { # rc0 iff the per-user egress rule for EXEC_SANDBOX_USER is provisioned (iptables jump+owner DROP, or nft table); fail-closed false on any gap
+  local _uid="${EXEC_SANDBOX_UID:-}" _lst=""
+  [ -n "$_uid" ] || _uid="$(id -u "${EXEC_SANDBOX_USER:-}" 2>/dev/null || true)"
+  [ -n "$_uid" ] || return 1
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || return 1
+    _lst="$(iptables -S SABO-EGRESS 2>/dev/null || sudo -n iptables -S SABO-EGRESS 2>/dev/null || true)"
+    [ -n "$_lst" ] || return 1
+    printf '%s' "$_lst" | grep -qF -- "--uid-owner $_uid" || return 1
+    printf '%s' "$_lst" | grep -qF -- "-j DROP" || return 1
+    return 0
+  fi
+  if command -v nft >/dev/null 2>&1; then
+    _lst="$(nft list table inet sabo_egress 2>/dev/null || sudo -n nft list table inet sabo_egress 2>/dev/null || true)"
+    [ -n "$_lst" ] || return 1
+    printf '%s' "$_lst" | grep -qF "skuid $_uid" || return 1
+    printf '%s' "$_lst" | grep -qw "drop" || return 1
+    return 0
+  fi
+  return 1
+}
+
+validate_egress() { # P2-7: EXEC_EGRESS_FIREWALL=1 requires EXEC_SANDBOX_USER; presence required when sandbox active (test flag off)
+  [ "${EXEC_EGRESS_FIREWALL:-0}" = "1" ] || return 0
+  if [ -z "${EXEC_SANDBOX_USER:-}" ]; then
+    echo "opencode-exec: FAIL: EXEC_EGRESS_FIREWALL=1 requires EXEC_SANDBOX_USER set (egress rules are per-user); set EXEC_SANDBOX_USER (see scripts/exec-user-setup.sh) or unset EXEC_EGRESS_FIREWALL; refusing fail-closed" >&2
+    exit 64
+  fi
+  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+    return 0 # fixture seam: presence skipped under ROLE_SCOPE_ALLOW_TESTS=1 (same class as the drop)
+  fi
+  if ! egress_rule_present; then
+    echo "opencode-exec: FAIL: egress firewall rule for $EXEC_SANDBOX_USER not present (EXEC_EGRESS_FIREWALL=1); run scripts/exec-user-setup.sh --egress to provision it; refusing fail-closed" >&2
+    exit 64
+  fi
+}
+
 validate_sandbox_user() { # P2-6a entry validation: EXEC_SANDBOX_USER nonempty requires EXEC_MODEL_PROXY=1 + (unless test-hook flag) resolvable user + sudo setpriv drop probe; stores EXEC_SANDBOX_UID/GID for P2-6b; dies 64 fail-closed
   EXEC_SANDBOX_UID=""; EXEC_SANDBOX_GID=""
   [ -n "${EXEC_SANDBOX_USER:-}" ] || return 0

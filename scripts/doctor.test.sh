@@ -35,7 +35,7 @@ make_bin() { # <dir> [omit-binary ...]
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout id sudo setpriv; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout id sudo setpriv iptables nft; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -97,6 +97,25 @@ EOF
 while case "${1:-}" in *=*) true ;; *) false ;; esac; do shift; done
 [ "${FAKE_SUDO_FAIL:-0}" = "1" ] && exit 1
 exec "$@"
+EOF
+        ;;
+      iptables)
+        cat >"$dir/iptables" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -C) [ "${FAKE_EGRESS_RULE:-0}" = "1" ] ;;
+  -S) [ "${FAKE_EGRESS_RULE:-0}" = "1" ] && { echo "-N SABO-EGRESS"; echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_ID_UID:-99001} -j DROP"; } ;;
+  *) exit 1 ;;
+esac
+EOF
+        ;;
+      nft)
+        cat >"$dir/nft" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "list table inet sabo_egress") [ "${FAKE_EGRESS_RULE:-0}" = "1" ] && printf 'table inet sabo_egress { chain output { meta skuid %s drop } }\n' "${FAKE_ID_UID:-99001}" ;;
+  *) exit 1 ;;
+esac
 EOF
         ;;
       setpriv)
@@ -631,6 +650,26 @@ mkdir -p "$FIX/.opencode-exec-sessions"; chmod 750 "$FIX/.opencode-exec-sessions
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^FAIL[[:space:]]+sandbox-runtime-root' "$TMP/out"; then ok "sandbox-runtime-root-mode-fail"; else bad "sandbox-runtime-root-mode-fail"; cat "$TMP/out"; fi
 chmod 2770 "$FIX/.opencode-exec-sessions"
+# Egress-firewall checks (P2-7): on+rule present PASS; on+absent FAIL naming
+# provisioning; on without sandbox user FAIL naming both keys; sandbox
+# set + egress unset -> WARN.
+printf '# EXEC_EGRESS_FIREWALL=1\n' >>"$FIX/scripts/workspace.conf"
+export FAKE_EGRESS_RULE=1
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^PASS[[:space:]]+egress-firewall' "$TMP/out"; then ok "egress-rule-present-pass"; else bad "egress-rule-present-pass"; cat "$TMP/out"; fi
+export FAKE_EGRESS_RULE=0
+run_doctor "$BIN_OK" "$FIX"
+eq "egress-rule-absent-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+egress-firewall.*exec-user-setup\.sh --egress' "$TMP/out"; then ok "egress-rule-absent-fail-names-provisioning"; else bad "egress-rule-absent-fail-names-provisioning"; cat "$TMP/out"; fi
+FIX="$TMP/fix-egress-nosandbox"; make_fixture "$FIX" match
+printf '# EXEC_EGRESS_FIREWALL=1\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+eq "egress-nosandbox-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+egress-firewall.*EXEC_SANDBOX_USER' "$TMP/out"; then ok "egress-nosandbox-fail-names-both-keys"; else bad "egress-nosandbox-fail-names-both-keys"; cat "$TMP/out"; fi
+FIX="$TMP/fix-egress-warn"; make_fixture "$FIX" match
+printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^WARN[[:space:]]+egress-firewall' "$TMP/out"; then ok "egress-off-sandbox-warn"; else bad "egress-off-sandbox-warn"; cat "$TMP/out"; fi
 export FAKE_SETPRIV_FAIL=1
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^FAIL[[:space:]]+sandbox-drop-probe' "$TMP/out"; then ok "sandbox-probe-fail"; else bad "sandbox-probe-fail"; cat "$TMP/out"; fi

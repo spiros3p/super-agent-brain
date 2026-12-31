@@ -224,7 +224,31 @@ if command -v conf_value >/dev/null 2>&1 && [ -f "$CONF_FILE" ]; then
 fi
 if [ -z "$_sb_user" ]; then
   add_check WARN "sandbox-user" "unset: executor children run as invoker uid (isolation off; set EXEC_SANDBOX_USER=sabo-exec + EXEC_MODEL_PROXY=1 after exec-user-setup.sh)"
+  if [ "$(conf_value "$CONF_FILE" EXEC_EGRESS_FIREWALL)" = "1" ]; then
+    add_check FAIL "egress-firewall" "EXEC_EGRESS_FIREWALL=1 requires EXEC_SANDBOX_USER set (egress rules are per-user); set EXEC_SANDBOX_USER or unset EXEC_EGRESS_FIREWALL"
+  fi
 else
+  _sb_egress="$(conf_value "$CONF_FILE" EXEC_EGRESS_FIREWALL)"
+  if [ "$_sb_egress" = "1" ]; then
+    _sb_uid2="$(id -u "$_sb_user" 2>/dev/null || true)"
+    _sb_present=""
+    if [ -n "$_sb_uid2" ] && command -v iptables >/dev/null 2>&1; then
+      if iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then
+        _sb_lst="$(iptables -S SABO-EGRESS 2>/dev/null || sudo -n iptables -S SABO-EGRESS 2>/dev/null || true)"
+        printf '%s' "$_sb_lst" | grep -qF -- "--uid-owner $_sb_uid2" && _sb_present="yes"
+      fi
+    elif [ -n "$_sb_uid2" ] && command -v nft >/dev/null 2>&1; then
+      _sb_lst="$(nft list table inet sabo_egress 2>/dev/null || sudo -n nft list table inet sabo_egress 2>/dev/null || true)"
+      printf '%s' "$_sb_lst" | grep -qF "skuid $_sb_uid2" && printf '%s' "$_sb_lst" | grep -qw "drop" && _sb_present="yes"
+    fi
+    if [ "$_sb_present" = "yes" ]; then
+      add_check PASS "egress-firewall" "per-user egress rule present for $_sb_user"
+    else
+      add_check FAIL "egress-firewall" "EXEC_EGRESS_FIREWALL=1 but no egress rule for $_sb_user (or firewall tooling missing); run scripts/exec-user-setup.sh --egress"
+    fi
+  else
+    add_check WARN "egress-firewall" "off: dropped children can reach network directly; enable EXEC_EGRESS_FIREWALL=1 after provisioning (scripts/exec-user-setup.sh --egress)"
+  fi
   _sb_proxy="$(conf_value "$CONF_FILE" EXEC_MODEL_PROXY)"
   if [ "$_sb_proxy" = "1" ]; then
     add_check PASS "sandbox-proxy-required" "EXEC_MODEL_PROXY=1 satisfies the sandbox key requirement"

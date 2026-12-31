@@ -2034,6 +2034,24 @@ _log="$XDG_DATA_HOME/stub-sandbox.log"
 printf 'uid=%s sentinel=%s gh_token_present=%s config=%s\n' "$(id -u)" "${SABO_TEST_SENTINEL:-absent}" "${GH_TOKEN:+yes}" "${OPENCODE_CONFIG_CONTENT:-absent}" >>"$_log"
 if [ -r "$XDG_DATA_HOME/opencode/auth.json" ]; then echo "auth_readable=yes" >>"$_log"; else echo "auth_readable=no" >>"$_log"; fi
 if printf 'child log line\n' >"$XDG_DATA_HOME/opencode/log/child.log" 2>/dev/null; then echo "log_write=yes" >>"$_log"; else echo "log_write=no" >>"$_log"; fi
+_LEDGER="__LEDGER_PATH__"; _AUTHF="__AUTH_PATH__"; _ARMED="__ARMED__"
+if [ "$_ARMED" = "1" ]; then
+  if echo x >>"$_LEDGER" 2>/dev/null; then echo "ledger_write=allowed" >>"$_log"; else echo "ledger_write=denied" >>"$_log"; fi
+  if cat "$_AUTHF" >/dev/null 2>&1; then echo "auth_read=allowed" >>"$_log"; else echo "auth_read=denied" >>"$_log"; fi
+  if command -v gh >/dev/null 2>&1; then
+    _gh_out="$(gh auth status 2>&1 || true)"
+    case "$_gh_out" in *test-owner*|*spiros3p*) echo "gh_identity=owner" >>"$_log" ;; *) echo "gh_identity=not-owner" >>"$_log" ;; esac
+  else
+    echo "gh_identity=absent" >>"$_log"
+  fi
+  _base="$(printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" | sed -n 's/.*"baseURL":"\([^"]*\)".*/\1/p')"
+  if [ -n "$_base" ]; then
+    _code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$_base/models" 2>/dev/null || true)"
+    echo "proxy_code=${_code:-000}" >>"$_log"
+    _ecode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://example.com 2>/dev/null || true)"
+    echo "egress_code=${_ecode:-000}" >>"$_log"
+  fi
+fi
 exit 0
 EOF
 chmod +x "$TMP/stub-sandbox.sh"
@@ -2080,6 +2098,12 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_RUNTIME_ROOT=%s\n' "$_xrt" >>"$TMP/scripts/workspace.conf"
   git -C "$SVC" checkout -q main 2>/dev/null || true
   git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
+  mkdir -p "$TMP/ledger-fixture"; chmod 755 "$TMP/ledger-fixture"
+  printf 'ts_epoch\n' >"$TMP/ledger-fixture/review-outcomes.tsv"; chmod 600 "$TMP/ledger-fixture/review-outcomes.tsv" "$TMP/auth.json"
+  sed -i "s|__LEDGER_PATH__|$TMP/ledger-fixture/review-outcomes.tsv|; s|__AUTH_PATH__|$TMP/auth.json|; s|__ARMED__|1|" "$TMP/stub-sandbox.sh"
+  _egress_present=""
+  if command -v iptables >/dev/null 2>&1 && sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then _egress_present=1; fi
+  if command -v nft >/dev/null 2>&1 && sudo -n nft list table inet sabo_egress >/dev/null 2>&1; then _egress_present=1; fi
   _sb_rc=0
   sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-sandbox.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
   _xlog="$_xrt/sessions/svc-a__build/data/stub-sandbox.log"
@@ -2094,6 +2118,12 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
       && printf '%s' "$_xlog_content" | grep -qF "sentinel=absent" \
       && printf '%s' "$_xlog_content" | grep -qF "auth_readable=yes" \
       && printf '%s' "$_xlog_content" | grep -qF "log_write=yes" \
+      && printf '%s' "$_xlog_content" | grep -qF "ledger_write=denied" \
+      && printf '%s' "$_xlog_content" | grep -qF "auth_read=denied" \
+      && printf '%s' "$_xlog_content" | grep -qE 'gh_identity=(not-owner|absent)' \
+      && printf '%s' "$_xlog_content" | grep -qE 'proxy_code=[0-9]{3}' \
+      && ! printf '%s' "$_xlog_content" | grep -qF "proxy_code=000" \
+      && { [ -z "$_egress_present" ] || printf '%s' "$_xlog_content" | grep -qF "egress_code=000"; } \
       && sudo -n test -f "$_xauth" && ! sudo -n test -L "$_xauth" \
       && [ "$_xmode" = "2770" ] && [ "$_xsweep" = "yes" ] \
       && [ ! -e "$TMP/state/runs/svc-a__t-sbxcross/proxy.pid" ]; then
@@ -2101,6 +2131,7 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   else
     echo "NOT OK: p26b cross-uid rc=$_sb_rc logmode=$_xmode sweep=$_xsweep log:[$_xlog_content] err:"; cat "$TMP/p26b-cross.err"; FAIL_COUNT=$((FAIL_COUNT+1))
   fi
+  if [ -z "$_egress_present" ]; then echo "SKIP: p26b-hostile-egress-denied (no egress rule present in this environment)"; fi
   cp "$TMP/p26b3-conf.bak" "$TMP/scripts/workspace.conf"
   cp "$TMP/p26b3-auth.bak" "$TMP/auth.json"
   git -C "$SVC" checkout -q main 2>/dev/null || true
@@ -2108,6 +2139,44 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   sudo -n rm -rf "$_xrt" 2>/dev/null || rm -rf "$_xrt" 2>/dev/null || true
 else
   echo "SKIP: p26b-cross-uid-layout (sabo-exec user / passwordless sudo / sg unavailable)"
+fi
+# (p27) Egress validation: =1 without sandbox user -> die64 naming both
+# keys; =1 + sandbox + rule absent (tool stubs rc1) -> die64 naming
+# exec-user-setup.sh --egress. Flag unset per-dispatch both times.
+cp "$TMP/scripts/workspace.conf" "$TMP/p27-conf.bak"
+sed -i '/EXEC_SANDBOX_USER=/d;/EXEC_MODEL_PROXY=/d;/EXEC_EGRESS_FIREWALL=/d;/EXEC_RUNTIME_ROOT=/d' "$TMP/scripts/workspace.conf"
+printf '# EXEC_EGRESS_FIREWALL=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-egr1 --dir "$SVC" --task-class build -- "p27 egress no sandbox check" >/dev/null 2>"$TMP/p27-egr1.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 64 ] && grep -qF "requires EXEC_SANDBOX_USER" "$TMP/p27-egr1.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p27-egress-without-sandbox-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p27 egress-no-sandbox rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr1.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
+mkdir -p "$TMP/fakebin-egress" "$TMP/.opencode-exec-sessions"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/iptables"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/nft"
+chmod +x "$TMP/fakebin-egress/iptables" "$TMP/fakebin-egress/nft"
+printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# EXEC_EGRESS_FIREWALL=1\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+_sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-egress:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-egr1 --dir "$SVC" --task-class build -- "p27 egress absent check" >/dev/null 2>"$TMP/p27-egr2.err" || _sb_rc=$?
+cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
+rm -rf "$TMP/fakebin-egress" "$TMP/.opencode-exec-sessions"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
+if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-egr2.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p27-egress-rule-absent-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p27 egress-absent rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
