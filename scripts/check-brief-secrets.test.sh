@@ -224,6 +224,20 @@ else
   echo "NOT OK: exc-key-assignment rc=$rc err:"; cat "$TMP/exc-key.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# 22. F26 hyphen in token charset (fix dispatch): a literal `-` at the
+#     END of the bracket class matches; the escaped `\-` form formed a
+#     range and missed UUID/hyphenated values. Values built at runtime
+#     (no contiguous literals in this fixture file).
+KEYVAL_H="$(printf 'Ab3'; printf '%s' '-xY9-xY9-xY9' '-xY9-xY9-xY9' '-xY9-xY9')"
+UUIDV="$(printf '550e8400-e29b-41d4-a716-%012d' 446655440000)"
+expect_hit "key-hyphen-unquoted-hit" "key_assignment" "LLM_KEY=${KEYVAL_H}"
+expect_hit "key-hyphen-quoted-hit" "key_assignment" "LLM_KEY=\"${KEYVAL_H}\""
+expect_hit "key-uuid-hit" "key_assignment" "LLM_KEY=${UUIDV}"
+expect_hit "key-bare-hyphen-hit" "key_assignment" "KEY=${KEYVAL_H}"
+expect_clean "key-monkey-hyphen-miss" "MONKEY=${KEYVAL_H}"
+expect_clean "key-hyphen-short-miss" "LLM_KEY=ab-cd-ef12"
+expect_clean "key-uuid-short-miss" "LLM_KEY=550e8400-e2"
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

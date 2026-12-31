@@ -172,7 +172,7 @@ scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
             local _val="${_body%%$_q*}"
             if [ "$_pat" = "key_assignment" ]; then
               # F26: >=12 chars of token-ish charset only.
-              if [[ "$_val" =~ ^[A-Za-z0-9_./+=\-~]{12,}$ ]]; then
+              if [[ "$_val" =~ ^[A-Za-z0-9_./+=~-]{12,}$ ]]; then
                 _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
               fi
             elif [ "${#_val}" -ge 10 ]; then
@@ -190,7 +190,7 @@ scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
                 if ! [[ "$_tok" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+ ]]; then
                   if [ "$_pat" = "key_assignment" ]; then
                     # F26: >=12 chars of token-ish charset only.
-                    if [[ "$_tok" =~ ^[A-Za-z0-9_./+=\-~]{12,}$ ]]; then
+                    if [[ "$_tok" =~ ^[A-Za-z0-9_./+=~-]{12,}$ ]]; then
                       _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
                     fi
                   elif [ "${#_tok}" -ge 8 ] && [[ "$_tok" =~ [0-9] ]] && [[ "$_tok" =~ [A-Za-z] ]]; then
