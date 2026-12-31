@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # _dispatch_head/_dispatch_outcomes_file assigned in entry (by design, seam-splits S3)
-# exec-outcome.sh - post-run evidence + finish helpers (seam-splits S3), sourced only by opencode-exec.sh.
-# Globals contract:
+# exec-outcome.sh - post-run evidence + finish helpers (seam-splits S3), sourced only by opencode-exec.sh. Globals contract:
 #   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT, REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID, MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START, REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file, _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _credential_blocked, _scripted_exit; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
 #   Written: rc (record_review_verdict failure promotion), _outcome_sha, _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/_outcome_file/_capture_file (scratch), _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch), _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc, _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc, _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/_blocked_paths (dirty_finish_ticket scratch). Function locals (not globals): dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out, dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No `local` for cross-function state (entry globals map).
 #   FDs touched: none directly; ledger_append_locked acquires/releases the dispatch-log flock internally (record_review_verdict/write_dispatch_outcome appends, dirty-finish ledger append in finalize_run).
@@ -45,9 +44,8 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' header before marker;
-    # blanks + exactly n 'SABO_FILE <path>' lines between (later header resets; other non-blank -> files-count).
-    # Classes: files-missing (no header), files-count (bad/!=n, dupes, malformed path), files-mismatch (set != diff/uncomputable). Rejected+invalid -> unverified.
+    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets).
+    # Classes: files-missing (no header), files-count (bad/!=n, dupes, malformed), files-mismatch (set != diff). Rejected+invalid -> unverified.
     if [ -z "$_marker_class" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
       _fb_paths=(); _fb_lines=()
@@ -248,20 +246,24 @@ run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via con
   if command -v conf_value >/dev/null 2>&1; then
     _vto_sec="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_VERIFY_TIMEOUT_SEC)"
   fi
-  case "$_vto_sec" in '') _vto_sec="900" ;; *[!0-9]*) echo "opencode-exec: FAIL: EXEC_VERIFY_TIMEOUT_SEC must be a non-negative integer or 0 (got: $_vto_sec) in platform conf; verifying blocked fail-closed" >&2; return 1 ;; esac
+  case "$_vto_sec" in '') _vto_sec="900" ;; *[!0-9]*) printf 'verify=blocked verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=0\n' >>"$STATE/last-run.txt" || true; echo "opencode-exec: FAIL: EXEC_VERIFY_TIMEOUT_SEC must be a non-negative integer or 0 (got: $_vto_sec) in platform conf; verifying blocked fail-closed" >&2; return 1 ;; esac
   : >>"$_log" 2>/dev/null || true; chmod 600 "$_log" 2>/dev/null || true
   _raw="$(mktemp "$STATE/.verify-raw.XXXXXX" 2>/dev/null || true)"
-  if [ -z "$_raw" ] || [ ! -f "$_raw" ]; then echo "opencode-exec: FAIL: cannot create verify raw-output temp file in $STATE; refusing to run verify (ticket $TICKET)" >&2; return 1; fi
+  if [ -z "$_raw" ] || [ ! -f "$_raw" ]; then printf 'verify=blocked verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=0\n' >>"$STATE/last-run.txt" || true; echo "opencode-exec: FAIL: cannot create verify raw-output temp file in $STATE; refusing to run verify (ticket $TICKET)" >&2; return 1; fi
   while [ "$_turn" -le 2 ]; do
     printf '\n=== verify turn %s (%s) ===\n' "$_turn" "$_vc" | secret_redact_all >>"$_log" 2>/dev/null || true
     : >"$_raw"
     _vrc=0
     _vto=(); command -v timeout >/dev/null 2>&1 && [ "$_vto_sec" != "0" ] && _vto=(timeout --signal=TERM --kill-after=30s "${_vto_sec}s")
-    (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >"$_raw" 2>&1 || _vrc=$?
-    # Redact BEFORE the log (and before any repair tail is built from it):
-    # raw verify output may echo registered secrets; a redaction failure
-    # blocks the gate fail-closed (never persist raw output).
-    if ! secret_redact_all <"$_raw" >>"$_log" 2>/dev/null; then
+    if [ -n "${REPO_LOCK_FD:-}" ]; then
+      # Close wrapper repo-lock fd for verify (spawn arms do same; fd probes assert no inheritance).
+      (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") {REPO_LOCK_FD}>&- >"$_raw" 2>&1 || _vrc=$?
+    else
+      (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >"$_raw" 2>&1 || _vrc=$?
+    fi
+    # Redact BEFORE log/repair-tail (raw may echo registered secrets); redaction failure blocks fail-closed.
+    if ! ( secret_redact_all <"$_raw" >>"$_log" ) 2>/dev/null; then # SUBSHELL: redact die64 must not abort the wrapper (MUST fix)
+      printf 'verify=blocked verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=%s\n' "$_turn" >>"$STATE/last-run.txt" || true
       rm -f "$_raw"
       echo "opencode-exec: FAIL: verify output redaction failed (turn $_turn, ticket $TICKET); refusing to persist or feed unredacted output; gate blocked" >&2
       TASK="$_orig_task"
@@ -299,8 +301,7 @@ $_tail"
 }
 
 run_scripted_commit() {
-# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes -> scripted-commit.sh (0/10 proceed; 21 no-stash exit1; 22/23/24 dirty-finish fallthrough).
-# Wrapper exits with helper code for 22/23/24 when exec rc==0.
+# Scripted stage/scan/commit/push (G7): non-plan rc==0 -> scripted-commit.sh (0/10 proceed; 21 no-stash exit1; 22/23/24 dirty-finish; wrapper exits helper code 22/23/24 when rc==0).
 _credential_blocked=0
 _blocked_ref="BLOCKED-CREDENTIAL"
 _scripted_exit=0
@@ -356,7 +357,7 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
         echo "opencode-exec: WARN: scripted commit failed (exit $_sc_rc) for ticket $TICKET; falling through to dirty-finish handling for leftovers" >&2 ;;
     esac
   elif [ "$_cur_branch" = "$BRANCH" ]; then
-      # C2 clean-but-ahead: range-scan + push unpushed ticket-branch commits.
+      # C2 clean-but-ahead: range-scan + push.
     _lh_now="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _remote_tip="$(remote_branch_sha "$BRANCH")"
     if [ -n "$_lh_now" ] && [ "$_lh_now" != "$_remote_tip" ]; then
       _sc_rc=0; _sc_out=""
@@ -402,9 +403,7 @@ write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
 
 # restore_and_finish: restore pre-dispatch branch (globals: RESTORE_BRANCH _restored_current _restored_dirty _dirty_status_rc)
 restore_and_finish() {
-# Restore the pre-dispatch branch (falling back to BASE) whenever the tree
-# is clean and the checkout is not already there — even if the agent
-# switched branches cleanly — so runs never strand the main checkout.
+# Restore pre-dispatch branch (fallback BASE) whenever tree clean and not already there — even after clean agent branch-switch (never strand main checkout).
 _restored_current="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
 _dirty_status_rc=0
 _restored_dirty="$(dirty_lines "$REAL_DIR")" || _dirty_status_rc=$?

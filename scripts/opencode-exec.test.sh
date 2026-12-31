@@ -211,6 +211,7 @@ stub-rewrite.sh
 stub-platjunk.sh
 stub-junksecret.sh
 stub-proxycheck-su.sh
+stub-proxycheck.sh
 stub-v3flaky.sh
 stub-commit.sh
 stub-cred.sh
@@ -616,7 +617,7 @@ if [ "$dirty_rc" -eq 1 ] && [ "$(cur "$SVC")" = "main" ] \
     && grep -qF "FAIL: plan lane post-run integrity" "$TMP/dirty-finish.err" \
     && grep -qF "WARN" "$TMP/dirty-finish.err" && grep -qF "stashed as $_stash_ref_now" "$TMP/dirty-finish.err" \
     && [ -n "$_stash_ref_now" ] \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-dirty-finish"; then
+    && grep -qF "sabo dirty-finish ticket=t-dirty-finish" <(git -C "$SVC" stash list); then
   echo "ok: dirty-finish-stashed-named-branch-restored"; PASS=$((PASS+1))
 else
   echo "NOT OK: dirty-finish rc=$dirty_rc branch=[$(cur "$SVC")] stash_ref=[$_stash_ref_now] stderr:"; cat "$TMP/dirty-finish.err"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -663,7 +664,7 @@ OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-dirty7.sh
     bash "$EXEC" --lane plan --ticket t-dirty-rc7 --dir "$SVC" --task-class planning -- "dirty finish rc7 check" >/dev/null 2>"$TMP/dirty-rc7.err" || dirty7_rc=$?
 _row7_rc="$(awk -F'\t' -v t="t-dirty-rc7" '$3==t {print $8}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
 if [ "$dirty7_rc" -eq 7 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_row7_rc" = "7" ] \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-dirty-rc7" \
+    && grep -qF "sabo dirty-finish ticket=t-dirty-rc7" <(git -C "$SVC" stash list) \
     && grep -qF "dirty-finish ticket=t-dirty-rc7" "$TICKET_STUB_LOG"; then
   echo "ok: dirty-finish-rc7-preserved-stashed-ticketed"; PASS=$((PASS+1))
 else
@@ -730,7 +731,7 @@ if [ "$plat_df_rc" -eq 7 ] && [ "$(cur "$TMP")" = "main" ] \
     && git -C "$TMP" status --porcelain | grep -qF "ATTENTION.md" \
     && [ ! -e "$TMP/real-untracked.txt" ] \
     && [ -n "$_plat_stash_ref" ] && [ "$_plat_row_ref" = "$_plat_stash_ref" ] && [ "$_plat_row_rc" = "7" ] \
-    && git -C "$TMP" stash list | grep -qF "sabo dirty-finish ticket=brain-dirty-exempt" \
+    && grep -qF "sabo dirty-finish ticket=brain-dirty-exempt" <(git -C "$TMP" stash list) \
     && grep -qF "FAIL: plan lane post-run integrity" "$TMP/platform-dirty-finish.err" \
     && grep -qF "dirty-finish ticket=brain-dirty-exempt stash=$_plat_stash_ref" "$TICKET_STUB_LOG"; then
   echo "ok: platform-dirty-finish-exempt-stays-real-stashed-rc7"; PASS=$((PASS+1))
@@ -756,7 +757,7 @@ if [ "$restore_dirty_rc" -eq 7 ] \
     && grep -qF "could not restore branch main" "$TMP/restore-dirty7.err" \
     && grep -qF "stashed as" "$TMP/restore-dirty7.err" \
     && [ "$_row_rd_rc" = "7" ] \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-restore-dirty7" \
+    && grep -qF "sabo dirty-finish ticket=t-restore-dirty7" <(git -C "$SVC" stash list) \
     && grep -qF "dirty-finish ticket=t-restore-dirty7" "$TICKET_STUB_LOG"; then
   echo "ok: restore-failure-after-dirty-stash-preserves-rc7"; PASS=$((PASS+1))
 else
@@ -1426,7 +1427,7 @@ if [ "$_scred_rc" -eq 1 ] && [ "$(cur "$SVC")" = "opencode/t-scripted-cred" ] \
     && grep -qF "BLOCKED-CREDENTIAL" "$TICKET_STUB_LOG" \
     && grep -qF "planted-secret.txt" "$TICKET_STUB_LOG" \
     && ! grep -qF "ghp_abcDEF1234567890" "$TICKET_STUB_LOG" \
-    && ! git -C "$SVC" stash list | grep -qF "ticket=t-scripted-cred"; then
+    && ! grep -qF "ticket=t-scripted-cred" <(git -C "$SVC" stash list); then
   echo "ok: credential-blocked-no-commit-no-push-no-stash"; PASS=$((PASS+1))
 else
   echo "NOT OK: credential-block rc=$_scred_rc branch=[$(cur "$SVC")] ref=[$_cred_ref] stash:"; git -C "$SVC" stash list; echo "ticket log:"; cat "$TICKET_STUB_LOG"; echo "stderr:"; cat "$TMP/scripted-cred.err"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -1460,7 +1461,7 @@ _plan_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-plan 2>/dev/
 if [ "$_splan_rc" -eq 1 ] && [ "$_plan_tip" = "$_base_tip" ] && [ "$(cur "$SVC")" = "main" ] \
     && grep -qF "FAIL: plan lane post-run integrity" "$TMP/scripted-plan.err" \
     && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-plan >/dev/null \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-plan"; then
+    && grep -qF "sabo dirty-finish ticket=t-scripted-plan" <(git -C "$SVC" stash list); then
   echo "ok: plan-lane-never-commits"; PASS=$((PASS+1))
 else
   echo "NOT OK: plan-never-commits rc=$_splan_rc plan_tip=[$_plan_tip] base=[$_base_tip] branch=[$(cur "$SVC")] stderr:"; cat "$TMP/scripted-plan.err"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -1493,7 +1494,7 @@ fi
 _s22_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-22 2>/dev/null || true)"
 if [ "$_s22_rc" -eq 22 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s22_tip" = "$_base22" ] \
     && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-22 >/dev/null \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-22"; then
+    && grep -qF "sabo dirty-finish ticket=t-scripted-22" <(git -C "$SVC" stash list); then
   echo "ok: scripted-wrapper-exit-22"; PASS=$((PASS+1))
 else
   echo "NOT OK: scripted-22 rc=$_s22_rc branch=[$(cur "$SVC")] tip=[$_s22_tip] base=[$_base22] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-22.err"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -1561,7 +1562,7 @@ rm -f "$SVC/.git/hooks/pre-commit"
 _s24_tip="$(git -C "$SVC" rev-parse refs/heads/opencode/t-scripted-24 2>/dev/null || true)"
 if [ "$_s24_rc" -eq 24 ] && [ "$(cur "$SVC")" = "main" ] && [ "$_s24_tip" = "$_base24" ] \
     && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-scripted-24 >/dev/null \
-    && git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-scripted-24"; then
+    && grep -qF "sabo dirty-finish ticket=t-scripted-24" <(git -C "$SVC" stash list); then
   echo "ok: scripted-wrapper-exit-24"; PASS=$((PASS+1))
 else
   echo "NOT OK: scripted-24 rc=$_s24_rc branch=[$(cur "$SVC")] tip=[$_s24_tip] base=[$_base24] stash:"; git -C "$SVC" stash list; echo "stderr:"; cat "$TMP/scripted-24.err"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -2174,6 +2175,7 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   git -C "$SVC" checkout -q main 2>/dev/null || true
   git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
   sudo -n rm -rf "$_xrt" 2>/dev/null || rm -rf "$_xrt" 2>/dev/null || true
+  rm -f "$TMP/stub-proxycheck.sh"
 else
   echo "SKIP: p26b-cross-uid-layout (id=$(id sabo-exec >/dev/null 2>&1 && echo ok || echo no) sudo=$(sudo -n true 2>/dev/null && echo ok || echo no) sg=$(command -v sg >/dev/null 2>&1 && echo ok || echo no))"
 fi
@@ -2578,6 +2580,42 @@ fi
 cp "$TMP/v1s3r-conf.bak" "$TMP/scripts/workspace.conf"
 svc_clean_ticket t-v3redact
 rm -f "$SVC/fixed.txt" "$SVC/work.txt"
+# (v1-s3-fix) Redaction failure containment: registry broken post-spawn
+# (stub overwrites it during spawn) -> gate blocked rc24 via normal
+# failure path (outcome row + restore), raw temp deleted, no raw probe left.
+cat >"$TMP/stub-v3redfail.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_root="$(dirname "${OPENCODE_EXEC_STATE:?}")"
+printf '#!/usr/bin/env bash\nexit 64\n' >"$_root/scripts/secret-registry.sh"
+chmod +x "$_root/scripts/secret-registry.sh"
+printf 'work\n' >work.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-v3redfail.sh"
+cp "$TMP/scripts/workspace.conf" "$TMP/v1s3rf-conf.bak"
+cp "$TMP/scripts/secret-registry.sh" "$TMP/v1s3rf-reg.bak"
+printf '# VERIFY_CMD_SVC_A=sh -c "echo $VERIFY_PROBE_SECRET; test -f fixed.txt"\n' >>"$TMP/scripts/workspace.conf"
+printf '%s\n' 'verify-probe-secret-777' | OPENCODE_EXEC_STATE="$TMP/state" bash "$TMP/scripts/secret-registry.sh" add --ticket t-v3redfail >/dev/null 2>&1
+svc_clean_ticket t-v3redfail
+rm -f "$SVC/fixed.txt" "$SVC/work.txt"
+: >"$STUB_LOG"; _sb_rc=0
+VERIFY_PROBE_SECRET="verify-probe-secret-777" OPENCODE_BIN="$TMP/stub-v3redfail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v3redfail --dir "$SVC" --task-class build -- "v1s3fix redaction failure check" >/dev/null 2>"$TMP/v1s3-redfail.err" || _sb_rc=$?
+_rf_row_rc="$(awk -F'\t' -v t="t-v3redfail" '$3==t {r=$6} END {print r}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+if [ "$_sb_rc" -eq 24 ] && [ "$_rf_row_rc" = "24" ] \
+    && [ "$(git -C "$SVC" branch --show-current)" = "main" ] \
+    && [ -z "$(ls "$TMP/state/runs/svc-a__t-v3redfail"/.verify-raw.* 2>/dev/null)" ] \
+    && ! grep -rqF "verify-probe-secret-777" "$TMP/state/runs/svc-a__t-v3redfail/" 2>/dev/null; then
+  echo "ok: v1s3-redaction-failure-contained-rc24"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s3 redfail rc=$_sb_rc (want 24) row=$_rf_row_rc err:"; cat "$TMP/v1s3-redfail.err"; ls -la "$TMP/state/runs/svc-a__t-v3redfail/" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+cp "$TMP/v1s3rf-reg.bak" "$TMP/scripts/secret-registry.sh"
+cp "$TMP/v1s3rf-conf.bak" "$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-v3redfail >/dev/null 2>&1 || true
+rm -f "$SVC/work.txt" "$SVC/fixed.txt"
 # (v1-s3-fix) Slug parity: nested dispatch dir inside parent repo resolves
 # the PARENT repo verify slug (preflight parity via git toplevel).
 cp "$TMP/scripts/workspace.conf" "$TMP/v1s3n-conf.bak"
@@ -4425,7 +4463,7 @@ OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-opencode.
     bash "$EXEC" --lane plan --ticket t-crash --dir "$SVC" --task-class planning -- "crash recovery check" >/dev/null 2>"$TMP/crash-recovery.err" || crash_rc=$?
 if [ "$crash_rc" -eq 0 ] && grep -qF "crash recovery" "$TMP/crash-recovery.err" \
     && grep -qF "unpushed=" "$TMP/crash-recovery.err" \
-    && git -C "$SVC" stash list | grep -qF "sabo crash-recovery ticket=t-crash" \
+    && grep -qF "sabo crash-recovery ticket=t-crash" <(git -C "$SVC" stash list) \
     && [ "$(cur "$SVC")" = "main" ] \
     && ! grep -qF "crash-leftover" "$SVC/file.txt"; then
   echo "ok: crash-recovery-stashes-restores-proceeds"; PASS=$((PASS+1))
@@ -4568,7 +4606,7 @@ if [ "$junk_rc" -eq 1 ] && grep -qF "BLOCKED-JUNK-PATH" "$TMP/junkpath.err" \
     && printf '%s' "$_jrow" | awk -F'\t' '{print $6}' | grep -qF "PATCH:" \
     && [ -s "$TMP/state/runs/svc-a__t-junkpath/blocked-commit.patch" ] \
     && [ ! -e "$SVC/node_modules/junk.txt" ] \
-    && ! git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-junkpath"; then
+    && ! grep -qF "sabo dirty-finish ticket=t-junkpath" <(git -C "$SVC" stash list); then
   echo "ok: junkpath-ledger-patch-ref-no-stash"; PASS=$((PASS+1))
 else
   echo "NOT OK: junkpath rc=$junk_rc ledger_row=[$_jrow] stderr:"; cat "$TMP/junkpath.err"; FAIL_COUNT=$((FAIL_COUNT+1))
