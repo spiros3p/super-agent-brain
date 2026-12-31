@@ -84,7 +84,7 @@ fi
 KEY_ESC="${KEY//\\/\\\\}"
 KEY_ESC="${KEY_ESC//\"/\\\"}"
 RESP=$(printf 'header = "Authorization: Bearer %s"\n' "$KEY_ESC" |
-  curl -sS -w '\n%{http_code}' -K - \
+  curl -sS --connect-timeout 5 --max-time 20 -w '\n%{http_code}' -K - \
     -H 'accept: application/json' \
     -H 'x-opencode-session: quota-meter' \
     "$USAGE_URL" || true)

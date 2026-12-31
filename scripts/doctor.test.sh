@@ -64,7 +64,23 @@ exit 0
 EOF
         ;;
       dsh) printf '#!/usr/bin/env bash\necho "dsh 1.2.3"\n' >"$dir/dsh" ;;
-      opencode) printf '#!/usr/bin/env bash\necho "opencode 4.5.6"\n' >"$dir/opencode" ;;
+      opencode)
+        cat >"$dir/opencode" <<'OCSTUB'
+#!/usr/bin/env bash
+case "$*" in
+  *run*--help*)
+    if [ "${FAKE_OPENCODE_NO_STANDALONE:-0}" = "1" ]; then
+      echo "opencode run [flags]"
+      echo "  --model, -m string   Model to use"
+    else
+      echo "opencode run [flags]"
+      echo "  --standalone  Run with a private server instead of the background service"
+    fi
+    exit 0 ;;
+esac
+echo "${FAKE_OPENCODE_VERSION:-opencode 4.5.6}"
+OCSTUB
+        ;;
       jq) printf '#!/usr/bin/env bash\necho "jq-1.7.1"\n' >"$dir/jq" ;;
       rg) printf '#!/usr/bin/env bash\necho "ripgrep 14.0.0"\n' >"$dir/rg" ;;
       shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
@@ -452,7 +468,10 @@ FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
 printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
+# Real tracked conf now pins opencode 2.7.0 (v1 step 5): stub version must match.
+export FAKE_OPENCODE_VERSION="opencode 2.7.0"
 run_doctor "$BIN_OK" "$FIX"
+unset FAKE_OPENCODE_VERSION
 eq "ph-realtemplate-exit" "$rc" "0"
 if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-realtemplate-warn"; else bad "ph-realtemplate-warn"; fi
 lacks "ph-realtemplate-no-fail-placeholders" "$TMP/out" "FAIL placeholders"
@@ -480,7 +499,9 @@ FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
 printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
+export FAKE_OPENCODE_VERSION="opencode 2.7.0"
 run_doctor "$BIN_OK" "$FIX"
+unset FAKE_OPENCODE_VERSION
 eq "ph-guide-template-exit" "$rc" "0"
 if grep -qE '^WARN[[:space:]]+placeholders' "$TMP/out"; then ok "ph-guide-template-warn"; else bad "ph-guide-template-warn"; fi
 has "ph-guide-template-file" "$TMP/out" "BUSINESS.md"
@@ -699,6 +720,41 @@ export FAKE_SETPRIV_FAIL=1
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^FAIL[[:space:]]+sandbox-drop-probe' "$TMP/out"; then ok "sandbox-probe-fail"; else bad "sandbox-probe-fail"; cat "$TMP/out"; fi
 export FAKE_SETPRIV_FAIL=0
+
+# 46. opencode v2 flag check (v1 step 5, E6): FAIL when
+# `opencode run --help` lacks --standalone regardless of pin; pin
+# mismatch still FAILs harness-pin-opencode; pin unset still WARNs.
+# 46a. pin+version match but help lacks --standalone -> FAIL, exit 1
+# (harness-pin-opencode itself still PASSes).
+FIX="$TMP/fix-oc-nostandalone"; make_fixture "$FIX" match
+export FAKE_OPENCODE_NO_STANDALONE=1
+run_doctor "$BIN_OK" "$FIX"
+unset FAKE_OPENCODE_NO_STANDALONE
+eq "oc-nostandalone-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+harness-opencode-standalone' "$TMP/out" && grep -qE '^PASS[[:space:]]+harness-pin-opencode' "$TMP/out"; then ok "oc-nostandalone-fail-pin-pass"; else bad "oc-nostandalone-fail-pin-pass"; cat "$TMP/out"; fi
+# 46b. pin+version match and help lists --standalone -> PASS, exit 0.
+FIX="$TMP/fix-oc-standalone"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+eq "oc-standalone-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+harness-opencode-standalone' "$TMP/out"; then ok "oc-standalone-pass"; else bad "oc-standalone-pass"; cat "$TMP/out"; fi
+# 46c. pin unset -> harness-pin-opencode WARN; standalone present PASSes.
+FIX="$TMP/fix-oc-pinunset"; make_fixture "$FIX" unset
+run_doctor "$BIN_OK" "$FIX"
+eq "oc-pinunset-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+harness-pin-opencode' "$TMP/out" && grep -qE '^PASS[[:space:]]+harness-opencode-standalone' "$TMP/out"; then ok "oc-pinunset-warn-standalone-pass"; else bad "oc-pinunset-warn-standalone-pass"; cat "$TMP/out"; fi
+# 46d. pin unset AND help lacks --standalone -> FAIL regardless of pin.
+FIX="$TMP/fix-oc-pinunset-nostandalone"; make_fixture "$FIX" unset
+export FAKE_OPENCODE_NO_STANDALONE=1
+run_doctor "$BIN_OK" "$FIX"
+unset FAKE_OPENCODE_NO_STANDALONE
+eq "oc-pinunset-nostandalone-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+harness-opencode-standalone' "$TMP/out"; then ok "oc-pinunset-nostandalone-fails-regardless-of-pin"; else bad "oc-pinunset-nostandalone-fails-regardless-of-pin"; cat "$TMP/out"; fi
+# 46e. pin mismatch (help fine) -> FAIL harness-pin-opencode naming the pin.
+FIX="$TMP/fix-oc-pinmismatch"; make_fixture "$FIX" match
+sed -i 's/# HARNESS_OPENCODE_PIN=4.5.6/# HARNESS_OPENCODE_PIN=9.9.9/' "$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+eq "oc-pinmismatch-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+harness-pin-opencode' "$TMP/out" && grep -qF "HARNESS_OPENCODE_PIN" "$TMP/out" && grep -qE '^PASS[[:space:]]+harness-opencode-standalone' "$TMP/out"; then ok "oc-pinmismatch-fail-names-pin"; else bad "oc-pinmismatch-fail-names-pin"; cat "$TMP/out"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

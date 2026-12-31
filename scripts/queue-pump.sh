@@ -115,13 +115,7 @@ for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 
-# Singleton: fail-closed quiet when another pump runs (cron overlap).
 mkdir -p "$STATE" || { echo "queue-pump: ERROR: cannot create $STATE" >&2; exit 1; }
-exec {PUMP_LOCK_FD}>"$STATE/queue-pump.lock" || { echo "queue-pump: ERROR: cannot open $STATE/queue-pump.lock" >&2; exit 1; }
-if ! flock -n "$PUMP_LOCK_FD"; then
-  echo "queue-pump: another pump holds the lock; exiting"
-  exit 0
-fi
 
 # Payload files are namespaced by repo AND ticket via queue_slug()
 # (queue-lib.sh, shared with repo-queue.sh):
@@ -168,8 +162,22 @@ refresh_quota_snapshot() {
   return 0
 }
 
+# Quota refresh BEFORE the singleton lock (v1 step 5, F06): the refresh
+# makes a network call (quota-meter.sh curl, bounded by its timeouts);
+# no network call may occur while the pump lock is held. Fail-open: a
+# refresh failure warns inside refresh_quota_snapshot and a stale/absent
+# snapshot proceeds exactly as before.
+refresh_quota_snapshot || true
+
+# Singleton: fail-closed quiet when another pump runs (cron overlap).
+# The lock is held only around drain work (main below).
+exec {PUMP_LOCK_FD}>"$STATE/queue-pump.lock" || { echo "queue-pump: ERROR: cannot open $STATE/queue-pump.lock" >&2; exit 1; }
+if ! flock -n "$PUMP_LOCK_FD"; then
+  echo "queue-pump: another pump holds the lock; exiting"
+  exit 0
+fi
+
 main() {
-  refresh_quota_snapshot || true
   bash "$QUEUE_BIN" stale-sweep >/dev/null
   # ensure-local ONCE before the drain loop (R2; S3 infra exit retained):
   # failure exits 1 before anything spawns, queued rows stay queued.
