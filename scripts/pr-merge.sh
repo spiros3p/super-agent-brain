@@ -29,7 +29,13 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/ledger-lib.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
-GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
+# Gated env hook (P2-1): GH_AGENT honored only under
+# ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib test_hook_allowed, pulled in via
+# the pr-gate.sh source above); production uses the sibling default.
+GH_AGENT_BIN="$ROOT/gh-agent.sh"
+if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+  GH_AGENT_BIN="${GH_AGENT:-$GH_AGENT_BIN}"
+fi
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
 
 review_field() { # <field>: read one string field from the review lane file
@@ -458,6 +464,24 @@ PY
     return 1
   fi
   BUILDER_MODEL="${BUILDER##* / }"
+  if ! builder_is_dsh "$BUILDER"; then
+    # Opencode builders (C4 interim trust, sonnet-audit-2 P2-4): the
+    # builder model comes from the dispatch-log run record joined to
+    # dispatch-outcomes by PR head (prgate_builder_model) -- the footer
+    # is agent-writable text, so there is NO footer fallback here; a
+    # footer/log disagreement also refuses. dsh builders above stay
+    # footer-keyed (documented exception: no executor dispatch exists).
+    _log_model=""
+    if ! _log_model="$(prgate_builder_model "$(merge_outcomes_state_dir)" "$TICKET" "$REPO" "$ROLE" "$HEAD_SHA")"; then
+      echo "pr-merge: $REPO#$PR refusing: no dispatch-log builder evidence for ticket '$TICKET' role '$ROLE' at head $HEAD_SHA in $(merge_outcomes_state_dir) (dispatch-log + dispatch-outcomes head join; footer model is not trusted evidence, C4)" >&2
+      return 1
+    fi
+    if [ -n "$BUILDER_MODEL" ] && [ "$BUILDER_MODEL" != "$_log_model" ]; then
+      echo "pr-merge: $REPO#$PR refusing: footer Builder model '$BUILDER_MODEL' disagrees with dispatch-log builder model '$_log_model' for ticket '$TICKET' role '$ROLE' (C4)" >&2
+      return 1
+    fi
+    BUILDER_MODEL="$_log_model"
+  fi
   BF="$(dr_model_family "$BUILDER_MODEL")"
   RF="$(dr_model_family "${R_MODEL% (unverified)}")"
   if [ -n "$BF" ] && [ "$BF" = "$RF" ]; then

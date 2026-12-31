@@ -5,6 +5,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (OWNER_CONFIRM_GH_BIN/GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
 QUEUE="$HERE/repo-queue.sh"
 
 TMP="$(mktemp -d /tmp/repo-queue-test.XXXXXX)"
@@ -206,6 +208,7 @@ export GH_STUB_LOG="$TMP/gh-stub.log"
 cat >"$TMP/gh-stub.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GH_STUB_LOG:?missing GH_STUB_LOG}"
+if [ "$*" = "api user --jq .login" ]; then printf '%s\n' "freb-bot"; exit 0; fi
 if command -v python3 >/dev/null 2>&1; then
   python3 -c 'import json,os; print(json.dumps({"user": {"login": os.environ.get("STUB_OC_LOGIN", "test-owner")}, "body": os.environ.get("STUB_OC_BODY"), "title": os.environ.get("STUB_OC_TITLE", "")}))'
 elif [ "${STUB_OC_BODY+x}" = "x" ]; then

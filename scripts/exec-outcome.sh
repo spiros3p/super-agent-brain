@@ -51,9 +51,11 @@ record_review_verdict() {
 # approved+match+rc0 -> 'ok' row (col value unchanged for pr-gate
 # back-compat); rejected+match+rc0 -> 'rejected' row, dispatch rc stays
 # 0 with a WARN; both carry evidence_class=marker (ADR-016, 8th col).
-# Missing/malformed/not-last marker, head mismatch, or rc!=0 ->
+# Missing/malformed/not-last marker, head mismatch, SABO_FILES block
+# defects (P2-3 classes below), or rc!=0 ->
 # 'unverified' row with evidence_class in {missing,malformed,mismatch,
-# rc-nonzero} (rc-nonzero whenever child rc!=0 regardless of marker;
+# rc-nonzero,files-missing,files-count,files-mismatch} (rc-nonzero
+# whenever child rc!=0 regardless of marker;
 # unreadable capture folds into missing), FAIL on stderr naming the
 # class (capture content never echoed), rc 0 becomes 1 (nonzero rc
 # preserved). Latest row wins in pr-gate: an unverified row revokes an
@@ -91,6 +93,120 @@ case "$LANE" in
     # marker content (a crashed reviewer proves nothing about the head).
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
+    fi
+    # SABO_FILES structured verdict (P2-3, C3): only after marker
+    # shape+head+rc precedence above resolved clean (rc-nonzero,
+    # malformed, missing, head-mismatch keep precedence). Grammar,
+    # strict: the LAST 'SABO_FILES <n>' header before the marker
+    # (last non-empty capture line); between header and marker only
+    # blank lines and exactly n 'SABO_FILE <path>' lines -- a later
+    # header resets the block; any other non-blank line there is
+    # files-count. Classes: files-missing (no header, incl. legacy
+    # marker-only output), files-count (bad or !=n count, duplicates,
+    # malformed path: absolute, '..' segment, backslash, empty,
+    # leading/trailing space, embedded CR), files-mismatch (parsed
+    # set != diff set vs recorded base, or diff uncomputable).
+    # Rejected+invalid block -> unverified files-* (a rejection whose
+    # declared scope cannot be verified proves nothing).
+    if [ -z "$_marker_class" ]; then
+      _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
+      _fb_paths=(); _fb_lines=()
+      if [ -r "$_capture_file" ]; then
+        while IFS= read -r _fb_line || [ -n "$_fb_line" ]; do
+          _fb_lines+=("${_fb_line%$'\r'}")
+        done < "$_capture_file"
+      fi
+      _fb_last=-1; _fb_i=0
+      while [ "$_fb_i" -lt "${#_fb_lines[@]}" ]; do
+        case "${_fb_lines[$_fb_i]}" in *[![:space:]]*) _fb_last="$_fb_i" ;; esac
+        _fb_i=$((_fb_i + 1))
+      done
+      _fb_i=0
+      while [ "$_fb_i" -lt "$_fb_last" ]; do
+        _fb_line="${_fb_lines[$_fb_i]}"
+        case "$_fb_line" in
+          SABO_FILES|'SABO_FILES '*)
+            _fb_header=1; _fb_paths=(); _fb_bad_between=0
+            if [[ "$_fb_line" =~ ^SABO_FILES\ ([0-9]+)$ ]]; then
+              _fb_n="${BASH_REMATCH[1]}"; _fb_bad_n=0
+            else
+              _fb_n=0; _fb_bad_n=1
+            fi
+            ;;
+          'SABO_FILE '*)
+            if [ "$_fb_header" -eq 1 ]; then _fb_paths+=("${_fb_line#SABO_FILE }"); fi
+            ;;
+          *)
+            if [ "$_fb_header" -eq 1 ]; then
+              case "$_fb_line" in *[![:space:]]*) _fb_bad_between=1 ;; esac
+            fi
+            ;;
+        esac
+        _fb_i=$((_fb_i + 1))
+      done
+      if [ "$_fb_header" -eq 0 ]; then
+        _marker_class="files-missing"
+      elif [ "$_fb_bad_n" -eq 1 ] || [ "$_fb_bad_between" -eq 1 ] || [ "${#_fb_paths[@]}" -ne "$_fb_n" ]; then
+        _marker_class="files-count"
+      else
+        declare -A _fb_seen=()
+        _fb_j=0
+        while [ "$_fb_j" -lt "${#_fb_paths[@]}" ]; do
+          _fb_p="${_fb_paths[$_fb_j]}"
+          case "$_fb_p" in
+            ''|/*|*' '|' '*) _fb_bad_path=1 ;;
+          esac
+          case "$_fb_p" in
+            *'\'*) _fb_bad_path=1 ;;
+          esac
+          case "/$_fb_p/" in *"/../"*) _fb_bad_path=1 ;; esac
+          case "$_fb_p" in *$'\r'*) _fb_bad_path=1 ;; esac
+          if [ -n "${_fb_seen[$_fb_p]:-}" ]; then _fb_bad_path=1; fi
+          _fb_seen["$_fb_p"]=1
+          _fb_j=$((_fb_j + 1))
+        done
+        if [ "$_fb_bad_path" -eq 1 ]; then _marker_class="files-count"; fi
+      fi
+      if [ -z "$_marker_class" ]; then
+        _fb_branch="${BRANCH:-opencode/$TICKET}"
+        _fb_base="$(git -C "$REAL_DIR" config --get "branch.${_fb_branch}.opencodeBase" 2>/dev/null || true)"
+        [ -n "$_fb_base" ] || _fb_base="$BASE"
+        _fb_ref=""
+        if git -C "$REAL_DIR" rev-parse --verify -q "origin/${_fb_base}^{commit}" >/dev/null 2>&1; then
+          _fb_ref="origin/$_fb_base"
+        elif git -C "$REAL_DIR" rev-parse --verify -q "${_fb_base}^{commit}" >/dev/null 2>&1; then
+          _fb_ref="$_fb_base"
+        fi
+        _fb_mb=""
+        [ -n "$_fb_ref" ] && _fb_mb="$(git -C "$REAL_DIR" merge-base "$_fb_ref" "$_outcome_sha" 2>/dev/null || true)"
+        _fb_tmp="$STATE/.sabo-files-diff.$$.tmp"
+        _fb_ok=1
+        if [ -z "$_fb_mb" ] || ! git -C "$REAL_DIR" diff --name-status -z --find-renames "$_fb_mb" "$_outcome_sha" >"$_fb_tmp" 2>/dev/null; then
+          _fb_ok=0
+        fi
+        if [ "$_fb_ok" -eq 0 ]; then
+          echo "opencode-exec: FAIL: review verdict files-mismatch for ticket $TICKET in $REAL_DIR: cannot compute diff set (base=$_fb_base); unverified review outcome recorded" >&2
+          _marker_class="files-mismatch"
+        else
+          _fb_computed=()
+          while IFS= read -r -d '' _fb_st || [ -n "$_fb_st" ]; do
+            case "$_fb_st" in
+              R*|C*)
+                IFS= read -r -d '' _fb_src || break
+                IFS= read -r -d '' _fb_dst || break
+                _fb_computed+=("$_fb_dst") ;;
+              *)
+                IFS= read -r -d '' _fb_p2 || break
+                _fb_computed+=("$_fb_p2") ;;
+            esac
+          done < "$_fb_tmp"
+          _fb_want=""; _fb_got=""
+          if [ "${#_fb_computed[@]}" -gt 0 ]; then _fb_want="$(printf '%s\n' "${_fb_computed[@]}" | LC_ALL=C sort -u)"; fi
+          if [ "${#_fb_paths[@]}" -gt 0 ]; then _fb_got="$(printf '%s\n' "${_fb_paths[@]}" | LC_ALL=C sort)"; fi
+          if [ "$_fb_got" != "$_fb_want" ]; then _marker_class="files-mismatch"; fi
+        fi
+        rm -f "$_fb_tmp" 2>/dev/null || true
+      fi
     fi
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"

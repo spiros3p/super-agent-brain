@@ -487,6 +487,27 @@ printf '1700000024\t2026-01-01T00:00:24Z\tt1\tshaok74\tok\t%s\treview\n' "$(revi
 printf '1700000025\t2026-01-01T00:00:25Z\tt1\tmatchsha78\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
 printf '1700000026\t2026-01-01T00:00:26Z\ttrevf1\tdeadbeef\tok\tnvidia/minimaxai/minimax-m3.1-flash\treview-fallback\n' >>"$Tstate/review-outcomes.tsv"
 printf '1700000027\t2026-01-01T00:00:27Z\ttdsh1\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+# C4 fixtures (sonnet-audit-2 P2-4): builder-model resolver evidence.
+# pr-gate resolves repo keys from PR_GATE_WORKSPACE_CONF service rows;
+# point it at a fixture conf with one o/r row (svc-a). The named-checks
+# key stays empty in the fixture conf (legacy any-green, as shipped).
+printf 'svc-a|https://github.com/o/r.git\n# PR_MERGE_REQUIRED_CHECKS=\n' >"$Tworking/c4-workspace.conf"
+export PR_GATE_WORKSPACE_CONF="$Tworking/c4-workspace.conf"
+# Extend the 9-col dispatch-log seed rows to the real 12-col shape
+# (col10 repo key svc-a, col11 abs dir, col12 risk) for resolver matches.
+_svc_abs="$(cd "$HERE/.." && pwd -P)/svc-a"
+sed -i '2,$s|$|\tsvc-a\t'"$_svc_abs"'\t-|' "$Tstate/dispatch-log.tsv"
+# Outcomes head-join rows: rc=0 rows for every head the existing merge
+# cases use (default deadbeef + sha-<pr> fixture heads), ts after the
+# seed log rows.
+printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n' >"$Tstate/dispatch-outcomes.tsv"
+_c4_ts=1700001000
+for _c4_head in deadbeef dshmerge1 cafef00d dshnorow1 ok74sha customsha15 musesha19 matchsha34 shaok74 matchsha78 shasym72 shasub73 shap86 shap87 shap142 shap147 shap153 shap154 shap156 shap157 shap158 shap159 mismatch305; do
+  for _c4_tl in t1:build t1:designer t1:tester trevf1:build tdes1:designer tdes1:build tbuild3:build t-asrun9:build; do
+    printf '%s\t2026-01-01T00:16:40Z\t%s\t%s\tsvc-a\t0\t%s\n' "$_c4_ts" "${_c4_tl%%:*}" "${_c4_tl##*:}" "$_c4_head" >>"$Tstate/dispatch-outcomes.tsv"
+    _c4_ts=$((_c4_ts + 1))
+  done
+done
 # S3 as-run sidecar mirrors: ok rows for every ok outcome above so the
 # stamp stays plain (configured == as-run); absent sidecar would stamp
 # '(unverified)' under the new pr-merge semantics. Sidecar columns:
@@ -1068,6 +1089,8 @@ check "pr-create-missing-repo-value" "$c3" "64"
 
 # Provenance fixtures: ensure dispatch log has ticket t1 (build + review).
 printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n1700000000\t2026-01-01T00:00:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tbuild\t\n1700000001\t2026-01-01T00:00:01Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt1\treview\t\n1700000003\t2026-01-01T00:00:03Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\tdesign\t\n1700000004\t2026-01-01T00:00:04Z\ttester\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt1\ttest\t\n1700000005\t2026-01-01T00:00:05Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\tt1\tresearch\t\n1700000006\t2026-01-01T00:00:06Z\tdesigner\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttdes1\tdesign\t\n1700000007\t2026-01-01T00:00:07Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttbuild3\tbuild\t\n1700000008\t2026-01-01T00:00:08Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttaudit1\tresearch\t\n' >"$Tstate/dispatch-log.tsv"
+# C4: re-extend rows after this reseed (see seed block).
+sed -i '2,$s|$|\tsvc-a\t'"$_svc_abs"'\t-|' "$Tstate/dispatch-log.tsv"
 # tdes1 also carries a review row so designer provenance passes the review-evidence gate.
 printf '1700000012\t2026-01-01T00:00:12Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\ttdes1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
 export OPENCODE_EXEC_STATE="$Tstate"
@@ -2332,7 +2355,7 @@ rm -rf "$_latest_state"
 # stamps '<model> (unverified)'; latest ok stamps the plain as-run
 # model. Setup: t-asrun9 build+review dispatch rows, ok outcome row,
 # then sidecar rows appended in sequence (latest wins).
-printf '1700000040\t2026-01-01T00:00:40Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt-asrun9\tbuild\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700000040\t2026-01-01T00:00:40Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt-asrun9\tbuild\t\tsvc-a\t%s\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
 printf '1700000041\t2026-01-01T00:00:41Z\treview\tplan\t%s\thigh\tt-asrun9\treview\t\n' "$(review_field model)" >>"$Tstate/dispatch-log.tsv"
 printf '1700000042\t2026-01-01T00:00:42Z\tt-asrun9\tdeadbeef\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
 asrun_body() { # <pr>: body fixture for ticket t-asrun9 (reviewer none yet)
@@ -2489,6 +2512,25 @@ git -C "$_fbdir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 _fb_out="$(cd "$_fbdir" && prgate_default_branch o/r 2>/dev/null || true)"
 rm -f "$FAKE_DIR/defaultbranch-fail"
 check "s6-fallback-positive-repo-bound" "$_fb_out" "main"
+# P2-1 (S4): pr-gate env hooks ignored without ROLE_SCOPE_ALLOW_TESTS --
+# GH_AGENT=fake-gh (which logs to FAKE_LOG) must NOT be called;
+# prgate_fetch_detail falls to the sibling gh-agent.sh stub beside a
+# copied pr-gate.sh. With the flag the env hook wins (and every other
+# case in this suite already runs under the exported flag).
+_p21dir="$Tworking/p21"; mkdir -p "$_p21dir"
+cp "$HERE/pr-gate.sh" "$_p21dir/pr-gate.sh"
+cat >"$_p21dir/gh-agent.sh" <<'SIBEOF'
+#!/usr/bin/env bash
+printf 'SIBLING-GH-USED %s\n' "$*" >>"$FAKE_LOG"
+printf '{"number": 5}\n'
+SIBEOF
+chmod +x "$_p21dir/gh-agent.sh"
+: >"$FAKE_LOG"
+set +e
+(cd "$_p21dir" && env -u ROLE_SCOPE_ALLOW_TESTS GH_AGENT="$Tworking/fake-gh.sh" FAKE_LOG="$FAKE_LOG" FAKE_DIR="$FAKE_DIR" bash -c '. ./pr-gate.sh; prgate_fetch_detail o/r 5 "$1"' _ "$Tworking/p21-out.json") >/dev/null 2>&1; _p21rc=$?
+set -e
+if grep -qF "SIBLING-GH-USED" "$FAKE_LOG" && ! grep -qE "^pr view" "$FAKE_LOG"; then check "p21-hook-ignored-without-flag" "yes" "yes"; else check "p21-hook-ignored-without-flag" "$(cat "$FAKE_LOG")" "SIBLING-GH-USED-only"; fi
+check "p21-hook-ignored-fetch-rc" "$_p21rc" "0"
 # prgate_review_model unit: latest sidecar row wins, missing -> unknown.
 check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
 check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"
@@ -2542,7 +2584,7 @@ if grep -q "pr merge" "$FAKE_LOG"; then check "merge-g1-outcome-head-mismatch-no
 # wins over the default lane file when no --reviewer-model is passed), and a
 # matching explicit model is accepted.
 # trevf1 dispatch rows were dropped by the line-1013 log rewrite; re-append.
-printf '1700000030\t2026-01-01T00:00:30Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttrevf1\tbuild\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700000030\t2026-01-01T00:00:30Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\ttrevf1\tbuild\t\tsvc-a\t%s\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
 printf '1700000031\t2026-01-01T00:00:31Z\treview-fallback\tplan\tnvidia/minimaxai/minimax-m3.1-flash\tthinking\ttrevf1\treview\t\n' >>"$Tstate/dispatch-log.tsv"
 TREV_BODY='body
 
@@ -2695,6 +2737,7 @@ _alt_outcomes="$Tworking/alt-outcomes"; mkdir -p "$_alt_outcomes"
 printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\n' >"$_alt_outcomes/review-outcomes.tsv"
 printf '1700000041\t2026-01-01T00:00:41Z\tt1\tdeadbeef\tok\topencode-go/claude-haiku-5-5\treview\n' >>"$_alt_outcomes/review-outcomes.tsv"
 cp "$Tstate/dispatch-log.tsv" "$_alt_outcomes/dispatch-log.tsv"
+cp "$Tstate/dispatch-outcomes.tsv" "$_alt_outcomes/dispatch-outcomes.tsv"
 printf '%s' "$NONE_YET" >"$FAKE_DIR/body-312"
 printf 'dev' >"$FAKE_DIR/base-312"
 : >"$FAKE_LOG"
@@ -2722,6 +2765,89 @@ esac
 _prod_restore
 rm -rf "$_alt_outcomes" "$_prod_bak"
 rm -rf "$Trole"
+
+# C4 explicit cases (sonnet-audit-2 P2-4): dispatch-log builder model
+# governs the merge family check (no footer fallback for opencode
+# builders; footer/log disagreement refuses). Placed last: the
+# latest-row-wins case appends a shadowing t1 log row.
+printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-other\n- Role: build\n- Reviewer: none yet\n- Ticket: t1\n' >"$FAKE_DIR/body-940"
+printf 'dev' >"$FAKE_DIR/base-940"; printf 'deadbeef' >"$FAKE_DIR/sha-940"
+set +e
+out="$(main_pr_merge o/r 940 2>&1)"; code=$?
+set -e
+check "c4-footer-log-disagreement-rc" "$code" "1"
+case "$out" in *"disagrees with dispatch-log"*) check "c4-footer-log-disagreement-named" "yes" "yes" ;; *) check "c4-footer-log-disagreement-named" "$out" "*disagrees with dispatch-log*" ;; esac
+# No matching log row (9-col build row: repo key absent) -> strict refuse.
+printf '1700002100\t2026-01-01T00:35:00Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt-nolog99\tbuild\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700002104\t2026-01-01T00:35:04Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt-nolog99\treview\t\n' >>"$Tstate/dispatch-log.tsv"
+printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n- Role: build\n- Reviewer: none yet\n- Ticket: t-nolog99\n' >"$FAKE_DIR/body-941"
+printf 'dev' >"$FAKE_DIR/base-941"; printf 'deadbeef' >"$FAKE_DIR/sha-941"
+printf '1700002400\t2026-01-01T00:40:00Z\t%s\t%s\tok\t%s\treview\n' "t-nolog99" "deadbeef" "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700002401\t%s\to/r\t%s\t%s\t%s\tok\n' "t-nolog99" "deadbeef" "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+set +e
+out="$(main_pr_merge o/r 941 2>&1)"; code=$?
+set -e
+check "c4-no-log-row-refused-rc" "$code" "1"
+case "$out" in *"no dispatch-log builder evidence"*) check "c4-no-log-row-named" "yes" "yes" ;; *) check "c4-no-log-row-named" "$out" "*no dispatch-log builder evidence*" ;; esac
+# Outcome head mismatch: no dispatch-outcomes row for this head.
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-942"
+printf 'dev' >"$FAKE_DIR/base-942"; printf 'nojoin942' >"$FAKE_DIR/sha-942"
+printf '1700002400\t2026-01-01T00:40:00Z\t%s\t%s\tok\t%s\treview\n' "t1" "nojoin942" "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700002401\t%s\to/r\t%s\t%s\t%s\tok\n' "t1" "nojoin942" "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+set +e
+out="$(main_pr_merge o/r 942 2>&1)"; code=$?
+set -e
+check "c4-outcome-head-mismatch-rc" "$code" "1"
+case "$out" in *"no dispatch-log builder evidence"*) check "c4-outcome-head-mismatch-named" "yes" "yes" ;; *) check "c4-outcome-head-mismatch-named" "$out" "*no dispatch-log builder evidence*" ;; esac
+# Outcome rc!=0 only: head join requires rc=0.
+printf '1700002101\t2026-01-01T00:35:01Z\tt1\tbuild\tsvc-a\t1\trcbad943\n' >>"$Tstate/dispatch-outcomes.tsv"
+printf '%s' "$NONE_YET" >"$FAKE_DIR/body-943"
+printf 'dev' >"$FAKE_DIR/base-943"; printf 'rcbad943' >"$FAKE_DIR/sha-943"
+printf '1700002400\t2026-01-01T00:40:00Z\t%s\t%s\tok\t%s\treview\n' "t1" "rcbad943" "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700002401\t%s\to/r\t%s\t%s\t%s\tok\n' "t1" "rcbad943" "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+set +e
+out="$(main_pr_merge o/r 943 2>&1)"; code=$?
+set -e
+check "c4-outcome-rc-nonzero-rc" "$code" "1"
+case "$out" in *"no dispatch-log builder evidence"*) check "c4-outcome-rc-nonzero-named" "yes" "yes" ;; *) check "c4-outcome-rc-nonzero-named" "$out" "*no dispatch-log builder evidence*" ;; esac
+# Repo-key mismatch: build+outcome rows exist but for another repo key.
+printf '1700002102\t2026-01-01T00:35:02Z\tbuild\tbuild\topencode-go/muse-spark-1.3-contributor\t-\tt-repomx\tbuild\t\tother-svc\t%s/other-svc\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
+printf '1700002105\t2026-01-01T00:35:05Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt-repomx\treview\t\n' >>"$Tstate/dispatch-log.tsv"
+printf '1700002103\t2026-01-01T00:35:03Z\tt-repomx\tbuild\tother-svc\t0\trepomx945\n' >>"$Tstate/dispatch-outcomes.tsv"
+printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n- Role: build\n- Reviewer: none yet\n- Ticket: t-repomx\n' >"$FAKE_DIR/body-945"
+printf 'dev' >"$FAKE_DIR/base-945"; printf 'repomx945' >"$FAKE_DIR/sha-945"
+printf '1700002400\t2026-01-01T00:40:00Z\t%s\t%s\tok\t%s\treview\n' "t-repomx" "repomx945" "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700002401\t%s\to/r\t%s\t%s\t%s\tok\n' "t-repomx" "repomx945" "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+set +e
+out="$(main_pr_merge o/r 945 2>&1)"; code=$?
+set -e
+check "c4-repo-mismatch-row-ignored-rc" "$code" "1"
+case "$out" in *"no dispatch-log builder evidence"*) check "c4-repo-mismatch-named" "yes" "yes" ;; *) check "c4-repo-mismatch-named" "$out" "*no dispatch-log builder evidence*" ;; esac
+# Latest-row-wins: appended t1 build row (muse-other) + matching outcome
+# governs; footer edited to muse-other merges.
+printf '1700002200\t2026-01-01T00:36:40Z\tbuild\tbuild\topencode-go/muse-other\t-\tt1\tbuild\t\tsvc-a\t%s\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
+printf '1700002201\t2026-01-01T00:36:41Z\tt1\tbuild\tsvc-a\t0\tlatest944\n' >>"$Tstate/dispatch-outcomes.tsv"
+printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-other\n- Role: build\n- Reviewer: none yet\n- Ticket: t1\n' >"$FAKE_DIR/body-944"
+printf 'dev' >"$FAKE_DIR/base-944"; printf 'latest944' >"$FAKE_DIR/sha-944"
+printf '1700002202\t2026-01-01T00:36:42Z\tt1\tlatest944\tok\t%s\treview\n' "$(review_field model)" >>"$Tstate/review-outcomes.tsv"
+printf '1700002203\tt1\to/r\tlatest944\t%s\t%s\tok\n' "$(review_field model)" "$(review_field model)" >>"$Tstate/review-model-checks.tsv"
+set +e
+out="$(main_pr_merge o/r 944 2>&1)"; code=$?
+set -e
+check "c4-latest-row-wins-merges" "$code" "0"
+# Provenance log-governs (audit asymmetry): footer builder family
+# differs from reviewer, but the log model (same family as reviewer)
+# governs -> reviewer-same-family violation.
+printf '1700002300\t2026-01-01T00:38:20Z\tbuild\tbuild\topencode-go/claude-haiku-5-5\t-\tt-c4prov\tbuild\t\tsvc-a\t%s\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
+printf '1700002301\t2026-01-01T00:38:21Z\treview\tplan\topencode-go/claude-haiku-5-5\thigh\tt-c4prov\treview\t\tsvc-a\t%s\t-\n' "$_svc_abs" >>"$Tstate/dispatch-log.tsv"
+printf '1700002302\t2026-01-01T00:38:22Z\tt-c4prov\tbuild\tsvc-a\t0\tprov946sha\n' >>"$Tstate/dispatch-outcomes.tsv"
+printf 'body\n\n## Agents & models\n\n- Builder: opencode / build / opencode-go/muse-spark-1.3-contributor\n- Role: build\n- Reviewer: opencode / plan / opencode-go/claude-haiku-5-5\n- Ticket: t-c4prov\n' >"$FAKE_DIR/body-946"
+printf 'dev' >"$FAKE_DIR/base-946"; printf 'prov946sha' >"$FAKE_DIR/sha-946"
+set +e
+out="$(main_check_provenance o/r 946 2>&1)"; code=$?
+set -e
+check "c4-provenance-log-governs-rc" "$code" "1"
+case "$out" in *"reviewer-same-family"*) check "c4-provenance-log-governs-named" "yes" "yes" ;; *) check "c4-provenance-log-governs-named" "$out" "*reviewer-same-family*" ;; esac
 
 rm -rf "$Tstate"
 

@@ -5,11 +5,11 @@
 # $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/ (ticket id alone collides
 # when the pump runs the same ticket in two repos concurrently); the
 # opencode model DB is split out (local-only-sessions R3, ADR-015):
-# non-smoke lanes share a persistent per-(repo x role) XDG trio +
-# deterministic session id (ses_<queue_slug(repo)>_<role>, role = lane
-# minus -fallback) under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/,
-# so the session continues across tickets; smoke stays ephemeral
-# (per-run trio + --title, no --session). Explicit --session-id wins.
+# non-review/non-smoke lanes share a persistent per-(repo x role) XDG
+# trio + deterministic id (ses_<queue_slug(repo)>_<role>) under
+# $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/ across tickets;
+# smoke ephemeral (--title); review lanes ephemeral per-run since
+# P2-2 (fresh review-sessions/ dir + unique id, --session-id refused).
 # Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are
 # created/chmod 0700 at dispatch (idempotent on existing dirs); after the
 # session completes a post-run sweep redacts text transcripts/logs under
@@ -23,7 +23,8 @@
 #   LAST non-empty line must be exactly
 #   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
 #   at completion (pre-restore), else an 'unverified' review-outcomes
-#   row with evidence_class (ADR-016) + FAIL.
+#   row with evidence_class (ADR-016) + FAIL. Immediately before the
+#   marker: SABO_FILES block (P2-3), set-validated vs recorded-base diff.
 #   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
 #   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
 # - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
@@ -67,11 +68,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/exec-spawn.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
-# Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC from
-# platform conf (commented-form; default 3600, 0 disables). Same-shell
-# global read by spawn_executor (exec-spawn.sh); never exported, no env
-# override. Invalid value, or enabled with coreutils timeout missing,
-# dies 64 fail-closed here (before arg parse completes / any spawn).
+# Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC conf (default 3600, 0=off); invalid dies 64.
 # shellcheck disable=SC2034 # read by spawn_executor (exec-spawn.sh)
 EXEC_TIMEOUT_SEC="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
 case "$EXEC_TIMEOUT_SEC" in
@@ -84,9 +81,18 @@ if [ "$EXEC_TIMEOUT_SEC" != "0" ] && ! command -v timeout >/dev/null 2>&1; then
   echo "opencode-exec: FAIL: EXEC_TIMEOUT_SEC=$EXEC_TIMEOUT_SEC enabled but coreutils 'timeout' not found on PATH; refusing fail-closed" >&2
   exit 64
 fi
-# Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
-# than this is refused (die 64) before any lock/check touches state,
-# instead of failing opaquely downstream. Named constant for tests.
+# shellcheck disable=SC2034 # read by setup_run_state (exec-spawn.sh)
+EXEC_MODEL_PROXY="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_MODEL_PROXY)" # P2-5: 1=on, ''/0=off, else die64.
+case "$EXEC_MODEL_PROXY" in ''|0) EXEC_MODEL_PROXY=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY must be 1, 0, or empty (got: $EXEC_MODEL_PROXY) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac
+# shellcheck disable=SC2034 # read by validate_sandbox_user (exec-spawn.sh)
+EXEC_SANDBOX_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER)" # P2-6a sandbox drop user (validated below; empty=off)
+# shellcheck disable=SC2034 # read by validate_sandbox_user/setup_run_state (exec-spawn.sh)
+EXEC_RUNTIME_ROOT="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_RUNTIME_ROOT)"; [ -n "$EXEC_RUNTIME_ROOT" ] || EXEC_RUNTIME_ROOT="$(dirname "$STATE_ROOT")/.opencode-exec-sessions" # P2-6b runtime root (empty = sibling of STATE_ROOT)
+validate_sandbox_user
+# shellcheck disable=SC2034 # read by validate_egress (exec-spawn.sh)
+EXEC_EGRESS_FIREWALL="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_EGRESS_FIREWALL)"; case "$EXEC_EGRESS_FIREWALL" in ''|0) EXEC_EGRESS_FIREWALL=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_EGRESS_FIREWALL must be 1, 0, or empty (got: $EXEC_EGRESS_FIREWALL) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac # P2-7 egress gate: 1=on
+validate_egress
+# Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs die 64; named constant for tests.
 BRIEF_MAX_BYTES=100000
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
 [ -n "$OPENCODE_BIN" ] || { echo "opencode-exec: opencode not found in PATH" >&2; exit 4; }
@@ -262,6 +268,8 @@ TASK="$*"
 if [ -n "$TITLE" ] && [ "$LANE" != "smoke" ]; then
   die "--title is smoke-only (persistent lanes use --session)"
 fi
+# Review lanes ephemeral (P2-2): explicit --session-id refused pre-gates.
+if [ -n "$SESSION_ID" ] && { [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; }; then die "--session-id refused on review lanes: review sessions are ephemeral per-run (fresh session per dispatch, sonnet-audit-2 P2-2); omit --session-id"; fi
 _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
@@ -549,7 +557,7 @@ sweep_session_transcripts || true
 # marker). A failed spawn leaves no marker (next run still says
 # created); a write failure warns only and never changes the outcome.
 # shellcheck disable=SC2154 # spawn_rc assigned by spawn_executor (exec-spawn.sh)
-if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
+if [ "$LANE" != "smoke" ] && [ "$LANE" != "review" ] && [ "$LANE" != "review-fallback" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
   : >"$ROLE_DIR/session-created" 2>/dev/null \
     || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
 fi
@@ -566,16 +574,12 @@ fi
 # redacted append pattern as runtime facts; failure warns only and never
 # changes the dispatch outcome/rc. Smoke has no persistent session: no note.
 if [ "$LANE" != "smoke" ]; then
-  if [ -n "$SESSION_ID" ]; then
-    _session_note_word="explicit"
-  elif [ "$SESSION_CREATED" = "1" ]; then
-    _session_note_word="created"
+  if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+    printf 'session=ephemeral\n' | secret_redact_all >>"$STATE/last-run.txt" || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
   else
-    _session_note_word="continued"
+    if [ -n "$SESSION_ID" ]; then _session_note_word="explicit"; elif [ "$SESSION_CREATED" = "1" ]; then _session_note_word="created"; else _session_note_word="continued"; fi
+    printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" | secret_redact_all >>"$STATE/last-run.txt" || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
   fi
-  printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" \
-    | secret_redact_all >>"$STATE/last-run.txt" \
-    || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
 record_review_verdict
 record_as_run_review
