@@ -18,7 +18,9 @@
 # time count only via the anchor>pre-max rule when pre-max > 0. The
 # latest model-bearing row in-window wins (real sessions interleave
 # non-model rows such as outcome records). as_run = "<providerID>/<id>"
-# from that row's data.model.
+# from that row's data.model. Review lanes run on a fresh per-run DB
+# since sonnet-audit-2 P2-2 (ephemeral review sessions): --pre-max is
+# 0 there, so the window slice covers the whole (fresh) DB.
 #
 # Modes:
 #   check-review-model.sh --pre-max <db> <session-id>

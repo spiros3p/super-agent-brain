@@ -2415,13 +2415,71 @@ fi
 : >"$STUB_LOG"
 run_exec "r3-review" --lane review --ticket t-r3-rev --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
 r3 review"
-if grep -qF -- "--session ses_svc-a_review" "$STUB_LOG" && grep -qF -- "xdg_data=$TMP/state/sessions/svc-a__review/data " "$STUB_LOG"; then
-  echo "ok: r3-review-different-session-and-xdg"; PASS=$((PASS+1))
+if grep -qE -- "--session ses_svc-a_review_t-r3-rev_[0-9]+" "$STUB_LOG" && grep -qF -- "xdg_data=$TMP/state/review-sessions/svc-a__t-r3-rev-" "$STUB_LOG"; then
+  echo "ok: r3-review-ephemeral-session-and-xdg"; PASS=$((PASS+1))
 else
-  echo "NOT OK: r3 review session wrong:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: r3 review ephemeral session wrong:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3-rev >/dev/null 2>&1 || true
+# (p22) Ephemeral review sessions (sonnet-audit-2 P2-2): two dispatches
+# of the SAME review ticket get distinct --session ids and distinct
+# model-state dirs (fresh review-sessions/ per run), no session-created
+# marker anywhere under the review runtime dirs, last-run note
+# 'session=ephemeral'; a different ticket likewise distinct; explicit
+# --session-id on a review lane dies 64 before spawn (stub log empty).
+rm -rf "$TMP/state/sessions/svc-a__review" "$TMP/state/review-sessions"
+: >"$STUB_LOG"
+run_exec "p22-eph-run1" --lane review --ticket t-eph1 --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+p22 ephemeral run1"
+_eph_sess1="$(grep -oE -- '--session [^ ]+' "$STUB_LOG" | head -n 1 | awk '{print $2}')"
+_eph_xdg1="$(grep -oE 'xdg_data=[^ ]+' "$STUB_LOG" | head -n 1 | cut -d= -f2-)"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-eph1 >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+run_exec "p22-eph-run2" --lane review --ticket t-eph1 --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+p22 ephemeral run2"
+_eph_sess2="$(grep -oE -- '--session [^ ]+' "$STUB_LOG" | head -n 1 | awk '{print $2}')"
+_eph_xdg2="$(grep -oE 'xdg_data=[^ ]+' "$STUB_LOG" | head -n 1 | cut -d= -f2-)"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-eph1 >/dev/null 2>&1 || true
+if [ -n "$_eph_sess1" ] && [ -n "$_eph_sess2" ] && [ "$_eph_sess1" != "$_eph_sess2" ] \
+    && [ -n "$_eph_xdg1" ] && [ -n "$_eph_xdg2" ] && [ "$_eph_xdg1" != "$_eph_xdg2" ] \
+    && case "$_eph_sess1" in ses_svc-a_review_t-eph1_[0-9]*) true ;; *) false ;; esac \
+    && case "$_eph_xdg1" in "$TMP/state/review-sessions/"svc-a__t-eph1-*) true ;; *) false ;; esac; then
+  echo "ok: p22-same-ticket-distinct-session-and-xdg"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p22 same-ticket ephemeral distinctness wrong sess1=[$_eph_sess1] sess2=[$_eph_sess2] xdg1=[$_eph_xdg1] xdg2=[$_eph_xdg2]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ ! -e "$TMP/state/sessions/svc-a__review/session-created" ] && [ -z "$(find "$TMP/state/review-sessions" -name session-created 2>/dev/null)" ] \
+    && grep -qxF "session=ephemeral" "$TMP/state/runs/svc-a__t-eph1/last-run.txt" 2>/dev/null; then
+  echo "ok: p22-no-marker-ephemeral-note"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p22 marker/note wrong:"; ls -R "$TMP/state/review-sessions" 2>/dev/null; cat "$TMP/state/runs/svc-a__t-eph1/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+: >"$STUB_LOG"
+run_exec "p22-eph-run3" --lane review --ticket t-eph2 --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+p22 ephemeral run3"
+_eph_sess3="$(grep -oE -- '--session [^ ]+' "$STUB_LOG" | head -n 1 | awk '{print $2}')"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-eph2 >/dev/null 2>&1 || true
+if [ -n "$_eph_sess3" ] && [ "$_eph_sess3" != "$_eph_sess2" ] && [ "$_eph_sess3" != "$_eph_sess1" ]; then
+  echo "ok: p22-diff-ticket-distinct-session"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p22 diff-ticket session not distinct sess3=[$_eph_sess3]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+: >"$STUB_LOG"
+_eph_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-eph-exp --dir "$SVC" --task-class review --session-id ses_explicit_review -- "Scope: svc-a file.txt
+p22 explicit refused" >/dev/null 2>"$TMP/p22-exp.err" || _eph_rc=$?
+if [ "$_eph_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "ephemeral" "$TMP/p22-exp.err"; then
+  echo "ok: p22-explicit-session-id-refused-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p22 explicit rc=$_eph_rc (want 64) stub_log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/p22-exp.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-eph-exp >/dev/null 2>&1 || true
 # Earlier sections leave stray untracked logs at the fixture root; the
 # platform dispatch is fail-closed on a dirty tree, so reset it first
 # (ignored fixtures/state survive clean without -x).

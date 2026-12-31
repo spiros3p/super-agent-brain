@@ -5,11 +5,11 @@
 # $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/ (ticket id alone collides
 # when the pump runs the same ticket in two repos concurrently); the
 # opencode model DB is split out (local-only-sessions R3, ADR-015):
-# non-smoke lanes share a persistent per-(repo x role) XDG trio +
-# deterministic session id (ses_<queue_slug(repo)>_<role>, role = lane
-# minus -fallback) under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/,
-# so the session continues across tickets; smoke stays ephemeral
-# (per-run trio + --title, no --session). Explicit --session-id wins.
+# non-review/non-smoke lanes share a persistent per-(repo x role) XDG
+# trio + deterministic id (ses_<queue_slug(repo)>_<role>) under
+# $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/ across tickets;
+# smoke ephemeral (--title); review lanes ephemeral per-run since
+# P2-2 (fresh review-sessions/ dir + unique id, --session-id refused).
 # Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are
 # created/chmod 0700 at dispatch (idempotent on existing dirs); after the
 # session completes a post-run sweep redacts text transcripts/logs under
@@ -262,6 +262,8 @@ TASK="$*"
 if [ -n "$TITLE" ] && [ "$LANE" != "smoke" ]; then
   die "--title is smoke-only (persistent lanes use --session)"
 fi
+# Review lanes ephemeral (P2-2): explicit --session-id refused pre-gates.
+if [ -n "$SESSION_ID" ] && { [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; }; then die "--session-id refused on review lanes: review sessions are ephemeral per-run (fresh session per dispatch, sonnet-audit-2 P2-2); omit --session-id"; fi
 _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
@@ -549,7 +551,7 @@ sweep_session_transcripts || true
 # marker). A failed spawn leaves no marker (next run still says
 # created); a write failure warns only and never changes the outcome.
 # shellcheck disable=SC2154 # spawn_rc assigned by spawn_executor (exec-spawn.sh)
-if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
+if [ "$LANE" != "smoke" ] && [ "$LANE" != "review" ] && [ "$LANE" != "review-fallback" ] && [ -z "$SESSION_ID" ] && [ "$SESSION_CREATED" = "1" ] && [ "$spawn_rc" -eq 0 ]; then
   : >"$ROLE_DIR/session-created" 2>/dev/null \
     || echo "opencode-exec: WARN: cannot write session-created marker in $ROLE_DIR; dispatch outcome unchanged" >&2
 fi
@@ -566,16 +568,12 @@ fi
 # redacted append pattern as runtime facts; failure warns only and never
 # changes the dispatch outcome/rc. Smoke has no persistent session: no note.
 if [ "$LANE" != "smoke" ]; then
-  if [ -n "$SESSION_ID" ]; then
-    _session_note_word="explicit"
-  elif [ "$SESSION_CREATED" = "1" ]; then
-    _session_note_word="created"
+  if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+    printf 'session=ephemeral\n' | secret_redact_all >>"$STATE/last-run.txt" || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
   else
-    _session_note_word="continued"
+    if [ -n "$SESSION_ID" ]; then _session_note_word="explicit"; elif [ "$SESSION_CREATED" = "1" ]; then _session_note_word="created"; else _session_note_word="continued"; fi
+    printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" | secret_redact_all >>"$STATE/last-run.txt" || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
   fi
-  printf 'session=%s %s\n' "$EFFECTIVE_SESSION_ID" "$_session_note_word" \
-    | secret_redact_all >>"$STATE/last-run.txt" \
-    || echo "opencode-exec: WARN: could not append session note to $STATE/last-run.txt; dispatch outcome unchanged" >&2
 fi
 record_review_verdict
 record_as_run_review
