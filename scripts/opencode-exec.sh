@@ -68,8 +68,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/exec-spawn.sh"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
-# Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC from
-# platform conf (default 3600, 0 disables); invalid/missing-timeout dies 64.
+# Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC conf (default 3600, 0=off); invalid dies 64.
 # shellcheck disable=SC2034 # read by spawn_executor (exec-spawn.sh)
 EXEC_TIMEOUT_SEC="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
 case "$EXEC_TIMEOUT_SEC" in
@@ -90,8 +89,10 @@ EXEC_SANDBOX_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER
 # shellcheck disable=SC2034 # read by validate_sandbox_user/setup_run_state (exec-spawn.sh)
 EXEC_RUNTIME_ROOT="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_RUNTIME_ROOT)"; [ -n "$EXEC_RUNTIME_ROOT" ] || EXEC_RUNTIME_ROOT="$(dirname "$STATE_ROOT")/.opencode-exec-sessions" # P2-6b runtime root (empty = sibling of STATE_ROOT)
 validate_sandbox_user
-# Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs
-# die 64 before any lock/check; named constant for tests.
+# shellcheck disable=SC2034 # read by validate_egress (exec-spawn.sh)
+EXEC_EGRESS_FIREWALL="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_EGRESS_FIREWALL)"; case "$EXEC_EGRESS_FIREWALL" in ''|0) EXEC_EGRESS_FIREWALL=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_EGRESS_FIREWALL must be 1, 0, or empty (got: $EXEC_EGRESS_FIREWALL) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac # P2-7 egress gate: 1=on
+validate_egress
+# Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs die 64; named constant for tests.
 BRIEF_MAX_BYTES=100000
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
 [ -n "$OPENCODE_BIN" ] || { echo "opencode-exec: opencode not found in PATH" >&2; exit 4; }

@@ -28,6 +28,7 @@ chmod 640 "$TMP/repo1/sub/file.txt"
 chmod 600 "$TMP/repo1/.opencode-exec/review-outcomes.tsv"
 chmod 444 "$TMP/repo1/.git/objects/pack/p1.pack"
 REAL_CHMOD="$(type -P chmod)"; export REAL_CHMOD
+REAL_MKDIR="$(type -P mkdir)"
 export STUB_LOG="$TMP/stub.log"
 
 for _tool in groupadd useradd usermod chgrp mkdir; do
@@ -206,6 +207,221 @@ else
   bad "setup-sudo-reexec-invoker-passthrough rc=$setup_rc"; cat "$TMP/sudoed.out" "$TMP/sudoed.err" "$STUB_LOG"
 fi
 export STUB_UID=0
+
+# --- Egress firewall (P2-7): state-machine iptables stub + nft stub. ---
+# iptables stub models REAL semantics over $FAKE_IPT_STATE.d/: one file
+# per chain (rule lines), one jumps file (ordered jump target names).
+# -E rename rewrites jump references (kernel behavior the swap relies on).
+"$REAL_MKDIR" -p "$TMP/bin-egress"
+cat >"$TMP/bin-egress/iptables" <<'EOF'
+#!/usr/bin/env bash
+printf 'iptables %s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_d="${FAKE_IPT_STATE:?missing FAKE_IPT_STATE}.d"
+case "${1:-}" in
+  -L)
+    if [ "${2:-}" = "OUTPUT" ]; then exit 0; fi
+    [ -f "$_d/chain.$2" ] ;;
+  -N)
+    [ -f "$_d/chain.$2" ] && exit 1
+    : >"$_d/chain.$2" ;;
+  -F)
+    [ -f "$_d/chain.$2" ] && : >"$_d/chain.$2" ;;
+  -X)
+    [ -f "$_d/chain.$2" ] || exit 1
+    grep -qx "${2:-}" "$_d/jumps" 2>/dev/null && exit 1
+    rm -f "$_d/chain.$2" ;;
+  -A)
+    [ "${SABO_STUB_FAIL_DROP:-0}" = "1" ] && case "$*" in *DROP*) exit 1 ;; esac
+    [ -f "$_d/chain.$2" ] || exit 1
+    _chain="$2"; shift 2
+    printf '%s\n' "$*" >>"$_d/chain.$_chain" ;;
+  -I)
+    [ -f "$_d/chain.${5:-}" ] || exit 1
+    { printf '%s\n' "${5:-}"; cat "$_d/jumps" 2>/dev/null; } >"$_d/jumps.tmp"
+    mv "$_d/jumps.tmp" "$_d/jumps" ;;
+  -D)
+    grep -qx "${4:-}" "$_d/jumps" 2>/dev/null || exit 1
+    awk -v t="${4:-}" 'BEGIN{d=0} !d && $0==t {d=1; next} {print}' "$_d/jumps" >"$_d/jumps.tmp"
+    mv "$_d/jumps.tmp" "$_d/jumps" ;;
+  -C) grep -qx "${4:-}" "$_d/jumps" 2>/dev/null ;;
+  -E)
+    [ -f "$_d/chain.${2:-}" ] || exit 1
+    [ -f "$_d/chain.${3:-}" ] && exit 1
+    mv "$_d/chain.$2" "$_d/chain.$3"
+    [ -f "$_d/jumps" ] && sed -i "s/^${2:-}$/${3:-}/" "$_d/jumps" ;;
+  -S)
+    [ -f "$_d/chain.$2" ] || exit 1
+    echo "-N $2"
+    while IFS= read -r _r; do echo "-A $2 $_r"; done <"$_d/chain.$2" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$TMP/bin-egress/nft" <<'EOF'
+#!/usr/bin/env bash
+printf 'nft %s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+_state="${FAKE_NFT_STATE:?missing FAKE_NFT_STATE}"
+case "$*" in
+  "list ruleset") exit 0 ;;
+  "list table inet sabo_egress") [ -f "$_state.table" ] ;;
+  "-c -f "*) [ "${FAKE_NFT_FAIL_CHECK:-0}" = "1" ] && exit 1; exit 0 ;;
+  "-f "*) [ "${FAKE_NFT_FAIL_APPLY:-0}" = "1" ] && exit 1; : >"$_state.table" ;;
+  "delete table inet sabo_egress") [ -f "$_state.table" ] && rm -f "$_state.table" ;;
+  *) exit 1 ;;
+esac
+EOF
+"$REAL_CHMOD" +x "$TMP/bin-egress/iptables" "$TMP/bin-egress/nft"
+export PATH="$TMP/bin-egress:$PATH"
+export FAKE_IPT_STATE="$TMP/ipt-state" FAKE_NFT_STATE="$TMP/nft-state"
+export STUB_UID=0 STUB_GROUP_EXISTS=1 STUB_USER_EXISTS=1 STUB_GROUPS="tester sabo-exec"
+IPTD="$FAKE_IPT_STATE.d"
+ipt_reset() { rm -rf "$IPTD"; "$REAL_MKDIR" -p "$IPTD"; : >"$IPTD/jumps"; }
+ipt_seed_chain() { # <chain>: canonical-correct rule lines
+  printf '%s\n' "-o lo -j RETURN" "-m owner --uid-owner 99001 -j DROP" >"$IPTD/chain.$1"
+}
+ipt_assert_canonical() {
+  [ -f "$IPTD/chain.SABO-EGRESS" ] || return 1
+  [ "$(cat "$IPTD/jumps" 2>/dev/null)" = "SABO-EGRESS" ] || return 1
+  [ "$(ls "$IPTD"/chain.* 2>/dev/null | wc -l)" -eq 1 ] || return 1
+  [ "$(grep -c . "$IPTD/chain.SABO-EGRESS")" -eq 2 ] || return 1
+  grep -qF -- "-o lo -j RETURN" "$IPTD/chain.SABO-EGRESS" || return 1
+  grep -qF -- "--uid-owner 99001 -j DROP" "$IPTD/chain.SABO-EGRESS" || return 1
+}
+ipt_assert_clean() {
+  { [ ! -e "$IPTD/jumps" ] || [ ! -s "$IPTD/jumps" ]; } || return 1
+  [ -z "$(ls "$IPTD"/chain.* 2>/dev/null)" ] || return 1
+}
+
+# 6a. Fresh install -> canonical final state, exactly one jump.
+ipt_reset
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=iptables run_setup egress1 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical \
+    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS-NEW$' "$STUB_LOG" \
+    && grep -qE '^iptables -E SABO-EGRESS-NEW SABO-EGRESS$' "$STUB_LOG" \
+    && ! grep -qE '^iptables -D OUTPUT' "$STUB_LOG"; then
+  ok "setup-egress-fresh-install-canonical-state"
+else
+  bad "setup-egress-fresh-install-canonical-state rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
+# 6b. Reinstall over canonical -> same final state (no duplicates/leftovers).
+SABO_EGRESS_MECHANISM=iptables run_setup egress2 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-reinstall-canonical-state"
+else
+  bad "setup-egress-reinstall-canonical-state rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
+# 6c. Recovery from shadow-only state (NEW jumped, no canonical).
+ipt_reset
+ipt_seed_chain SABO-EGRESS-NEW
+printf '%s\n' "SABO-EGRESS-NEW" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egress3 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-recovery-shadow-only"
+else
+  bad "setup-egress-recovery-shadow-only rc=$setup_rc"; cat "$TMP/egress3.out" "$TMP/egress3.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
+# 6d. Recovery from canonical+shadow both jumped.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+ipt_seed_chain SABO-EGRESS-NEW
+printf '%s\n%s\n' "SABO-EGRESS-NEW" "SABO-EGRESS" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egress4 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-recovery-both-jumped"
+else
+  bad "setup-egress-recovery-both-jumped rc=$setup_rc"; cat "$TMP/egress4.out" "$TMP/egress4.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
+# 6e. Build failure from canonical state -> die64 AND state byte-identical.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+printf '%s\n' "SABO-EGRESS" >"$IPTD/jumps"
+"$REAL_MKDIR" -p "$TMP/ipt-snap"; cp -r "$IPTD/." "$TMP/ipt-snap/"
+SABO_STUB_FAIL_DROP=1 SABO_EGRESS_MECHANISM=iptables run_setup egressfail --egress
+if [ "$setup_rc" -eq 64 ] && diff -r "$TMP/ipt-snap" "$IPTD" >/dev/null 2>&1; then
+  ok "setup-egress-build-failure-canonical-untouched"
+else
+  bad "setup-egress-build-failure-canonical-untouched rc=$setup_rc"; cat "$TMP/egressfail.out" "$TMP/egressfail.err" "$STUB_LOG"; diff -r "$TMP/ipt-snap" "$IPTD" 2>&1 | head
+fi
+export SABO_STUB_FAIL_DROP=0
+# 6f. Teardown from canonical -> clean; second teardown idempotent rc0.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+printf '%s\n' "SABO-EGRESS" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm --egress-remove
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-canonical-clean"
+else
+  bad "setup-egress-teardown-canonical-clean rc=$setup_rc"; cat "$TMP/egressrm.out" "$TMP/egressrm.err" "$STUB_LOG"; ls "$IPTD" 2>/dev/null; cat "$IPTD/jumps" 2>/dev/null
+fi
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm2 --egress-remove
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-idempotent-absent"
+else
+  bad "setup-egress-teardown-idempotent-absent rc=$setup_rc"; cat "$TMP/egressrm2.err" "$STUB_LOG"
+fi
+# 6g. Teardown from shadow-only state -> clean.
+ipt_reset
+ipt_seed_chain SABO-EGRESS-TMP
+printf '%s\n' "SABO-EGRESS-TMP" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm3 --egress-remove
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-shadow-only-clean"
+else
+  bad "setup-egress-teardown-shadow-only-clean rc=$setup_rc"; cat "$TMP/egressrm3.err" "$STUB_LOG"; ls "$IPTD" 2>/dev/null
+fi
+# 9. Dry-run --egress: plan lines, zero mutating calls.
+ipt_reset
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=iptables run_setup egressdry --dry-run --egress
+if [ "$setup_rc" -eq 0 ] && grep -qF 'SABO-EGRESS-NEW' "$TMP/egressdry.out" \
+    && ! grep -qE '^iptables -(N|F|A|I|D|X|E) ' "$STUB_LOG"; then
+  ok "setup-egress-dry-run-no-mutations"
+else
+  bad "setup-egress-dry-run-no-mutations rc=$setup_rc"; cat "$TMP/egressdry.out" "$TMP/egressdry.err" "$STUB_LOG"
+fi
+# 10. nft transactional install: -c check then single -f apply, no delete/flush calls.
+rm -f "$FAKE_NFT_STATE.table"
+: >"$STUB_LOG"
+SABO_EGRESS_MECHANISM=nft run_setup egressnft --egress
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qE '^nft -c -f ' "$STUB_LOG" \
+    && grep -qE '^nft -f ' "$STUB_LOG" \
+    && ! grep -qE '^nft (add|delete|flush)' "$STUB_LOG" \
+    && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-transactional-install"
+else
+  bad "setup-egress-nft-transactional-install rc=$setup_rc"; cat "$TMP/egressnft.out" "$TMP/egressnft.err" "$STUB_LOG"
+fi
+# 10b. nft second install: check+apply again, still no separate delete.
+SABO_EGRESS_MECHANISM=nft run_setup egressnft2 --egress
+if [ "$setup_rc" -eq 0 ] && ! grep -qE '^nft delete' "$STUB_LOG" && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-reinstall-single-apply"
+else
+  bad "setup-egress-nft-reinstall-single-apply rc=$setup_rc"; cat "$TMP/egressnft2.err" "$STUB_LOG"
+fi
+# 10c. nft apply failure: dies 64, check ran before apply, live table untouched (no delete).
+FAKE_NFT_FAIL_APPLY=1 SABO_EGRESS_MECHANISM=nft run_setup egressnftfail --egress
+if [ "$setup_rc" -eq 64 ] && grep -qE '^nft -c -f ' "$STUB_LOG" \
+    && ! grep -qE '^nft delete' "$STUB_LOG" && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-apply-failure-keeps-live-table"
+else
+  bad "setup-egress-nft-apply-failure-keeps-live-table rc=$setup_rc"; cat "$TMP/egressnftfail.out" "$TMP/egressnftfail.err" "$STUB_LOG"
+fi
+export FAKE_NFT_FAIL_APPLY=0
+SABO_EGRESS_MECHANISM=nft run_setup egressnftrm --egress-remove
+if [ "$setup_rc" -eq 0 ] && grep -qF 'nft delete table inet sabo_egress' "$STUB_LOG" && [ ! -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-remove"
+else
+  bad "setup-egress-nft-remove rc=$setup_rc"; cat "$TMP/egressnftrm.err" "$STUB_LOG"
+fi
+# 11. No tooling (auto-detect, stub-less PATH): die64 naming the requirement.
+setup_rc=0
+env -i PATH="$TMP/bin:/usr/bin:/bin" STUB_LOG="$STUB_LOG" STUB_UID=0 /usr/bin/bash "$SETUP_SCRIPT" --egress >"$TMP/egressnone.out" 2>"$TMP/egressnone.err" || setup_rc=$?
+if [ "$setup_rc" -eq 64 ] && grep -qiF 'no egress firewall tooling' "$TMP/egressnone.err"; then
+  ok "setup-egress-no-tooling-die64"
+else
+  bad "setup-egress-no-tooling-die64 rc=$setup_rc"; cat "$TMP/egressnone.err"
+fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
