@@ -2452,6 +2452,39 @@ else
 fi
 rm -rf "$SVC/node_modules" "$SVC/innocuous.txt"
 svc_clean_ticket t-e1junksecret
+cat >"$TMP/stub-commit-pushfail.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+printf 'agent work\n' >agent-work.txt
+git add agent-work.txt
+git commit -qm "agent self commit" >/dev/null 2>&1 || exit 9
+mv "__BARE__" "__BARE__.away" || exit 9
+exit 0
+EOF
+sed -i "s|__BARE__|$TMP/github/org/svc-a.git|g" "$TMP/stub-commit-pushfail.sh"
+chmod +x "$TMP/stub-commit-pushfail.sh"
+svc_clean_ticket t-noglpush
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-commit-pushfail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-noglpush --dir "$SVC" --task-class build -- "v1s2fix nogl run1 push fails" >/dev/null 2>"$TMP/v1s2-ngp1.err" || _sb_rc=$?
+_ngp_first="$_sb_rc"
+mv "$TMP/github/org/svc-a.git.away" "$TMP/github/org/svc-a.git" 2>/dev/null || true
+: >"$STUB_LOG"; _sb_rc=0
+PATH="$TMP/noglbin:/usr/bin:/bin" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-noglpush --dir "$SVC" --task-class build -- "v1s2fix nogl run2 clean-ahead" >/dev/null 2>"$TMP/v1s2-ngp2.err" || _sb_rc=$?
+_ngp_mid_rc="$_sb_rc"
+_ngp_tip1="$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify -q refs/heads/opencode/t-noglpush 2>/dev/null || true)"
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-noglpush --dir "$SVC" --task-class build -- "v1s2fix nogl run3 pushes" >/dev/null 2>"$TMP/v1s2-ngp3.err" || _sb_rc=$?
+if [ "$_ngp_first" -eq 23 ] && [ "$_ngp_mid_rc" -eq 24 ] && [ "$_sb_rc" -eq 0 ] && [ -z "$_ngp_tip1" ] \
+    && [ "$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse refs/heads/opencode/t-noglpush 2>/dev/null)" = "$(git -C "$SVC" rev-parse refs/heads/opencode/t-noglpush 2>/dev/null)" ]; then
+  echo "ok: v1s2-clean-ahead-gitleaks-absent-rc24-then-pushes"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 noglpush first=$_ngp_first (want 23) mid=$_ngp_mid_rc (want 24) final=$_sb_rc (want 0) err1:"; cat "$TMP/v1s2-ngp1.err"; echo "err2:"; cat "$TMP/v1s2-ngp2.err"; echo "err3:"; cat "$TMP/v1s2-ngp3.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-noglpush
 # (v1-s2) C2 push guarantee: agent self-commit lands scanned on origin;
 # planted secret in agent commit blocks; push-failure rerun pushes.
 cat >"$TMP/stub-commit-self.sh" <<'EOF'
@@ -2635,6 +2668,93 @@ else
 fi
 rm -f "$SVC/.env"
 svc_clean_ticket t-e1secret
+# (v1-s2-fix) MUST 1: gitleaks-only secret in junk-blocked tree -> NO patch
+# (patch scan now invokes gitleaks --no-git version-defensively; the fake
+# gitleaks refuses plain-file sources without --no-git like the real one).
+mkdir -p "$TMP/glfake"
+cat >"$TMP/glfake/gitleaks" <<'EOF'
+#!/usr/bin/env bash
+printf 'gitleaks %s\n' "$*" >>"${GL_LOG:?missing GL_LOG}"
+case "$*" in
+  *"--help"*) echo "usage: detect [--source] [--no-git] [--redact]"; exit 0 ;;
+esac
+_src=""; _prev=""
+for _a in "$@"; do [ "$_prev" = "--source" ] && _src="$_a"; _prev="$_a"; done
+if [ -n "$_src" ] && grep -qF "GLMARKER-SECRET" "$_src" 2>/dev/null; then
+  case "$*" in
+    *"--no-git"*) exit 1 ;;
+    *) echo "Not a directory" >&2; exit 0 ;;
+  esac
+fi
+exit 0
+EOF
+chmod +x "$TMP/glfake/gitleaks"
+cat >"$TMP/stub-junkgl.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+mkdir -p node_modules
+printf 'junk\n' >node_modules/junk.txt
+printf 'GLMARKER-SECRET payload line\n' >innocuous.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-junkgl.sh"
+svc_clean_ticket t-e1junkgl
+: >"$STUB_LOG"; : >"$TMP/gl.log"; _sb_rc=0
+GL_LOG="$TMP/gl.log" PATH="$TMP/glfake:$PATH" OPENCODE_BIN="$TMP/stub-junkgl.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1junkgl --dir "$SVC" --task-class build -- "v1s2fix gitleaks-only secret in junk tree" >/dev/null 2>"$TMP/v1s2-e1gl.err" || _sb_rc=$?
+_patch3="$TMP/state/runs/svc-a__t-e1junkgl/blocked-commit.patch"
+if [ "$_sb_rc" -eq 1 ] && [ ! -e "$_patch3" ] && [ -e "$SVC/node_modules/junk.txt" ] && [ -e "$SVC/innocuous.txt" ] \
+    && grep -qF -- "--no-git" "$TMP/gl.log" && grep -qF -- "--source" "$TMP/gl.log"; then
+  echo "ok: v1s2-e1-gitleaks-only-secret-no-patch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-gl rc=$_sb_rc (want 1) patch_exists=$([ -e "$_patch3" ] && echo yes || echo no) gl_log:"; cat "$TMP/gl.log" 2>/dev/null; echo "err:"; cat "$TMP/v1s2-e1gl.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$SVC/node_modules" "$SVC/innocuous.txt"
+svc_clean_ticket t-e1junkgl
+# (v1-s2-fix) MUST 1b: gitleaks absent at patch-scan time -> credential
+# block (no patch, quarantine preserved), never a silent save.
+svc_clean_ticket t-e1junkng
+mkdir -p "$TMP/noglbin"
+: >"$STUB_LOG"; _sb_rc=0
+PATH="$TMP/noglbin:/usr/bin:/bin" OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1junkng --dir "$SVC" --task-class build -- "v1s2fix junk no gitleaks" >/dev/null 2>"$TMP/v1s2-e1ng.err" || _sb_rc=$?
+_patch4="$TMP/state/runs/svc-a__t-e1junkng/blocked-commit.patch"
+if [ "$_sb_rc" -eq 1 ] && [ ! -e "$_patch4" ] && [ -e "$SVC/node_modules/pkg/index.js" ]; then
+  echo "ok: v1s2-e1-gitleaks-absent-no-patch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-nogl rc=$_sb_rc (want 1) patch_exists=$([ -e "$_patch4" ] && echo yes || echo no) err:"; cat "$TMP/v1s2-e1ng.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$SVC/node_modules"
+svc_clean_ticket t-e1junkng
+# (v1-s2-fix) MUST 2: ls-remote failure at clean-ahead verify -> controlled
+# rc23 (outcome row + restore), never a raw rc128 abort from set -e.
+cat >"$TMP/stub-sabotage-origin.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git remote set-url origin /tmp/definitely-missing-bare-xyz >/dev/null 2>&1 || true
+exit 0
+EOF
+chmod +x "$TMP/stub-sabotage-origin.sh"
+svc_clean_ticket t-lsremote
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-commit-pushfail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-lsremote --dir "$SVC" --task-class build -- "v1s2fix lsremote run1 push fails" >/dev/null 2>"$TMP/v1s2-lsr1.err" || _sb_rc=$?
+_lsr_first="$_sb_rc"
+mv "$TMP/github/org/svc-a.git.away" "$TMP/github/org/svc-a.git" 2>/dev/null || true
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-sabotage-origin.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-lsremote --dir "$SVC" --task-class build -- "v1s2fix lsremote run2 unreachable" >/dev/null 2>"$TMP/v1s2-lsr2.err" || _sb_rc=$?
+git -C "$SVC" remote set-url origin "$TMP/github/org/svc-a.git"
+_lsr_row="$(awk -F'\t' -v t="t-lsremote" '$3==t {r=$6} END {print r}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+if [ "$_lsr_first" -eq 23 ] && [ "$_sb_rc" -eq 23 ] && [ "$_lsr_row" = "23" ] \
+    && [ "$(git -C "$SVC" branch --show-current)" = "main" ]; then
+  echo "ok: v1s2-lsremote-failure-controlled-rc23"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 lsremote first=$_lsr_first (want 23) second=$_sb_rc (want 23) row_rc=$_lsr_row err1:"; cat "$TMP/v1s2-lsr1.err"; echo "err2:"; cat "$TMP/v1s2-lsr2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-lsremote
+git -C "$SVC" push -q origin --delete opencode/t-lsremote >/dev/null 2>&1 || true
+git -C "$SVC" fetch -q origin 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
 : >"$STUB_LOG"

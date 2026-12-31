@@ -601,7 +601,7 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
     echo "scripted-commit: FAIL: HEAD sha unreadable in $dir (ticket ${ticket:-?})" >&2
     return 24
   fi
-  remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" # authoritative (SHOULD 1 fix round)
+  remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" || true # authoritative; failure -> empty -> push attempt surfaces rc23 fail-closed
   if [ -n "$remote_tip" ] && [ "$remote_tip" = "$sha" ]; then
     echo "scripted-commit: no unpushed commits on $expected (ticket ${ticket:-?}); nothing to push" >&2
     return 10

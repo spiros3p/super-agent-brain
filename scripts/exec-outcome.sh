@@ -247,8 +247,8 @@ fi
 return 0
 }
 
-remote_branch_sha() { # <branch>: authoritative remote tip via ls-remote (empty on failure)
-  git -C "$REAL_DIR" ls-remote origin "refs/heads/$1" 2>/dev/null | awk 'NR==1{print $1}'
+remote_branch_sha() { # <branch>: authoritative remote tip via ls-remote (empty on ANY failure; never trips caller set -e -- empty = mismatch fail-closed)
+  git -C "$REAL_DIR" ls-remote origin "refs/heads/$1" 2>/dev/null | awk 'NR==1{print $1}' || true
 }
 
 # run_scripted_commit: scripted stage/scan/commit/push invocation (globals: rc _scripted_exit _credential_blocked)
@@ -485,7 +485,14 @@ if [ -n "$_restored_dirty" ]; then
     _gl="$(command -v gitleaks 2>/dev/null || true)"
     if [ "$_patch_clean" -eq 1 ]; then
       if [ -n "$_gl" ]; then
-        "$_gl" detect --source "$_patch_tmp" >/dev/null 2>&1 || _patch_clean=0
+        # Version-defensive --no-git (mirrors scripted-commit.sh): without
+        # it, gitleaks treats a plain patch FILE as a directory source,
+        # errors "Not a directory", scans 0 bytes, exits 0 (no-op scan).
+        _gl_help="$("$_gl" detect --help 2>&1 || true)"; _gl_flags=""
+        case "$_gl_help" in *"--no-git"*) _gl_flags="$_gl_flags --no-git" ;; esac
+        case "$_gl_help" in *"--redact"*) _gl_flags="$_gl_flags --redact" ;; esac
+        # shellcheck disable=SC2086 # intentional word-split: fixed flag list
+        "$_gl" detect --source "$_patch_tmp" $_gl_flags >/dev/null 2>&1 || _patch_clean=0
       else
         _patch_clean=0
       fi
