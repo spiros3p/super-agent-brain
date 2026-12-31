@@ -613,7 +613,7 @@ FIX="$TMP/fix-sandbox"; make_fixture "$FIX" match
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^WARN[[:space:]]+sandbox-user[[:space:]]+unset' "$TMP/out"; then ok "sandbox-unset-warn"; else bad "sandbox-unset-warn"; cat "$TMP/out"; fi
 printf '# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_MODEL_PROXY=1\n' >>"$FIX/scripts/workspace.conf"
-mkdir -p "$FIX/.opencode-exec-sessions"
+mkdir -p "$FIX/.opencode-exec-sessions"; chmod 2770 "$FIX/.opencode-exec-sessions"
 export FAKE_SANDBOX_USER="sabo-exec"
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^PASS[[:space:]]+sandbox-user' "$TMP/out" && grep -qE '^PASS[[:space:]]+sandbox-drop-probe' "$TMP/out" && grep -qE '^PASS[[:space:]]+sandbox-runtime-root' "$TMP/out" && grep -qE '^PASS[[:space:]]+sandbox-proxy-required' "$TMP/out"; then ok "sandbox-user-probe-runtime-pass"; else bad "sandbox-user-probe-runtime-pass"; cat "$TMP/out"; fi
@@ -627,6 +627,10 @@ run_doctor "$BIN_OK" "$FIX"
 eq "sandbox-missing-exit" "$rc" "1"
 if grep -qE '^FAIL[[:space:]]+sandbox-user' "$TMP/out"; then ok "sandbox-missing-fail"; else bad "sandbox-missing-fail"; cat "$TMP/out"; fi
 printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$FIX/scripts/workspace.conf"
+mkdir -p "$FIX/.opencode-exec-sessions"; chmod 750 "$FIX/.opencode-exec-sessions"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^FAIL[[:space:]]+sandbox-runtime-root' "$TMP/out"; then ok "sandbox-runtime-root-mode-fail"; else bad "sandbox-runtime-root-mode-fail"; cat "$TMP/out"; fi
+chmod 2770 "$FIX/.opencode-exec-sessions"
 export FAKE_SETPRIV_FAIL=1
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^FAIL[[:space:]]+sandbox-drop-probe' "$TMP/out"; then ok "sandbox-probe-fail"; else bad "sandbox-probe-fail"; cat "$TMP/out"; fi

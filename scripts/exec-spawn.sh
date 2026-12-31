@@ -76,8 +76,12 @@ validate_sandbox_user() { # P2-6a entry validation: EXEC_SANDBOX_USER nonempty r
     echo "opencode-exec: FAIL: cannot verify sudo setpriv drop to $EXEC_SANDBOX_USER (uid $EXEC_SANDBOX_UID, probe output '$_sb_probe'); run scripts/exec-user-setup.sh and grant passwordless sudo for setpriv; refusing fail-closed" >&2
     exit 64
   fi
-  if [ ! -d "${EXEC_RUNTIME_ROOT:-}" ] || [ ! -x "${EXEC_RUNTIME_ROOT:-}" ]; then
-    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '${EXEC_RUNTIME_ROOT:-}' does not exist or is not traversable; run scripts/exec-user-setup.sh to create it; refusing fail-closed" >&2
+  if [ ! -d "${EXEC_RUNTIME_ROOT:-}" ]; then
+    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '${EXEC_RUNTIME_ROOT:-}' does not exist; run scripts/exec-user-setup.sh to create it; refusing fail-closed" >&2
+    exit 64
+  fi
+  if [ ! -x "$EXEC_RUNTIME_ROOT" ] || [ ! -w "$EXEC_RUNTIME_ROOT" ]; then
+    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '$EXEC_RUNTIME_ROOT' is not traversable/writable by the invoker (sabo-exec supplementary group not active in this shell?); activate with 'sg sabo-exec' or re-login after scripts/exec-user-setup.sh; refusing fail-closed" >&2
     exit 64
   fi
 }
@@ -193,7 +197,12 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 if [ "$_sandbox_on" -eq 1 ]; then
   chmod 700 "$STATE"
-  chmod 2770 "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
+  # data/opencode + its log subdir pre-created group-writable BEFORE the
+  # chown below: invoker-side auth symlink/dummy writes into
+  # data/opencode and child log writes + invoker sweep mktemp/mv in log/
+  # must both work cross-uid (P2-6b fix; mkdir above made them 0755).
+  mkdir -p "$MODEL_STATE/data/opencode/log"
+  chmod 2770 "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache" "$MODEL_STATE/data/opencode" "$MODEL_STATE/data/opencode/log"
   # Hand the fresh trio to the sandbox user (still symlink-free: real
   # auth symlink/dummy is created below, after the chown, so chown -R
   # can never follow it to the real auth file).

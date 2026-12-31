@@ -2032,6 +2032,8 @@ cat >"$TMP/stub-sandbox.sh" <<'EOF'
 #!/usr/bin/env bash
 _log="$XDG_DATA_HOME/stub-sandbox.log"
 printf 'uid=%s sentinel=%s gh_token_present=%s config=%s\n' "$(id -u)" "${SABO_TEST_SENTINEL:-absent}" "${GH_TOKEN:+yes}" "${OPENCODE_CONFIG_CONTENT:-absent}" >>"$_log"
+if [ -r "$XDG_DATA_HOME/opencode/auth.json" ]; then echo "auth_readable=yes" >>"$_log"; else echo "auth_readable=no" >>"$_log"; fi
+if printf 'child log line\n' >"$XDG_DATA_HOME/opencode/log/child.log" 2>/dev/null; then echo "log_write=yes" >>"$_log"; else echo "log_write=no" >>"$_log"; fi
 exit 0
 EOF
 chmod +x "$TMP/stub-sandbox.sh"
@@ -2039,6 +2041,74 @@ cp "$TMP/auth.json" "$TMP/p26b-auth.bak"
 printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
 printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
 rm -rf "$TMP/.opencode-exec-sessions"
+# (p26b-fix) Runtime-root access gate: mode 000 root (no traversable/
+# writable access for the invoker) -> die64 naming group activation.
+cp "$TMP/scripts/workspace.conf" "$TMP/p26b2-conf.bak"
+cp "$TMP/auth.json" "$TMP/p26b2-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
+mkdir -p "$TMP/.opencode-exec-sessions"; chmod 000 "$TMP/.opencode-exec-sessions"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbxacc >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-sbxacc --dir "$SVC" --task-class build -- "p26b runtime access check" >/dev/null 2>"$TMP/p26b-sbxacc.err" || _sb_rc=$?
+chmod 700 "$TMP/.opencode-exec-sessions" 2>/dev/null || true
+rm -rf "$TMP/.opencode-exec-sessions"
+cp "$TMP/p26b2-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/p26b2-auth.bak" "$TMP/auth.json"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbxacc >/dev/null 2>&1 || true
+if [ "$_sb_rc" -eq 64 ] && grep -qF "sg sabo-exec" "$TMP/p26b-sbxacc.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p26b-runtime-root-no-access-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p26b runtime-access rc=$_sb_rc (want 64) err:"; cat "$TMP/p26b-sbxacc.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# (p26b-fix) Cross-uid layout (BEST-EFFORT GATED): runs only when the
+# sabo-exec user exists, passwordless sudo works, and sg is available;
+# otherwise an explicit skip line (no PASS/FAIL increment).
+if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/dev/null 2>&1; then
+  _sb_uid="$(id -u sabo-exec)"; _sb_gid="$(id -g sabo-exec)"
+  _xrt="$TMP/rt-cross"
+  chmod 755 "$TMP" # mktemp dirs are 0700: the dropped uid must traverse to reach the stub
+  mkdir -p "$_xrt"
+  sudo -n chown "$_sb_uid:$_sb_gid" "$_xrt" && sudo -n chmod 2770 "$_xrt"
+  cp "$TMP/scripts/workspace.conf" "$TMP/p26b3-conf.bak"
+  cp "$TMP/auth.json" "$TMP/p26b3-auth.bak"
+  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_RUNTIME_ROOT=%s\n' "$_xrt" >>"$TMP/scripts/workspace.conf"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
+  _sb_rc=0
+  sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-sandbox.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
+  _xlog="$_xrt/sessions/svc-a__build/data/stub-sandbox.log"
+  _xauth="$_xrt/sessions/svc-a__build/data/opencode/auth.json"
+  _xlogdir="$_xrt/sessions/svc-a__build/data/opencode/log"
+  _xmode="$(sudo -n stat -c %a "$_xlogdir" 2>/dev/null || true)"
+  _xsweep=""
+  sg sabo-exec -c "touch $_xlogdir/.sweep-test && rm -f $_xlogdir/.sweep-test" 2>/dev/null && _xsweep="yes"
+  _xlog_content="$(sudo -n cat "$_xlog" 2>/dev/null || true)"
+  if [ "$_sb_rc" -eq 0 ] \
+      && printf '%s' "$_xlog_content" | grep -qF "uid=$_sb_uid " \
+      && printf '%s' "$_xlog_content" | grep -qF "sentinel=absent" \
+      && printf '%s' "$_xlog_content" | grep -qF "auth_readable=yes" \
+      && printf '%s' "$_xlog_content" | grep -qF "log_write=yes" \
+      && sudo -n test -f "$_xauth" && ! sudo -n test -L "$_xauth" \
+      && [ "$_xmode" = "2770" ] && [ "$_xsweep" = "yes" ] \
+      && [ ! -e "$TMP/state/runs/svc-a__t-sbxcross/proxy.pid" ]; then
+    echo "ok: p26b-cross-uid-layout"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: p26b cross-uid rc=$_sb_rc logmode=$_xmode sweep=$_xsweep log:[$_xlog_content] err:"; cat "$TMP/p26b-cross.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  cp "$TMP/p26b3-conf.bak" "$TMP/scripts/workspace.conf"
+  cp "$TMP/p26b3-auth.bak" "$TMP/auth.json"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
+  sudo -n rm -rf "$_xrt" 2>/dev/null || rm -rf "$_xrt" 2>/dev/null || true
+else
+  echo "SKIP: p26b-cross-uid-layout (sabo-exec user / passwordless sudo / sg unavailable)"
+fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
 : >"$STUB_LOG"
