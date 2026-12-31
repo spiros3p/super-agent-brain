@@ -141,6 +141,7 @@ eq "rerun-exit" "$rc" "0"
 if cmp -s "$FIX/web-app/.opencode-scope.json" <(printf 'custom-scope\n'); then ok "scope-never-overwrite"; else bad "scope-never-overwrite"; fi
 has "scope-existing-note" "$TMP/out" "leaving untouched"
 if cmp -s "$CONF.bak" <(printf 'OLDCONF=1\n'); then ok "bak-content-old"; else bad "bak-content-old"; fi
+has "clobber-warning" "$TMP/err" "WARNING: overwriting existing workspace.conf"
 has_line "conf-regenerated" "$CONF" "api-service|FILL"
 
 # 4. Idempotent: third run byte-identical conf/.gitignore, no dup lines,

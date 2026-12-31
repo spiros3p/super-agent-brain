@@ -19,7 +19,7 @@ Answer first: owner keeps production, secrets, DNS/CDN, server root access. Agen
 - **GitHub agent token** (optional dedicated machine user): store in `~/.config/<workspace-slug>/gh-agent.env` (`chmod 600`) with `GH_TOKEN=...`; invoke via `scripts/gh-agent.sh`.
 - Agent token scope: minimum classic set `{repo}` (+`workflow` only when pushing `.github/workflows` changes); never `admin*`, `*org*`, or `delete_repo`. Verify with `scripts/doctor.sh --network` (writes the token-scope snapshot `dispatch-guard.sh` enforces; fresh FAIL blocks all lanes).
 - The `protect-main` branch ruleset is owner-run only (agent token lacks admin by design); `scripts/init.sh` prints the one-time `gh api` command — never run it with the agent token.
-- **Harness provider credentials**: store in `~/.local/share/opencode/auth.json` (`chmod 600`); read by `scripts/dsh-orchestrator.sh`, `scripts/opencode-exec.sh`, `scripts/quota-meter.sh`, `scripts/digest.sh`. Never print or commit.
+- **Harness provider credentials**: store in `~/.local/share/opencode/auth.json` (`chmod 600`); read by `scripts/dsh-orchestrator.sh`, `scripts/opencode-exec.sh`, `scripts/quota-meter.sh`. Never print or commit.
 - **Production read-only access** (when granted): read-only, scoped; orchestrator-only custody, store separately from executor-accessible files; inventory record scope + rotation date. Build, designer, tester get zero production credentials (dev/staging only).
 - **Notification / webhook credentials** (optional): store in `~/.config/<workspace-slug>/agent.env` (`chmod 600`) for `NOTIFY_WEBHOOK_URL` / `NOTIFY_TOKEN`. For Windmill notify, set script-scoped `WM_NOTIFY_TOKEN` in `~/.config/<workspace-slug>/windmill.env` (`chmod 600`); never use broad `WM_AGENT_TOKEN` for notification runs.
 - **Secret registry keyfile** (when the registry is encrypted at rest): operator-created at `~/.config/<workspace-slug>/registry.key` (`chmod 600`, e.g. `openssl rand -hex 32`); `scripts/secret-registry.sh` never creates it silently and dies 64 without it in encrypted mode — migrate with `scripts/secret-registry.sh encrypt`, rotate with `rekey --keyfile <new-keyfile>`.
@@ -56,7 +56,7 @@ Repos without live dev deploy stay `L1` (propose PRs only; human merges).
 - `dev` = repo default/integration branch: agent pipeline merges; Pages previews (noindex); CMS publish branch during development. At launch flip to `production` as recorded delegated content exception.
 - PRs target `dev`; `scripts/pr-merge.sh` always refuses `production` base (owner merges production PRs directly).
 - Pipeline: build -> tester -> review -> merge. Keep designer/tester roles local-only; `scripts/pr-create.sh --role designer|tester|build` stamps `- Role:`, enforces `.opencode-scope.json` scope. Keep previews noindex.
-- Freeze forks at template commit for v1 (stamp in fork ADR-lite). Find ops details in `docs/OPS_PACK.md`; find remaining docs in `templates/`.
+- Freeze forks at template commit for v1 (stamp in fork ADR-lite). Find ops details in `templates/`.
 
 ### Dev flow (`L2-dev`)
 
@@ -91,7 +91,7 @@ Repos without live dev deploy stay `L1` (propose PRs only; human merges).
 
 - Dev: revert merge commit via new PR; merge; redeploy dev.
 - Prod: open revert PR to `production`; owner merges; redeploy prod. Never force-push production branch.
-- Record every rollback in `RISK-LOG.md`. Find per-layer rollback (Pages, Worker, CMS content, DB, DNS) in `docs/OPS_PACK.md`.
+- Record every rollback in `RISK-LOG.md`. Find per-layer rollback (Pages, Worker, CMS content, DB, DNS) in `templates/`.
 
 ## Comms & ticket index
 

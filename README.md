@@ -6,7 +6,7 @@
 
 Self-hosted multi-repo agent orchestration with deterministic guardrails, a Markdown brain, and swappable model harnesses.
 
-Project-agnostic, plug-and-play **multi-repository platform orchestrator workspace**. Run one coordinating agent ("the orchestrator") across all platform repos — frontend, backend, mobile, CMS, workers, infrastructure — backed by persistent markdown knowledge base ("the brain"), swappable harnesses/models, deterministic shell/Python guardrails, bundled skills. Positioning/ICP/non-goals: `docs/PRODUCT.md`.
+Project-agnostic, plug-and-play **multi-repository platform orchestrator workspace**. Run one coordinating agent ("the orchestrator") across all platform repos — frontend, backend, mobile, CMS, workers, infrastructure — backed by persistent markdown knowledge base ("the brain"), swappable harnesses/models, deterministic shell/Python guardrails, bundled skills.
 
 ## Core Architecture
 
@@ -56,15 +56,15 @@ All skills ship in `.agents/skills/`; purpose = frontmatter `description`/`Use w
 
 ## Directory Map
 
-Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, `docs/` (`OPS_PACK.md` fork ops; governor loop in `ORCHESTRATOR.md` §Governor loop), `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
+Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, governor loop in `ORCHESTRATOR.md` §Governor loop, `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
 
 ## Verifying the Workspace (Offline Test Suite)
 
-Zero API keys or network calls: `bash scripts/run-tests.sh`. Suite list (generated, single home): `scripts/README.md` §Offline suites (generated).
+Zero API keys or network calls: `bash scripts/run-tests.sh`. Suite list (manually maintained single home, mirrors `run-tests.sh` discovery): `scripts/README.md` §Offline suites.
 
 ## Website Product Line
 
-Small client sites in forked repos. Single homes: stack/fork model `DECISIONS/ADR-010-website-product-line.md`; roles/lifecycle `DECISIONS/ADR-011-website-roles-and-lifecycle.md`; procedure `.agents/skills/project-lifecycle/SKILL.md`; ops `docs/OPS_PACK.md`; scaffolds `templates/`. Gate: `AGENTS.md` §Website forks (gate).
+Small client sites in forked repos. Single homes: stack/fork model `DECISIONS/ADR-010-website-product-line.md`; roles/lifecycle `DECISIONS/ADR-011-website-roles-and-lifecycle.md`; procedure `.agents/skills/project-lifecycle/SKILL.md`; scaffolds `templates/`. Gate: `AGENTS.md` §Website forks (gate).
 
 ## Governing Principles
 
@@ -82,16 +82,16 @@ Every claim above maps to evidence path below, or marked `roadmap` — no bare c
 | Deterministic guardrails in `scripts/`; offline suite, zero keys/network | `scripts/README.md`; `scripts/run-tests.sh` |
 | Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md` step 4; `scripts/main-dir.sh` |
 | Front door `sabo doctor|demo|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/demo.test.sh`, `scripts/init.test.sh` |
-| Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md`; `scripts/check-residue.sh`; doctor `placeholders` (`roadmap`: no full setup-completeness checker) |
-| Bundled skills ship in `.agents/skills/` | `.agents/skills/`; `.agents/SKILL_SOURCES.md`; `scripts/check-skills-drift.sh` (U15, default-disabled) |
+| Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md`; doctor `placeholders` (`roadmap`: no full setup-completeness checker) |
+| Bundled skills ship in `.agents/skills/` | `.agents/skills/`; `.agents/SKILL_SOURCES.md` |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |
 | Attention economy act/speak rules | `ORCHESTRATOR.md` §The attention constitution (`roadmap`: policy doc, no automated guard) |
 | Orchestrator direct-action allowlist (closed); dispatch = executor only | `ORCHESTRATOR.md` §Hard boundary; `scripts/orchestrator-governor.sh` |
 | Pre-dispatch gate, never bypass | `ORCHESTRATOR.md` §Mandatory dispatch preflight; `scripts/dispatch-guard.sh` |
 | PRs = interface; production merges human-only | `scripts/pr-merge.sh` refuses `production` base; `REVIEW.md` |
 | Website fork stage gates (no scaffold before approved spec/roadmap) | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md` (`roadmap`: documented gate, no automated fork-gate checker) |
-| License AGPL-3.0-only + commercial | `LICENSE`; `COMMERCIAL.md`; `DECISIONS/ADR-014-license-agpl-commercial.md` (ADR-012 superseded) |
+| License AGPL-3.0-only + commercial | `LICENSE`; `DECISIONS/ADR-014-license-agpl-commercial.md` (ADR-012 superseded) |
 
 ## License
 
-AGPL-3.0-only + commercial — see `LICENSE` and `COMMERCIAL.md`. Community edition under AGPL-3.0-only; commercial license by separate agreement, no pricing published. v0.1.0 was released under MITNC-1.0 and remains so (`DECISIONS/ADR-014-license-agpl-commercial.md`).
+AGPL-3.0-only + commercial — see `LICENSE`. Community edition under AGPL-3.0-only; commercial license by separate agreement, no pricing published. v0.1.0 was released under MITNC-1.0 and remains so (`DECISIONS/ADR-014-license-agpl-commercial.md`).

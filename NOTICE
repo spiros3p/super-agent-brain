@@ -1,7 +1,7 @@
 Copyright (c) 2026 SABO Contributors
 SPDX-License-Identifier: AGPL-3.0-only
 
-Full license text: `LICENSE` (GNU Affero General Public License v3). Commercial licensing by separate agreement: see `COMMERCIAL.md` (dual license; decision record `DECISIONS/ADR-014-license-agpl-commercial.md`).
+Full license text: `LICENSE` (GNU Affero General Public License v3). Commercial licensing by separate agreement (dual license; decision record `DECISIONS/ADR-014-license-agpl-commercial.md`).
 
 ## Vendored skills attribution
 
