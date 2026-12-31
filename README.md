@@ -60,7 +60,7 @@ Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md`
 
 ## Verifying the Workspace (Offline Test Suite)
 
-Zero API keys or network calls: `bash scripts/run-tests.sh`. Suite list (generated, single home): `scripts/README.md` §Offline suites (generated).
+Zero API keys or network calls: `bash scripts/run-tests.sh`. Suite list (manually maintained single home, mirrors `run-tests.sh` discovery): `scripts/README.md` §Offline suites.
 
 ## Website Product Line
 

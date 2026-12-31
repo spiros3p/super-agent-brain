@@ -77,12 +77,12 @@
 | `role-scope.test.sh` | Offline tests for `role-scope.sh` (roles, scope config, offenders, verdict ledger) |
 | `check-adr-refs.test.sh` | Offline test: fail stale ADR-0xx refs, verify referenced ADR files exist |
 
-## Offline suites (generated)
+## Offline suites
 
 Suite list mirrors `run-tests.sh` glob discovery; update rows when adding/removing suites.
 
 
-<!-- BEGIN GENERATED SUITES -->
+<!-- BEGIN SUITES -->
 | Suite | Purpose |
 |---|---|
 | `scripts/check-model-routing.sh` | Validate model routing files for both seats. |
@@ -124,8 +124,8 @@ Suite list mirrors `run-tests.sh` glob discovery; update rows when adding/removi
 | `scripts/ticket-lib.test.sh` | Offline tests for scripts/ticket_lib.py notify-token handling. |
 | `scripts/tickets-remind.test.sh` | Offline tests for scripts/tickets_remind.py: unsent->open transition, one 24h reminder (idempotent), 72h stale transition, answered/closed tickets get nothing. |
 | `scripts/token-scope-check.test.sh` | Offline tests for scripts/token-scope-check.sh: stub gh via TOKEN_SCOPE_GH_BIN only (no network, no real gh). |
-<!-- END GENERATED SUITES -->
+<!-- END SUITES -->
 
 ## Running the offline test suite
 
-Run `bash scripts/run-tests.sh` (discovery + generated suite table: §Offline suites (generated) above). Per-suite direct commands: same table + script header.
+Run `bash scripts/run-tests.sh` (discovery + suite table: §Offline suites above). Per-suite direct commands: same table + script header.

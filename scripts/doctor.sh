@@ -5,8 +5,8 @@
 # and unfilled template markers in root brain docs
 # (placeholders: instantiated workspace FAILs, template clone WARNs;
 # audit-p0 A2). Markers = bracketed FILL plus '(populate during SETUP.md:'
-# guidance lines (guidance counts as unfilled only here; the standalone residue
-# lint R4 stays FILL-only, guidance is lint-clean template state).
+# guidance lines (guidance counts as unfilled only here; doctor's own
+# placeholder lint stays FILL-only, guidance is lint-clean template state).
 # INIT.md excluded entirely (human-owned; owner fills it). Instantiated
 # iff slug differs from template 'super-agent-brain' or any uncommented
 # service line in workspace.conf; shipped template conf = NOT instantiated.
