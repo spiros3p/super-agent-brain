@@ -248,29 +248,29 @@ run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via con
   fi
   case "$_vto_sec" in '') _vto_sec="900" ;; *[!0-9]*) printf 'verify=blocked verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=0\n' >>"$STATE/last-run.txt" || true; echo "opencode-exec: FAIL: EXEC_VERIFY_TIMEOUT_SEC must be a non-negative integer or 0 (got: $_vto_sec) in platform conf; verifying blocked fail-closed" >&2; return 1 ;; esac
   : >>"$_log" 2>/dev/null || true; chmod 600 "$_log" 2>/dev/null || true
-  _raw="$(mktemp "$STATE/.verify-raw.XXXXXX" 2>/dev/null || true)"
-  if [ -z "$_raw" ] || [ ! -f "$_raw" ]; then printf 'verify=blocked verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=0\n' >>"$STATE/last-run.txt" || true; echo "opencode-exec: FAIL: cannot create verify raw-output temp file in $STATE; refusing to run verify (ticket $TICKET)" >&2; return 1; fi
   while [ "$_turn" -le 2 ]; do
+    _raw="$(mktemp "$STATE/.verify-raw.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$_raw" ] || [ ! -f "$_raw" ]; then printf 'verify=blocked verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=%s\n' "$_turn" >>"$STATE/last-run.txt" || true; echo "opencode-exec: FAIL: cannot create verify raw-output temp file in $STATE; refusing to run verify (ticket $TICKET)" >&2; return 1; fi
     printf '\n=== verify turn %s (%s) ===\n' "$_turn" "$_vc" | secret_redact_all >>"$_log" 2>/dev/null || true
     : >"$_raw"
     _vrc=0
     _vto=(); command -v timeout >/dev/null 2>&1 && [ "$_vto_sec" != "0" ] && _vto=(timeout --signal=TERM --kill-after=30s "${_vto_sec}s")
     if [ -n "${REPO_LOCK_FD:-}" ]; then
-      # Close wrapper repo-lock fd for verify (spawn arms do same; fd probes assert no inheritance).
       (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") {REPO_LOCK_FD}>&- >"$_raw" 2>&1 || _vrc=$?
     else
       (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >"$_raw" 2>&1 || _vrc=$?
     fi
-    # Redact BEFORE log/repair-tail (raw may echo registered secrets); redaction failure blocks fail-closed.
-    if ! ( secret_redact_all <"$_raw" >>"$_log" ) 2>/dev/null; then # SUBSHELL: redact die64 must not abort the wrapper (MUST fix)
+    # Redact BEFORE log/repair-tail; subshell contains redact die64 (failure = blocked rc24 path, never mid-finalize abort).
+    if ! ( secret_redact_all <"$_raw" >>"$_log" ) 2>/dev/null; then
       printf 'verify=blocked verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" 2>/dev/null || printf 'verify=blocked verify_turns=%s\n' "$_turn" >>"$STATE/last-run.txt" || true
       rm -f "$_raw"
       echo "opencode-exec: FAIL: verify output redaction failed (turn $_turn, ticket $TICKET); refusing to persist or feed unredacted output; gate blocked" >&2
       TASK="$_orig_task"
       return 1
     fi
+    rm -f "$_raw" 2>/dev/null || true # consumed by redaction; never lingers into repair spawns
     if [ "$_vrc" -eq 0 ]; then
-      rm -f "$_raw"; printf 'verify=pass verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
+      printf 'verify=pass verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
       echo "opencode-exec: verify passed (turn $_turn, log $_log) for ticket $TICKET" >&2; TASK="$_orig_task"; return 0
     fi
     if [ "$_turn" -ge 2 ]; then
@@ -285,7 +285,7 @@ $_tail"
     # shellcheck disable=SC2034 # consumed by spawn_executor on respawn (cleared: approval already consumed this dispatch)
     OWNER_CONFIRMATION=""
     _turn=$((_turn + 1))
-    start_model_proxy # fresh proxy+token+dummy auth per turn (spawn end stops it; stale cfg port would be dead)
+    if ! start_model_proxy; then _gate_msg="repair proxy restart failed for ticket $TICKET; gate blocked"; break; fi # return-based: failure blocks rc24, never die64 mid-finalize
     build_spawn_args
     spawn_executor || true
     if [ "$rc" -ne 0 ]; then

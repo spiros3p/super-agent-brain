@@ -163,10 +163,10 @@ if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
   case "$_proxy_provider" in
     opencode-go) _proxy_upstream="https://opencode.ai/zen/go/v1" ;;
     nvidia) _proxy_upstream="https://integrate.api.nvidia.com/v1" ;;
-    *) die "EXEC_MODEL_PROXY=1 but no upstream base mapped for model provider '$_proxy_provider' (MODEL=$MODEL); refusing fail-closed" ;;
+    *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but no upstream base mapped for model provider '$_proxy_provider' (MODEL=$MODEL); refusing fail-closed" >&2; return 1 ;;
   esac
-  [ -f "$ROOT/scripts/model-proxy.py" ] || die "EXEC_MODEL_PROXY=1 but $ROOT/scripts/model-proxy.py is missing; refusing fail-closed"
-  command -v python3 >/dev/null 2>&1 || die "EXEC_MODEL_PROXY=1 but python3 not found on PATH (model proxy requires it); refusing fail-closed"
+  [ -f "$ROOT/scripts/model-proxy.py" ] || { echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but $ROOT/scripts/model-proxy.py is missing; refusing fail-closed" >&2; return 1; }
+  command -v python3 >/dev/null 2>&1 || { echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but python3 not found on PATH (model proxy requires it); refusing fail-closed" >&2; return 1; }
   _proxy_port_file="$STATE/proxy.port"; _proxy_token_file="$STATE/proxy.token"
   stop_model_proxy || true # stale-clear any previous attempt's runtime files
   nohup python3 "$ROOT/scripts/model-proxy.py" --port-file "$_proxy_port_file" --token-file "$_proxy_token_file" --upstream-base "$_proxy_upstream" --auth-file "$AUTH_FILE" --provider "$_proxy_provider" --parent-pid $$ >/dev/null 2>"$STATE/proxy.log" &
@@ -175,19 +175,18 @@ if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
   _proxy_wait=0
   while [ ! -s "$_proxy_port_file" ] || [ ! -s "$_proxy_token_file" ]; do
     if ! kill -0 "$_proxy_pid" 2>/dev/null || [ "$(awk '{print $3}' "/proc/$_proxy_pid/stat" 2>/dev/null || true)" = "Z" ]; then
-      die "model proxy died during startup (pid $_proxy_pid, see $STATE/proxy.log); refusing fail-closed"
+      echo "opencode-exec: FAIL: model proxy died during startup (pid $_proxy_pid, see $STATE/proxy.log); refusing fail-closed" >&2; return 1
     fi
     _proxy_wait=$((_proxy_wait + 1))
     if [ "$_proxy_wait" -gt 50 ]; then
-      echo "opencode-exec: FAIL: model proxy did not come up within ~5s (see $STATE/proxy.log); refusing fail-closed" >&2
       kill "$_proxy_pid" 2>/dev/null || true
-      die "model proxy startup failed; refusing dispatch (EXEC_MODEL_PROXY=1)"
+      echo "opencode-exec: FAIL: model proxy did not come up within ~5s (see $STATE/proxy.log); refusing fail-closed" >&2; return 1
     fi
     sleep 0.1
   done
   _proxy_port="$(cat "$_proxy_port_file")"; _proxy_token="$(cat "$_proxy_token_file")"
-  case "$_proxy_port" in ''|*[!0-9]*) die "model proxy wrote an invalid port file; refusing fail-closed" ;; esac
-  case "$_proxy_token" in ''|*[!0-9a-f]*) die "model proxy wrote an invalid token file; refusing fail-closed" ;; esac
+  case "$_proxy_port" in ''|*[!0-9]*) echo "opencode-exec: FAIL: model proxy wrote an invalid port file; refusing fail-closed" >&2; return 1 ;; esac
+  case "$_proxy_token" in ''|*[!0-9a-f]*) echo "opencode-exec: FAIL: model proxy wrote an invalid token file; refusing fail-closed" >&2; return 1 ;; esac
   rm -f "$MODEL_STATE/data/opencode/auth.json"
   printf '{"%s":{"type":"api","key":"%s"}}' "$_proxy_provider" "$_proxy_token" >"$MODEL_STATE/data/opencode/auth.json"
   if [ "$_sandbox_on" -eq 1 ]; then chmod 644 "$MODEL_STATE/data/opencode/auth.json"; else chmod 600 "$MODEL_STATE/data/opencode/auth.json"; fi
@@ -305,7 +304,7 @@ ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # opencode-go's https://opencode.ai/zen/go/v1 is INFERRED from the
 # binary's '/zen/go/v1/usage' string -- verify live before enabling
 # EXEC_MODEL_PROXY in production (gated OFF by default contains it).
-start_model_proxy
+start_model_proxy || die "model proxy startup failed; refusing dispatch (EXEC_MODEL_PROXY=1)"
 # Session-creation marker (R3; skipped entirely for review lanes,
 # P2-2 ephemeral: no persistent role dir to mark): read pre-spawn, written post-spawn
 # only on the generated-id path (SESSION_ID empty) and only when the
