@@ -69,7 +69,9 @@ gates are scored on real-task PR outcomes, not audit ratings.
   (`i18n-localization`, `project-lifecycle`,
   `project-agent-skills-onboard`, `project-skill-picker`). Fix dead
   links in `README.md`, `AGENTS.md`, `CHECKS.md`, `SETUP.md`,
-  `scripts/README.md`; remove the digest cron entry. Suite green gate.
+  `scripts/README.md`, and this file (`epics/v1/PLAN.md` source refs
+  repoint to the v0.9.0 tag / archived-audit note, since step 1
+  deletes `IDEAS/raw/`); remove the digest cron entry. Suite green gate.
 - **2. Work-loss bundle.** C2 push guarantee: save HEAD pre-spawn;
   agent-moved HEAD → `reset --soft` + normal scan/commit path;
   clean-but-ahead → range scan + push; success requires remote
@@ -94,18 +96,21 @@ gates are scored on real-task PR outcomes, not audit ratings.
   ticket closes. E3: delete `stuck-detect.sh` → consecutive failures
   per repo+ticket stop at 3, reset on success/manual retry. F19 test
   determinism: sandbox cases skip when passwordless escalation
-  unavailable (stub-validation coverage remains); root/gitleaks env
-  normalization with explicit SKIP.
+  unavailable — stub-based sudo/setpriv validation tests cover those
+  cases instead; root-run/gitleaks env normalization with explicit
+  SKIP lines where the capability is absent.
 - **5. Ops fixes.** F06 quota `curl --connect-timeout 5 --max-time 20`
-  + snapshot refresh outside the pump singleton lock (or under
-  timeout). E6 pin opencode v2: FIRST verify the exact package name
+  + snapshot refresh OUTSIDE the pump singleton lock (full stop —
+  network under the lock remains a stall risk up to any timeout).
+  E6 pin opencode v2: FIRST verify the exact package name
   from the package's own tooling/docs before writing any pin as fact
   (if unverifiable offline, the step stays "verify package name
   first"); doctor checks `opencode run --help` lists `--standalone`.
   F26: add `*KEY=` assignment-name rule to the secret scanner.
 - **6. GATE 1 diagnostic (no go/no-go).** 5 real tasks / 2 real repos
-  (private GitHub remotes fine; names chosen at this step's briefing,
-  placeholders until then). Correct-PR checklist: verify passes at
+  (private GitHub remotes fine; repos/tasks owner-chosen at step
+  start — placeholders until then; no gated owner briefing at this
+  step, briefings gate only 8a/8b/8c). Correct-PR checklist: verify passes at
   exact PR head SHA + remote SHA == local + PR opened + diff in task
   scope + no manual git repair. Owner judges; record tokens/minutes/
   human touches; review-mechanic failures counted separately (≥2 of 5
@@ -141,11 +146,15 @@ gates are scored on real-task PR outcomes, not audit ratings.
   result line `verify=/review=/pushed=/pr=`, never bare `done`.
   Requirements: F16 one repo identity (`git-common-dir` + `pwd -P`)
   for locks/queue keys/ledgers; F18 compare-and-set status + start
-  journal; F23 zero test seams/binary overrides on production paths;
+  journal; repo-busy = queue wait (a task whose repo lock is held
+  WAITS/retries its slot, never fails-blocked); F23 zero test
+  seams/binary overrides on production paths;
   F24 `init` replaced (one-shot conf migration); quota
-  timeout/no-lock network kept; NO concurrency cap in code (per-repo
+  refresh outside any lock (no network under lock); NO concurrency cap in code (per-repo
   lock sole limit). The black-box suite from steps 2–8 must pass
-  against the runner BEFORE wave-3 Bash deletion (`repo-queue`,
+  against the runner BEFORE wave-3 Bash deletion, which happens
+  AFTER parity as follow-up PR(s) within step 9 — not bundled into
+  the runner-landing PR (`repo-queue`,
   `queue-pump`, `pump-*`, `queue-supervisor`, `dispatch-guard`,
   `dispatch-rules`, `ledger-lib`, `exec-*`, `opencode-exec.sh`,
   `pr-create`/`pr-gate`/`pr-merge`, `init.sh`).
@@ -160,9 +169,9 @@ gates are scored on real-task PR outcomes, not audit ratings.
 | F02 | HIGH | Agent-committed work neither scanned nor pushed, yet exit 0; failed push never retried | 2 |
 | F03 | HIGH | Normal scaffold refused (build/dist/coverage segments, secrets*/credential* names, 50-file/5,000-line limits) | 2 |
 | F04 | HIGH | Refused commit leaves checkout dirty, blocks every other ticket in the repo | 2 |
-| F05 | HIGH | Brief risk lint wrong both ways (`rm -r --force /` LOW; `rm -rf ./dist` HIGH) | 7 (scaffold-refusal half in 2) |
+| F05 | HIGH | Brief risk lint wrong both ways (`rm -r --force /` LOW; `rm -rf ./dist` HIGH) | 8a (brief-lint deleted) |
 | F06 | HIGH | Quota curl no timeout, under pump singleton lock — hang stalls queue silently | 5 |
-| F07 | HIGH | Every transient executor error blocks ticket permanently; `-fallback` never auto-tried; "repo busy" blocks not waits | 2, 7 |
+| F07 | HIGH | Every transient executor error blocks ticket permanently; `-fallback` never auto-tried; "repo busy" blocks not waits | 7 (retry/fallback E4 half), 9 (busy-wait half) |
 | F08 | HIGH | No total cap; agent background processes survive run; review session dirs never deleted | 4 |
 | F09 | HIGH | Stage latency hours: 2h cron, one lane per ticket, no chaining, batch waits slowest repo | 9 |
 | F10 | HIGH | Rejected review ends as `done`; findings never sent back to build | 7 |
@@ -181,7 +190,7 @@ gates are scored on real-task PR outcomes, not audit ratings.
 | F23 | — | Ungated env seams in production paths | 9 (no seams in runner) |
 | F24 | — | `init` rewrites tracked conf from stale template | 9 (replaced; clobber-warning rider steps 1–8) |
 | F25 | — | Repo without a remote cannot run | 7 (PF5 local-only) |
-| F26 | — | conf-lib fail-open; gh 100-file cap; proxy all-methods; secret lint misses `*KEY=`; `gh-agent.sh` owner-capable; temp leak; SIGPIPE ≥64KB paths | 5 (`*KEY=` rule), 8a/8b (deletions) |
+| F26 | — | conf-lib fail-open; gh 100-file cap; proxy all-methods; secret lint misses `*KEY=`; `gh-agent.sh` owner-capable; temp leak; SIGPIPE ≥64KB paths | 5 (`*KEY=` rule), 8a/8b (deletions), 9 (gh-cap/pr-gate components deleted in wave 3) |
 | F27 | — | Crash leftovers sit in a stash until a human acts; nothing resumes | 7 |
 
 Design debt (both audits, not gated per-finding): ~17k lines of
