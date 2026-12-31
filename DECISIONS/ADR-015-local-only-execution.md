@@ -13,4 +13,3 @@
 ## Addendum 2026-12-31 (sonnet-audit-2 P2-2)
 
 Decision 3's persistence gains one carve-out (C2) — `review`/`review-fallback` lanes are **ephemeral per-run**, not persistent per (repo × review): fresh `review-sessions/` dir + fresh session id + fresh DB per dispatch, no session-created marker, `--session-id` refused on review lanes, last-run note `session=ephemeral`. Rationale (C2 acceptance): two review tickets/commits must never share a session — a persistent review session lets earlier-ticket context (and any prompt-injection residue in it) bleed into later verdicts on unrelated heads; the head-bound marker mitigates staleness but cannot prove independence. Non-review persistence is unchanged (build/designer/tester/planning keep Decision 3 per-(repo × role) sessions, created/continued notes, delete-role-dir reset). As-run evidence (ADR-016/S3) is unaffected: pre-max 0 on the fresh DB slices the whole DB by the run window.
-

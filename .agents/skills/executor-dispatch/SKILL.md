@@ -138,7 +138,12 @@ description: >
    output with exactly
    `SABO_RESULT status=approved head=<40hex>` or
    `SABO_RESULT status=rejected head=<40hex>` as the LAST non-empty line
-   (nothing after it; head = that exact 40-hex HEAD from the brief) — `scripts/opencode-exec.sh`
+   (nothing after it; head = that exact 40-hex HEAD from the brief),
+   preceded immediately by the SABO_FILES block (`SABO_FILES <n>` +
+   exactly n `SABO_FILE <repo-relative-path>` lines for the diff the
+   brief carries; wrapper set-validates it against the recorded-base
+   diff at outcome-write, files-missing/files-count/files-mismatch →
+   unverified rc1) — `scripts/opencode-exec.sh`
    tees capture to `review-output.txt` and refuses to record an outcome
    (FAIL, rc 1) on missing/malformed/mismatched marker, records
    `rejected` (rc 0 + WARN, merge refused) on a rejected verdict. Reviewer: external

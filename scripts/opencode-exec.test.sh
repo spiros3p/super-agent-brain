@@ -54,6 +54,23 @@ printf '# OWNER_CONFIRM_USER=test-owner\n' >>"$TMP/scripts/workspace.conf"
 # Also records child-env seams (S1): GH_TOKEN presence + OPENCODE_CONFIG_CONTENT.
 cat >"$TMP/stub-opencode.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
 printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
 printf 'env lane=%s role=%s agent=%s\n' "${OPENCODE_LANE:-}" "${OPENCODE_ROLE:-}" "${OPENCODE_AGENT:-}" >>"${STUB_LOG:?missing STUB_LOG}"
 if [ -n "${GH_TOKEN:-}" ]; then printf 'env_gh_token=present\n' >>"${STUB_LOG:?missing STUB_LOG}"; else printf 'env_gh_token=absent\n' >>"${STUB_LOG:?missing STUB_LOG}"; fi
@@ -83,6 +100,7 @@ fi
 # non-empty line, head = current HEAD); other lanes print no marker.
 case "${OPENCODE_LANE:-}" in
   review|review-fallback)
+    _sabo_emit_files
     printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD 2>/dev/null)" ;;
 esac
 exit 0
@@ -2187,13 +2205,49 @@ git -C "$SVC" branch -D opencode/t-s1-linkdir >/dev/null 2>&1 || true
 # marker rc0 and writes no capture. All lanes write dispatch-outcomes.
 cat >"$TMP/stub-s2-approved.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
 printf 'review findings text\n'
+_sabo_emit_files
 printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
 cat >"$TMP/stub-s2-rejected.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
 printf 'review findings text\n'
+_sabo_emit_files
 printf 'SABO_RESULT status=rejected head=%s\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
@@ -2215,11 +2269,47 @@ exit 0
 EOF
 cat >"$TMP/stub-s2-blank.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
+_sabo_emit_files
 printf 'SABO_RESULT status=approved head=%s\n\n\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
 cat >"$TMP/stub-s2-crlf.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
+_sabo_emit_files
 printf 'SABO_RESULT status=approved head=%s\r\n\r\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
@@ -2334,12 +2424,109 @@ else
   echo "NOT OK: s2-crlf rc=$s2_rc outcome=[$(s2_outcome t-s2-crlf)] stderr:"; cat "$TMP/t-s2-crlf.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" branch -D opencode/t-s2-crlf >/dev/null 2>&1 || true
+# (c3) SABO_FILES structured verdict (sonnet-audit-2 P2-3): marker-only
+# output -> files-missing; header count mismatch / duplicate paths ->
+# files-count; declared path outside the computed diff set ->
+# files-mismatch; rejected+invalid block -> unverified (not rejected).
+# Fixture ticket branches have an empty diff vs origin/main, so any
+# declared path mismatches and SABO_FILES 0 is the valid block (the
+# adapted default stubs above cover the valid path).
+cat >"$TMP/stub-c3-missing.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'review findings text\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+cat >"$TMP/stub-c3-count.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SABO_FILES 2\n'
+printf 'SABO_FILE file.txt\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+cat >"$TMP/stub-c3-dup.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SABO_FILES 2\n'
+printf 'SABO_FILE file.txt\n'
+printf 'SABO_FILE file.txt\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+cat >"$TMP/stub-c3-mismatch.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SABO_FILES 1\n'
+printf 'SABO_FILE no/such/path.txt\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+cat >"$TMP/stub-c3-rejbad.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SABO_FILES 1\n'
+printf 'SABO_FILE no/such/path.txt\n'
+printf 'SABO_RESULT status=rejected head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+chmod +x "$TMP/stub-c3-missing.sh" "$TMP/stub-c3-count.sh" "$TMP/stub-c3-dup.sh" "$TMP/stub-c3-mismatch.sh" "$TMP/stub-c3-rejbad.sh"
+s2_run stub-c3-missing.sh t-c3-missing
+if [ "$s2_rc" -eq 1 ] && [ "$(s2_outcome t-c3-missing)" = "unverified" ] && [ "$(s2_class t-c3-missing)" = "files-missing" ] \
+    && grep -qF "FAIL: review verdict marker files-missing" "$TMP/t-c3-missing.err"; then
+  echo "ok: c3-marker-only-files-missing-rc1"; PASS=$((PASS+1))
+else
+  echo "NOT OK: c3-missing rc=$s2_rc outcome=[$(s2_outcome t-c3-missing)] class=[$(s2_class t-c3-missing)] stderr:"; cat "$TMP/t-c3-missing.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-c3-missing >/dev/null 2>&1 || true
+s2_run stub-c3-count.sh t-c3-count
+if [ "$s2_rc" -eq 1 ] && [ "$(s2_outcome t-c3-count)" = "unverified" ] && [ "$(s2_class t-c3-count)" = "files-count" ]; then
+  echo "ok: c3-count-mismatch-files-count-rc1"; PASS=$((PASS+1))
+else
+  echo "NOT OK: c3-count rc=$s2_rc outcome=[$(s2_outcome t-c3-count)] class=[$(s2_class t-c3-count)] stderr:"; cat "$TMP/t-c3-count.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-c3-count >/dev/null 2>&1 || true
+s2_run stub-c3-dup.sh t-c3-dup
+if [ "$s2_rc" -eq 1 ] && [ "$(s2_outcome t-c3-dup)" = "unverified" ] && [ "$(s2_class t-c3-dup)" = "files-count" ]; then
+  echo "ok: c3-duplicate-paths-files-count-rc1"; PASS=$((PASS+1))
+else
+  echo "NOT OK: c3-dup rc=$s2_rc outcome=[$(s2_outcome t-c3-dup)] class=[$(s2_class t-c3-dup)] stderr:"; cat "$TMP/t-c3-dup.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-c3-dup >/dev/null 2>&1 || true
+s2_run stub-c3-mismatch.sh t-c3-mismatch
+if [ "$s2_rc" -eq 1 ] && [ "$(s2_outcome t-c3-mismatch)" = "unverified" ] && [ "$(s2_class t-c3-mismatch)" = "files-mismatch" ]; then
+  echo "ok: c3-extra-path-files-mismatch-rc1"; PASS=$((PASS+1))
+else
+  echo "NOT OK: c3-mismatch rc=$s2_rc outcome=[$(s2_outcome t-c3-mismatch)] class=[$(s2_class t-c3-mismatch)] stderr:"; cat "$TMP/t-c3-mismatch.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-c3-mismatch >/dev/null 2>&1 || true
+s2_run stub-c3-rejbad.sh t-c3-rejbad
+if [ "$s2_rc" -eq 1 ] && [ "$(s2_outcome t-c3-rejbad)" = "unverified" ] && [ "$(s2_class t-c3-rejbad)" = "files-mismatch" ]; then
+  echo "ok: c3-rejected-invalid-block-unverified-rc1"; PASS=$((PASS+1))
+else
+  echo "NOT OK: c3-rejbad rc=$s2_rc outcome=[$(s2_outcome t-c3-rejbad)] class=[$(s2_class t-c3-rejbad)] stderr:"; cat "$TMP/t-c3-rejbad.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" branch -D opencode/t-c3-rejbad >/dev/null 2>&1 || true
 # Capture pipeline closes lock FDs for BOTH stages: PATH-shimmed tee and
 # stub opencode each record /proc/self/fd symlink targets; neither may
 # point at a repo lockfile (orphaned tee must not wedge locks).
 cat >"$TMP/stub-s2-fdprobe.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
 for _ofd in /proc/self/fd/*; do printf '%s\n' "$(readlink "$_ofd" 2>/dev/null || true)" >>"${OPENCODE_FD_LOG:?missing OPENCODE_FD_LOG}"; done
+_sabo_emit_files
 printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
 exit 0
 EOF
@@ -2843,6 +3030,23 @@ git -C "$SVC" branch -D opencode/t-s2fence-notrust >/dev/null 2>&1 || true
 # sidecar verdict unknown (honest default, never a crash).
 cat >"$TMP/stub-s3-asrun-db.sh" <<'EOF'
 #!/usr/bin/env bash
+_sabo_emit_files() {
+  local _b="" _mb="" _st="" _p1="" _p2="" _d=()
+  _b="$(git config --get "branch.$(git branch --show-current 2>/dev/null).opencodeBase" 2>/dev/null || true)"
+  [ -n "$_b" ] || _b="main"
+  if git rev-parse --verify -q "origin/$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "origin/$_b" HEAD 2>/dev/null || true)"
+  elif git rev-parse --verify -q "$_b^{commit}" >/dev/null 2>&1; then _mb="$(git merge-base "$_b" HEAD 2>/dev/null || true)"; fi
+  if [ -n "$_mb" ]; then
+    while IFS= read -r -d '' _st; do
+      case "$_st" in
+        R*|C*) IFS= read -r -d '' _p1; IFS= read -r -d '' _p2; _d+=("$_p2") ;;
+        *) IFS= read -r -d '' _p1; _d+=("$_p1") ;;
+      esac
+    done < <(git diff --name-status -z --find-renames "$_mb" HEAD 2>/dev/null)
+  fi
+  printf 'SABO_FILES %s\n' "${#_d[@]}"
+  if [ "${#_d[@]}" -gt 0 ]; then printf 'SABO_FILE %s\n' "${_d[@]}" | LC_ALL=C sort; fi
+}
 printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
 _sess=""; _prev=""
 for _a in "$@"; do [ "$_prev" = "--session" ] && _sess="$_a"; _prev="$_a"; done
@@ -2864,6 +3068,7 @@ con.execute("INSERT INTO session_message VALUES ('msg_0002',?,'message',2,?,?,?)
             (os.environ["CHECK_STUB_SESSION"], now, now, json.dumps(mine)))
 con.commit(); con.close()
 PY
+_sabo_emit_files
 printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
 exit 0
 EOF

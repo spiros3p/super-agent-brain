@@ -107,16 +107,25 @@ End with:
 - `Scope: in-scope` or `Scope: out-of-scope (<N>)` when a spec was given.
 - `Lean: -<N> lines possible.` when lean findings exist.
 - `Not checked:` one line, if something mattered and you could not check it.
+- Immediately before the final line, the structured files block
+  (machine-read, wrapper-validated against the actual diff): a
+  `SABO_FILES <n>` line, then exactly n `SABO_FILE <path>` lines, one
+  per file in the reviewed diff (repo-relative paths, any order; the
+  set must match the diff exactly — renames/copies count by
+  destination, deletions included).
 - Final line of every review output, exactly (nothing after it):
   `SABO_RESULT status=approved|rejected head=<40hex>` — use `approved`
   only when the verdict is ship, else `rejected`; `head` is the exact
   reviewed HEAD (40 hex) the brief supplies. Wrapper-enforced: a
-  missing, malformed, non-final, or head-mismatched marker records no
-  review outcome and fails the dispatch.
+  missing, malformed, non-final, or head-mismatched marker, or a
+  missing/invalid/mismatched SABO_FILES block, records an unverified
+  outcome (files-missing/files-count/files-mismatch) and fails the
+  dispatch.
 
 Nothing found: `Spec:` (when a spec was given), `What this change does:`,
 then `Looks good. Ship.`, `Out of scope: none`, `Regressions: none`,
-`Scope: in-scope`, one line on what you checked, and the final
+`Scope: in-scope`, one line on what you checked, the SABO_FILES block
+(n = diff files reviewed), and the final
 `SABO_RESULT status=approved head=<40hex>` line.
 
 Lists findings, changes no code.
