@@ -153,12 +153,15 @@ egress_install_iptables() { # <uid>: shadow-swap install (P2-7 fix): build an un
   egress_build_step "$_build" iptables -A "$_build" -m owner --uid-owner "$_uid" -j DROP
   # Swap point: build chain shadows any older jump below it (drop always active from here on).
   egress_run iptables -I OUTPUT 1 -j "$_build"
-  # Delete jumps to the other two names (re-probed now).
+  # Delete jumps to the other two names (re-probed now; while-loop per
+  # name: duplicate jumps from manual/prior failed states must all go,
+  # or the later -X dies "chain still referenced").
   for _other in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do
     [ "$_other" = "$_build" ] && continue
-    if iptables -C OUTPUT -j "$_other" >/dev/null 2>&1; then
+    while iptables -C OUTPUT -j "$_other" >/dev/null 2>&1; do
       egress_run iptables -D OUTPUT -j "$_other"
-    fi
+      if [ "$DRY_RUN" -eq 1 ]; then break; fi
+    done
   done
   # Flush+delete the other two chains when present.
   for _other in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do

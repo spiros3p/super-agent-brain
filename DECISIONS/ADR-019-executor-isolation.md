@@ -1,6 +1,6 @@
 # ADR-019 - Executor isolation spike: options for hostile-agent-resistant evidence
 
-**Status**: proposed (spike, sonnet-audit phase 1 — implementation NOT authorized by this ADR)
+**Status**: accepted (option A implemented in sonnet-audit-2 — P2-5 proxy, P2-6a provisioning/validation, P2-6b drop seam, P2-7 egress; option C deferred per phase-2 adjudication)
 **Date**: 2026-12-30
 **Related**: ADR-005, ADR-009, ADR-015, ADR-016, ADR-017, audit `IDEAS/raw/2026-12-30-sonnet5.6-sabo-audit-v0.7.0.md §Security and safety S1` + Appendix A4/A6, `epics/sonnet-audit/PLAN.md` Spike S1
 
@@ -20,3 +20,8 @@
 **Recommendation (phased, for owner decision in phase 2)**: **C first** — smallest infra, closes merge-gate forgery for GitHub repos, composes with the S6 ruleset gate; **then A** — closes local ledger/key access for the single-host topology; **B only if** multi-tenant or untrusted-repo demand appears; **D deferred**. Egress is deny-by-default per option (the S3 egress half and S5 sandbox limit ride whichever option is chosen; review-lane web-deny from S7 stays regardless).
 
 **Consequences** (acceptance for the phase-2 epic, whichever option is chosen): a hostile-agent test — build agent attempts ledger write, provider-key read, and fake approval — must fail (audit Appendix A4 repro becomes the acceptance fixture, plus A6 `S1` row); ADR-009 zero-worktree compatibility stated per option (A/C keep it; B/D keep it via bind-mount/ephemeral checkout); ADR-015 local-only disposition stated per option (A/C preserve it; B/D amend it); ADR-017 approval compat stated per option (approvals verify host-side in A/B/D, GitHub-side in C). Until a phase-2 epic lands a chosen option, **S1 remains open**: the honest current claim is mistake-guard only. Status stays Proposed until the owner picks a deployment model and the phase-2 epic scopes it.
+
+## Implementation note (2026-12-31, sonnet-audit-2)
+
+Option A landed (steps P2-5..P2-7): separate `sabo-exec` uid provisioning (`scripts/exec-user-setup.sh`, idempotent, state trees excluded from group migration), entry validation + doctor checks (P2-6a), setpriv drop with `env -i` allowlist sanitization and runtime-root model-state layout (P2-6b), owner-side key-injecting proxy `scripts/model-proxy.py` gated by `EXEC_MODEL_PROXY` (P2-5, empirical baseURL-override proof for opencode-go + nvidia), and per-user egress firewall gated by `EXEC_EGRESS_FIREWALL` (P2-7: iptables shadow-swap / nft single-transaction provisioning, fail-closed presence validation). Egress is stub-validated only (no live iptables/nft in the dev container) — validate syntax/efficacy on a real host before enabling in production; the proxy's opencode-go upstream base was inferred from a binary string, also to be live-verified. Hostile A4 fixture results (exec suite, cross-uid gated case): dropped child ledger-write denied, real-auth read denied, gh identity not the owner (no token in env), model call through the local proxy succeeds; egress-denied sub-case auto-runs only where rules are present (skipped in the dev container). Option C (GitHub-anchored evidence) remains deferred per the phase-2 adjudication; options B/D unchanged from the spike.
+

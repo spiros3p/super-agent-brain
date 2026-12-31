@@ -101,3 +101,5 @@ for owner review at the final PR (nothing merges without owner).
 
 S1 option C anchor (after A), B/D, S5, P1–P3, M1–M4, U2–U6 (parked rows
 unchanged). C4 col13 head_sha ledger column (follow-up IDEA if needed).
+
+Status: P2-1..P2-7 landed (PRs #136 hooks+identity, #137 ephemeral review, #138 SABO_FILES verdict, #139 builder-model log, #140 proxy, #141 provisioning, #142 drop seam, #143 egress+hostile fixture), F1 promoted 0.9.0; GLM whole-epic final review pending at promotion; stacked PR to epic/sonnet-audit left for owner merge/tag.

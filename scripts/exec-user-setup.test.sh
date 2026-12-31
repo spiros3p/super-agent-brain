@@ -310,6 +310,18 @@ if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
 else
   bad "setup-egress-reinstall-canonical-state rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
 fi
+# 6b2. Duplicate canonical jumps (manual/prior failed state): install's
+# other-jump deletion loops until none remain, else -X would die64.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+printf '%s\n%s\n' "SABO-EGRESS" "SABO-EGRESS" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egressdup --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical \
+    && [ "$(grep -cE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG")" -ge 2 ]; then
+  ok "setup-egress-duplicate-jumps-removed"
+else
+  bad "setup-egress-duplicate-jumps-removed rc=$setup_rc"; cat "$TMP/egressdup.out" "$TMP/egressdup.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
 # 6c. Recovery from shadow-only state (NEW jumped, no canonical).
 ipt_reset
 ipt_seed_chain SABO-EGRESS-NEW

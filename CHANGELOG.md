@@ -4,6 +4,21 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.9.0] - 2026-12-31
+
+### Added
+
+- Executor isolation option A (sonnet-audit-2 P2-5/P2-6/P2-7, S1-A): `sabo-exec` separate-uid drop for spawned children (`setpriv`, privileged form when target uid differs), `env -i` allowlist sanitization, model state split into the group-writable runtime root (`EXEC_RUNTIME_ROOT`) away from owner-only ledgers, idempotent provisioning via `scripts/exec-user-setup.sh` (state trees excluded from group migration), doctor sandbox checks. Sandbox off (default) = byte-identical paths/behavior. (PRs #140 proxy, #141 provisioning, #142 drop seam, #143 egress.)
+- Owner-side key-injecting model proxy (P2-5, gated `EXEC_MODEL_PROXY=1`): per-run ephemeral token on 127.0.0.1, real provider key injected owner-side only; required whenever the sandbox drop is on so dropped children never see real keys.
+- Per-user egress firewall (P2-7, gated `EXEC_EGRESS_FIREWALL=1`): iptables shadow-swap / nft single-transaction provisioning via `exec-user-setup.sh --egress`; entry + doctor fail closed when enabled but unprovisioned. Stub-validated only (no live iptables/nft in the dev container) — validate on a real host before enabling in production.
+- Ephemeral per-run review sessions (P2-2, C2): review/review-fallback get a fresh session id + fresh model-state dir per dispatch (no shared review context across tickets/commits); `--session-id` refused on review lanes; ADR-015 addendum carves review lanes out of Decision 3 persistence.
+
+### Changed (breaking, pre-1.0)
+
+- Structured reviewer verdict (P2-3, C3): `SABO_FILES <n>` + n `SABO_FILE` lines immediately before the `SABO_RESULT` marker, validated at outcome-write by exact set equality against the recorded-base diff (`files-missing`/`files-count`/`files-mismatch` evidence classes; legacy marker-only output now unverified).
+- Builder model from the dispatch log (P2-4, C4): merge family check reads the wrapper's run record joined to dispatch-outcomes by PR head; opencode builders have NO footer fallback, footer/log disagreement refuses; dsh builders stay footer-keyed (documented exception).
+- Full env-hook family gated (P2-1, S4): `OWNER_CONFIRM_GH_BIN`/`GH_AGENT_BIN`/`GH_BIN`/`GH_AGENT`/`TOKEN_SCOPE_GH_BIN` honored only under `ROLE_SCOPE_ALLOW_TESTS=1` (production falls straight to sibling `gh-agent.sh`); approval verification additionally requires a distinct bot identity (`gh api user` login != approver, fail-closed).
+
 ## [0.8.0] - 2026-12-30
 
 ### Added
