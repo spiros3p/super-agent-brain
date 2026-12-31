@@ -235,11 +235,11 @@ else
     if [ -n "$_sb_uid2" ] && command -v iptables >/dev/null 2>&1; then
       if iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then
         _sb_lst="$(iptables -S SABO-EGRESS 2>/dev/null || sudo -n iptables -S SABO-EGRESS 2>/dev/null || true)"
-        printf '%s' "$_sb_lst" | grep -qF -- "--uid-owner $_sb_uid2" && _sb_present="yes"
+        printf '%s\n' "$_sb_lst" | grep -qE -- "--uid-owner ${_sb_uid2}([[:space:]]|$).*-j DROP" && _sb_present="yes"
       fi
     elif [ -n "$_sb_uid2" ] && command -v nft >/dev/null 2>&1; then
       _sb_lst="$(nft list table inet sabo_egress 2>/dev/null || sudo -n nft list table inet sabo_egress 2>/dev/null || true)"
-      printf '%s' "$_sb_lst" | grep -qF "skuid $_sb_uid2" && printf '%s' "$_sb_lst" | grep -qw "drop" && _sb_present="yes"
+      printf '%s\n' "$_sb_lst" | grep -qE -- "skuid ${_sb_uid2}([[:space:]]|,|\\)|$).*drop" && _sb_present="yes"
     fi
     if [ "$_sb_present" = "yes" ]; then
       add_check PASS "egress-firewall" "per-user egress rule present for $_sb_user"

@@ -104,7 +104,15 @@ EOF
 #!/usr/bin/env bash
 case "${1:-}" in
   -C) [ "${FAKE_EGRESS_RULE:-0}" = "1" ] ;;
-  -S) [ "${FAKE_EGRESS_RULE:-0}" = "1" ] && { echo "-N SABO-EGRESS"; echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_ID_UID:-99001} -j DROP"; } ;;
+  -S)
+    if [ "${FAKE_EGRESS_SPLIT:-0}" = "1" ]; then
+      echo "-N SABO-EGRESS"
+      echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_ID_UID:-99001} -j RETURN"
+      echo "-A SABO-EGRESS -m owner --uid-owner 999 -j DROP"
+    elif [ "${FAKE_EGRESS_RULE:-0}" = "1" ]; then
+      echo "-N SABO-EGRESS"
+      echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_ID_UID:-99001} -j DROP"
+    fi ;;
   *) exit 1 ;;
 esac
 EOF
@@ -113,7 +121,12 @@ EOF
         cat >"$dir/nft" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  "list table inet sabo_egress") [ "${FAKE_EGRESS_RULE:-0}" = "1" ] && printf 'table inet sabo_egress { chain output { meta skuid %s drop } }\n' "${FAKE_ID_UID:-99001}" ;;
+  "list table inet sabo_egress")
+    if [ "${FAKE_EGRESS_SPLIT:-0}" = "1" ]; then
+      printf 'table inet sabo_egress {\n chain output {\n  meta skuid %s accept\n  meta skuid 999 drop\n }\n}\n' "${FAKE_ID_UID:-99001}"
+    elif [ "${FAKE_EGRESS_RULE:-0}" = "1" ]; then
+      printf 'table inet sabo_egress { chain output { meta skuid %s drop } }\n' "${FAKE_ID_UID:-99001}"
+    fi ;;
   *) exit 1 ;;
 esac
 EOF
@@ -670,6 +683,18 @@ FIX="$TMP/fix-egress-warn"; make_fixture "$FIX" match
 printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$FIX/scripts/workspace.conf"
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^WARN[[:space:]]+egress-firewall' "$TMP/out"; then ok "egress-off-sandbox-warn"; else bad "egress-off-sandbox-warn"; cat "$TMP/out"; fi
+# Split-rule fixtures (P2-7 fix): uid RETURN/accept on one line + other-uid
+# DROP/drop on another must NOT satisfy presence (same-line rule required).
+FIX="$TMP/fix-egress-split-ipt"; make_fixture "$FIX" match
+printf '# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_MODEL_PROXY=1\n# EXEC_EGRESS_FIREWALL=1\n' >>"$FIX/scripts/workspace.conf"
+export FAKE_EGRESS_RULE=1 FAKE_EGRESS_SPLIT=1
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^FAIL[[:space:]]+egress-firewall' "$TMP/out"; then ok "egress-split-iptables-fail"; else bad "egress-split-iptables-fail"; cat "$TMP/out"; fi
+BIN_NOIPT="$TMP/bin-noipt"; make_bin "$BIN_NOIPT" iptables
+run_doctor "$BIN_NOIPT" "$FIX"
+eq "egress-split-nft-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+egress-firewall' "$TMP/out"; then ok "egress-split-nft-fail"; else bad "egress-split-nft-fail"; cat "$TMP/out"; fi
+export FAKE_EGRESS_SPLIT=0
 export FAKE_SETPRIV_FAIL=1
 run_doctor "$BIN_OK" "$FIX"
 if grep -qE '^FAIL[[:space:]]+sandbox-drop-probe' "$TMP/out"; then ok "sandbox-probe-fail"; else bad "sandbox-probe-fail"; cat "$TMP/out"; fi

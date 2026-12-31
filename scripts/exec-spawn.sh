@@ -55,15 +55,16 @@ egress_rule_present() { # rc0 iff the per-user egress rule for EXEC_SANDBOX_USER
     iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || return 1
     _lst="$(iptables -S SABO-EGRESS 2>/dev/null || sudo -n iptables -S SABO-EGRESS 2>/dev/null || true)"
     [ -n "$_lst" ] || return 1
-    printf '%s' "$_lst" | grep -qF -- "--uid-owner $_uid" || return 1
-    printf '%s' "$_lst" | grep -qF -- "-j DROP" || return 1
+    # Same-line rule required (P2-7 fix): ONE -S line must carry both
+    # the bounded --uid-owner <uid> and -j DROP (split RETURN/DROP
+    # rules for other uids must not pass).
+    printf '%s\n' "$_lst" | grep -qE -- "--uid-owner ${_uid}([[:space:]]|$).*-j DROP" || return 1
     return 0
   fi
   if command -v nft >/dev/null 2>&1; then
     _lst="$(nft list table inet sabo_egress 2>/dev/null || sudo -n nft list table inet sabo_egress 2>/dev/null || true)"
     [ -n "$_lst" ] || return 1
-    printf '%s' "$_lst" | grep -qF "skuid $_uid" || return 1
-    printf '%s' "$_lst" | grep -qw "drop" || return 1
+    printf '%s\n' "$_lst" | grep -qE -- "skuid ${_uid}([[:space:]]|,|\\)|$).*drop" || return 1
     return 0
   fi
   return 1

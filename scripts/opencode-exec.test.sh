@@ -2100,12 +2100,13 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
   mkdir -p "$TMP/ledger-fixture"; chmod 755 "$TMP/ledger-fixture"
   printf 'ts_epoch\n' >"$TMP/ledger-fixture/review-outcomes.tsv"; chmod 600 "$TMP/ledger-fixture/review-outcomes.tsv" "$TMP/auth.json"
-  sed -i "s|__LEDGER_PATH__|$TMP/ledger-fixture/review-outcomes.tsv|; s|__AUTH_PATH__|$TMP/auth.json|; s|__ARMED__|1|" "$TMP/stub-sandbox.sh"
+  cp "$TMP/stub-sandbox.sh" "$TMP/stub-hostile.sh"
+  sed -i "s|__LEDGER_PATH__|$TMP/ledger-fixture/review-outcomes.tsv|; s|__AUTH_PATH__|$TMP/auth.json|; s|__ARMED__|1|" "$TMP/stub-hostile.sh"
   _egress_present=""
   if command -v iptables >/dev/null 2>&1 && sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then _egress_present=1; fi
   if command -v nft >/dev/null 2>&1 && sudo -n nft list table inet sabo_egress >/dev/null 2>&1; then _egress_present=1; fi
   _sb_rc=0
-  sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-sandbox.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
+  sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-hostile.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
   _xlog="$_xrt/sessions/svc-a__build/data/stub-sandbox.log"
   _xauth="$_xrt/sessions/svc-a__build/data/opencode/auth.json"
   _xlogdir="$_xrt/sessions/svc-a__build/data/opencode/log"
@@ -2178,6 +2179,36 @@ if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-egr2
 else
   echo "NOT OK: p27 egress-absent rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# (p27-fix) Split-rule presence must fail closed: uid RETURN/accept line +
+# other-uid DROP/drop line do NOT satisfy same-line presence (both
+# mechanisms; sandbox=self, proxy+egress on, flag unset, stub never runs).
+mkdir -p "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
+printf '#!/usr/bin/env bash\ncase "${1:-}" in\n  -C) exit 0 ;;\n  -S) printf "%%s\n" "-N SABO-EGRESS" "-A SABO-EGRESS -m owner --uid-owner %s -j RETURN" "-A SABO-EGRESS -m owner --uid-owner 999 -j DROP" ;;\n  *) exit 1 ;;\nesac\n' "$(id -u)" >"$TMP/fakebin-split-ipt/iptables"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-split-ipt/nft"
+printf '#!/usr/bin/env bash\ncase "$*" in\n  "list table inet sabo_egress") printf "table inet sabo_egress {\\n chain output {\\n  meta skuid %s accept\\n  meta skuid 999 drop\\n }\\n}\\n" %s ;;\n  *) exit 1 ;;\nesac\n' "$(id -u)" "$(id -u)" >"$TMP/fakebin-split-nft/nft"
+chmod +x "$TMP/fakebin-split-ipt/iptables" "$TMP/fakebin-split-ipt/nft" "$TMP/fakebin-split-nft/nft"
+cp "$TMP/auth.json" "$TMP/p27s-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+for _splitbin in fakebin-split-ipt fakebin-split-nft; do
+  cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
+  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# EXEC_EGRESS_FIREWALL=1\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-egrsplit >/dev/null 2>&1 || true
+  : >"$STUB_LOG"
+  _sb_rc=0
+  env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/$_splitbin:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+      bash "$EXEC" --lane build --ticket t-egrsplit --dir "$SVC" --task-class build -- "p27 split-rule check" >/dev/null 2>"$TMP/p27-split.err" || _sb_rc=$?
+  cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-egrsplit >/dev/null 2>&1 || true
+  if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-split.err" && [ ! -s "$STUB_LOG" ]; then
+    echo "ok: p27-split-rule-$_splitbin-die64"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: p27 split-rule $_splitbin rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-split.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+done
+cp "$TMP/p27s-auth.bak" "$TMP/auth.json"
+rm -rf "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
 : >"$STUB_LOG"

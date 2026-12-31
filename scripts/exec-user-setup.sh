@@ -113,19 +113,42 @@ egress_probe_permission() { # <mechanism>: die64 when listing rules is denied (N
   esac
 }
 
-egress_install_iptables() { # <uid>
-  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
-    run iptables -F SABO-EGRESS
-  else
-    run iptables -N SABO-EGRESS
+egress_run() { # <cmd...>: run() with die64 context on failure (install build/swap steps)
+  run "$@" || {
+    echo "exec-user-setup: egress step failed: $* (live rules untouched if failure was before the jump swap / nft apply); refusing" >&2
+    exit 64
+  }
+}
+
+egress_install_iptables() { # <uid>: build SABO-EGRESS-NEW completely, swap jump at OUTPUT 1, retire old chain, rename. Any build failure aborts BEFORE the insert, leaving the old chain/jump untouched (no fail-open window).
+  # Pre-clean a stale NEW chain from an aborted earlier build (never
+  # jumped by construction, except a crash between insert and retire:
+  # removing its jump first restores the still-hooked old chain).
+  if iptables -C OUTPUT -j SABO-EGRESS-NEW >/dev/null 2>&1; then
+    egress_run iptables -D OUTPUT -j SABO-EGRESS-NEW
   fi
-  run iptables -A SABO-EGRESS -o lo -j RETURN
-  run iptables -A SABO-EGRESS -m owner --uid-owner "$1" -j DROP
+  if iptables -L SABO-EGRESS-NEW >/dev/null 2>&1; then
+    egress_run iptables -F SABO-EGRESS-NEW
+    egress_run iptables -X SABO-EGRESS-NEW
+  fi
+  egress_run iptables -N SABO-EGRESS-NEW
+  egress_run iptables -A SABO-EGRESS-NEW -o lo -j RETURN
+  egress_run iptables -A SABO-EGRESS-NEW -m owner --uid-owner "$1" -j DROP
+  # Swap point: NEW shadows OLD from here on (drop always active).
+  egress_run iptables -I OUTPUT 1 -j SABO-EGRESS-NEW
   if iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then
-    if [ "$DRY_RUN" -eq 1 ]; then printf 'plan: OUTPUT jump to SABO-EGRESS already present, skip insert\n'; fi
-  else
-    run iptables -I OUTPUT 1 -j SABO-EGRESS
+    egress_run iptables -D OUTPUT -j SABO-EGRESS
   fi
+  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
+    egress_run iptables -F SABO-EGRESS
+    egress_run iptables -X SABO-EGRESS
+  fi
+  egress_run iptables -E SABO-EGRESS-NEW SABO-EGRESS
+  # Repoint the jump at the final name (a jump inserted under the NEW
+  # name must not dangle after the rename), keeping coverage throughout:
+  # insert final-name jump above, then drop the NEW-name jump.
+  egress_run iptables -I OUTPUT 1 -j SABO-EGRESS
+  egress_run iptables -D OUTPUT -j SABO-EGRESS-NEW
 }
 
 egress_remove_iptables() {
@@ -133,20 +156,41 @@ egress_remove_iptables() {
     run iptables -D OUTPUT -j SABO-EGRESS
     if [ "$DRY_RUN" -eq 1 ]; then break; fi
   done
+  while iptables -C OUTPUT -j SABO-EGRESS-NEW >/dev/null 2>&1; do
+    run iptables -D OUTPUT -j SABO-EGRESS-NEW
+    if [ "$DRY_RUN" -eq 1 ]; then break; fi
+  done
   if iptables -L SABO-EGRESS >/dev/null 2>&1; then
     run iptables -F SABO-EGRESS
     run iptables -X SABO-EGRESS
   fi
+  if iptables -L SABO-EGRESS-NEW >/dev/null 2>&1; then
+    run iptables -F SABO-EGRESS-NEW
+    run iptables -X SABO-EGRESS-NEW
+  fi
 }
 
-egress_install_nft() { # <uid>
-  if nft list table inet sabo_egress >/dev/null 2>&1; then
-    run nft delete table inet sabo_egress
+egress_install_nft() { # <uid>: single-transaction replace from a temp file (check first, then one apply; failure leaves the live table untouched)
+  local _tmp=""
+  _tmp="$(mktemp)" || { echo "exec-user-setup: mktemp failed for nft ruleset file; refusing" >&2; exit 64; }
+  cat >"$_tmp" <<EOF
+table inet sabo_egress
+flush table inet sabo_egress
+add chain inet sabo_egress output { type filter hook output priority 0; policy accept; }
+add rule inet sabo_egress output oifname "lo" accept
+add rule inet sabo_egress output meta skuid $1 drop
+EOF
+  if ! run nft -c -f "$_tmp"; then
+    rm -f "$_tmp"
+    echo "exec-user-setup: nft syntax check failed (nft -c -f); live table untouched; refusing" >&2
+    exit 64
   fi
-  run nft add table inet sabo_egress
-  run nft add chain inet sabo_egress output '{ type filter hook output priority 0; policy accept; }'
-  run nft add rule inet sabo_egress output oifname '"lo"' accept
-  run nft add rule inet sabo_egress output meta skuid "$1" drop
+  if ! run nft -f "$_tmp"; then
+    rm -f "$_tmp"
+    echo "exec-user-setup: nft apply failed (nft -f); transaction aborted, live table untouched; refusing" >&2
+    exit 64
+  fi
+  rm -f "$_tmp"
 }
 
 egress_remove_nft() {

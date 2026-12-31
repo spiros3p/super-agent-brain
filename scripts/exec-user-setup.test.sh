@@ -217,19 +217,22 @@ _state="${FAKE_IPT_STATE:?missing FAKE_IPT_STATE}"
 case "${1:-}" in
   -L)
     if [ "${2:-}" = "OUTPUT" ]; then exit 0; fi
-    [ -f "$_state.chain" ] ;;
-  -N) : >"$_state.chain" ;;
-  -F) [ -f "$_state.chain" ] ;;
-  -X) rm -f "$_state.chain" ;;
-  -A) [ -f "$_state.chain" ] ;;
-  -I) [ -f "$_state.chain" ] && echo jump >>"$_state.jump" ;;
-  -C) [ -s "$_state.jump" ] ;;
-  -D) [ -s "$_state.jump" ] && : >"$_state.jump" ;;
+    [ -f "$_state.$2" ] ;;
+  -N) : >"$_state.$2" ;;
+  -F) [ -f "$_state.$2" ] ;;
+  -X) rm -f "$_state.$2" ;;
+  -A)
+    [ "${FAKE_IPT_FAIL_DROP:-0}" = "1" ] && case "$*" in *DROP*) exit 1 ;; esac
+    [ -f "$_state.$2" ] ;;
+  -I) [ -f "$_state.${5:-}" ] && echo "jump ${5:-}" >>"$_state.jump" ;;
+  -C) grep -qx "jump ${4:-}" "$_state.jump" 2>/dev/null ;;
+  -D) grep -qx "jump ${4:-}" "$_state.jump" 2>/dev/null && sed -i "\|^jump ${4:-}$|d" "$_state.jump" ;;
+  -E) [ -f "$_state.$2" ] && mv "$_state.$2" "$_state.$3" ;;
   -S)
-    [ -f "$_state.chain" ] && {
-      echo "-N SABO-EGRESS"
-      echo "-A SABO-EGRESS -o lo -j RETURN"
-      echo "-A SABO-EGRESS -m owner --uid-owner ${FAKE_SANDBOX_UID:-99001} -j DROP"
+    [ -f "$_state.$2" ] && {
+      echo "-N $2"
+      echo "-A $2 -o lo -j RETURN"
+      echo "-A $2 -m owner --uid-owner ${FAKE_SANDBOX_UID:-99001} -j DROP"
     } ;;
   *) exit 1 ;;
 esac
@@ -241,9 +244,8 @@ _state="${FAKE_NFT_STATE:?missing FAKE_NFT_STATE}"
 case "$*" in
   "list ruleset") exit 0 ;;
   "list table inet sabo_egress") [ -f "$_state.table" ] ;;
-  "add table inet sabo_egress") : >"$_state.table" ;;
-  "add chain inet sabo_egress output "*) [ -f "$_state.table" ] ;;
-  "add rule inet sabo_egress output "*) [ -f "$_state.table" ] ;;
+  "-c -f "*) [ "${FAKE_NFT_FAIL_CHECK:-0}" = "1" ] && exit 1; exit 0 ;;
+  "-f "*) [ "${FAKE_NFT_FAIL_APPLY:-0}" = "1" ] && exit 1; : >"$_state.table" ;;
   "delete table inet sabo_egress") [ -f "$_state.table" ] && rm -f "$_state.table" ;;
   *) exit 1 ;;
 esac
@@ -252,33 +254,60 @@ EOF
 export PATH="$TMP/bin-egress:$PATH"
 export FAKE_IPT_STATE="$TMP/ipt-state" FAKE_NFT_STATE="$TMP/nft-state"
 export STUB_UID=0 STUB_GROUP_EXISTS=1 STUB_USER_EXISTS=1 STUB_GROUPS="tester sabo-exec"
+ipt_reset() { rm -f "$FAKE_IPT_STATE".SABO-EGRESS "$FAKE_IPT_STATE".SABO-EGRESS-NEW "$FAKE_IPT_STATE.jump"; }
 
-# 6. Egress install (iptables): chain flush/create + rules + single jump.
-rm -f "$FAKE_IPT_STATE.chain" "$FAKE_IPT_STATE.jump"
+# 6. Egress install (iptables): build NEW chain, swap jump at OUTPUT 1, rename.
+ipt_reset
 : >"$STUB_LOG"
 SABO_EGRESS_MECHANISM=iptables run_setup egress1 --egress
 if [ "$setup_rc" -eq 0 ] \
-    && grep -qE '^iptables -N SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qF 'iptables -A SABO-EGRESS -o lo -j RETURN' "$STUB_LOG" \
-    && grep -qF 'iptables -A SABO-EGRESS -m owner --uid-owner 99001 -j DROP' "$STUB_LOG" \
-    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS$' "$STUB_LOG"; then
-  ok "setup-egress-iptables-install"
+    && grep -qE '^iptables -N SABO-EGRESS-NEW$' "$STUB_LOG" \
+    && grep -qF 'iptables -A SABO-EGRESS-NEW -o lo -j RETURN' "$STUB_LOG" \
+    && grep -qF 'iptables -A SABO-EGRESS-NEW -m owner --uid-owner 99001 -j DROP' "$STUB_LOG" \
+    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS-NEW$' "$STUB_LOG" \
+    && grep -qE '^iptables -E SABO-EGRESS-NEW SABO-EGRESS$' "$STUB_LOG" \
+    && ! grep -qE '^iptables -(D OUTPUT -j SABO-EGRESS|F SABO-EGRESS|X SABO-EGRESS)$' "$STUB_LOG" \
+    && [ -f "$FAKE_IPT_STATE.SABO-EGRESS" ]; then
+  ok "setup-egress-iptables-install-transactional"
 else
-  bad "setup-egress-iptables-install rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"
+  bad "setup-egress-iptables-install-transactional rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"
 fi
-# 7. Second install: flush/rebuild, no duplicate OUTPUT jump.
+# 7. Second install: builds NEW again, swaps, retires old; exactly one jump survives.
 SABO_EGRESS_MECHANISM=iptables run_setup egress2 --egress
-if [ "$setup_rc" -eq 0 ] && grep -qE '^iptables -F SABO-EGRESS$' "$STUB_LOG" \
-    && [ "$(grep -cE '^iptables -I OUTPUT' "$STUB_LOG")" -eq 1 ]; then
-  ok "setup-egress-iptables-idempotent"
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -F SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -X SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -E SABO-EGRESS-NEW SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS$' "$STUB_LOG" \
+    && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS-NEW$' "$STUB_LOG" \
+    && [ "$(grep -c '^jump ' "$FAKE_IPT_STATE.jump")" -eq 1 ] \
+    && grep -qx 'jump SABO-EGRESS' "$FAKE_IPT_STATE.jump"; then
+  ok "setup-egress-iptables-reinstall-swaps"
 else
-  bad "setup-egress-iptables-idempotent rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"
+  bad "setup-egress-iptables-reinstall-swaps rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"; cat "$FAKE_IPT_STATE.jump" 2>/dev/null
 fi
+# 7b. Build failure injection: DROP add fails -> die64, NO jump insert, old chain untouched (absent here: no -F/-X of SABO-EGRESS).
+ipt_reset
+: >"$STUB_LOG"
+FAKE_IPT_FAIL_DROP=1 SABO_EGRESS_MECHANISM=iptables run_setup egressfail --egress
+if [ "$setup_rc" -eq 64 ] \
+    && grep -qF -- '-j DROP' "$STUB_LOG" \
+    && ! grep -qE '^iptables -I OUTPUT' "$STUB_LOG" \
+    && ! grep -qE '^iptables -(F|X) SABO-EGRESS$' "$STUB_LOG"; then
+  ok "setup-egress-iptables-build-failure-no-swap"
+else
+  bad "setup-egress-iptables-build-failure-no-swap rc=$setup_rc"; cat "$TMP/egressfail.out" "$TMP/egressfail.err" "$STUB_LOG"
+fi
+export FAKE_IPT_FAIL_DROP=0
 # 8. Teardown: jump deleted, chain flushed+removed; second teardown no-op.
+ipt_reset
+SABO_EGRESS_MECHANISM=iptables run_setup egressprep --egress >/dev/null
+: >"$STUB_LOG"
 SABO_EGRESS_MECHANISM=iptables run_setup egressrm --egress-remove
 if [ "$setup_rc" -eq 0 ] && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG" \
     && grep -qE '^iptables -X SABO-EGRESS$' "$STUB_LOG" \
-    && [ ! -f "$FAKE_IPT_STATE.chain" ]; then
+    && [ ! -f "$FAKE_IPT_STATE.SABO-EGRESS" ]; then
   ok "setup-egress-iptables-remove"
 else
   bad "setup-egress-iptables-remove rc=$setup_rc"; cat "$TMP/egressrm.out" "$TMP/egressrm.err" "$STUB_LOG"
@@ -291,29 +320,44 @@ else
   bad "setup-egress-remove-idempotent-absent rc=$setup_rc"; cat "$TMP/egressrm2.err" "$STUB_LOG"
 fi
 # 9. Dry-run --egress: plan lines, zero mutating calls.
+ipt_reset
 : >"$STUB_LOG"
 SABO_EGRESS_MECHANISM=iptables run_setup egressdry --dry-run --egress
-if [ "$setup_rc" -eq 0 ] && grep -qF 'SABO-EGRESS' "$TMP/egressdry.out" \
-    && ! grep -qE '^iptables -(N|F|A|I|D|X) ' "$STUB_LOG"; then
+if [ "$setup_rc" -eq 0 ] && grep -qF 'SABO-EGRESS-NEW' "$TMP/egressdry.out" \
+    && ! grep -qE '^iptables -(N|F|A|I|D|X|E) ' "$STUB_LOG"; then
   ok "setup-egress-dry-run-no-mutations"
 else
   bad "setup-egress-dry-run-no-mutations rc=$setup_rc"; cat "$TMP/egressdry.out" "$TMP/egressdry.err" "$STUB_LOG"
 fi
-# 10. nft mechanism install + remove.
+# 10. nft transactional install: -c check then single -f apply, no delete/flush calls.
 rm -f "$FAKE_NFT_STATE.table"
 : >"$STUB_LOG"
 SABO_EGRESS_MECHANISM=nft run_setup egressnft --egress
 if [ "$setup_rc" -eq 0 ] \
-    && grep -qF 'nft add table inet sabo_egress' "$STUB_LOG" \
-    && grep -qF 'input placeholder' /dev/null 2>/dev/null; then :; fi
-if [ "$setup_rc" -eq 0 ] \
-    && grep -qF 'nft add table inet sabo_egress' "$STUB_LOG" \
-    && grep -qF 'nft add chain inet sabo_egress output' "$STUB_LOG" \
-    && grep -qF 'nft add rule inet sabo_egress output meta skuid 99001 drop' "$STUB_LOG"; then
-  ok "setup-egress-nft-install"
+    && grep -qE '^nft -c -f ' "$STUB_LOG" \
+    && grep -qE '^nft -f ' "$STUB_LOG" \
+    && ! grep -qE '^nft (add|delete|flush)' "$STUB_LOG" \
+    && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-transactional-install"
 else
-  bad "setup-egress-nft-install rc=$setup_rc"; cat "$TMP/egressnft.out" "$TMP/egressnft.err" "$STUB_LOG"
+  bad "setup-egress-nft-transactional-install rc=$setup_rc"; cat "$TMP/egressnft.out" "$TMP/egressnft.err" "$STUB_LOG"
 fi
+# 10b. nft second install: check+apply again, still no separate delete.
+SABO_EGRESS_MECHANISM=nft run_setup egressnft2 --egress
+if [ "$setup_rc" -eq 0 ] && ! grep -qE '^nft delete' "$STUB_LOG" && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-reinstall-single-apply"
+else
+  bad "setup-egress-nft-reinstall-single-apply rc=$setup_rc"; cat "$TMP/egressnft2.err" "$STUB_LOG"
+fi
+# 10c. nft apply failure: dies 64, check ran before apply, live table untouched (no delete).
+FAKE_NFT_FAIL_APPLY=1 SABO_EGRESS_MECHANISM=nft run_setup egressnftfail --egress
+if [ "$setup_rc" -eq 64 ] && grep -qE '^nft -c -f ' "$STUB_LOG" \
+    && ! grep -qE '^nft delete' "$STUB_LOG" && [ -f "$FAKE_NFT_STATE.table" ]; then
+  ok "setup-egress-nft-apply-failure-keeps-live-table"
+else
+  bad "setup-egress-nft-apply-failure-keeps-live-table rc=$setup_rc"; cat "$TMP/egressnftfail.out" "$TMP/egressnftfail.err" "$STUB_LOG"
+fi
+export FAKE_NFT_FAIL_APPLY=0
 SABO_EGRESS_MECHANISM=nft run_setup egressnftrm --egress-remove
 if [ "$setup_rc" -eq 0 ] && grep -qF 'nft delete table inet sabo_egress' "$STUB_LOG" && [ ! -f "$FAKE_NFT_STATE.table" ]; then
   ok "setup-egress-nft-remove"
