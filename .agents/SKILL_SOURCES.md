@@ -13,8 +13,6 @@ Every skill under `.agents/skills/` has a row here: upstream repo + pulled commi
 | grilling | `.agents/skills/grilling` | https://github.com/mattpocock/skills | `skills/productivity/grilling/` | `688f28b1fffc493a91d0d92f4a41ec1a8a853194` | MIT (Copyright (c) 2026 Matt Pocock; copy now in skill dir as `LICENSE`, ex-`productivity-LICENSE`; re-verified at HEAD 2026-12-27) | Vendored as-is at `688f28b` (`SKILL.md` + `agents/openai.yaml` verbatim from upstream HEAD, plus `LICENSE` copy per S2 pattern, S12 2026-12-27); supersedes S2 unverified/adapted-at-import record (imported in `032b3a0`) |
 | ponytail | `.agents/skills/ponytail` | https://github.com/DietrichGebert/ponytail | `skills/ponytail/` | `c01848810e995f356b91dfcf5d1d24fa8c5dda67` | MIT (frontmatter `license: MIT`; upstream `/LICENSE` Copyright (c) 2026 DietrichGebert, re-verified at HEAD 2026-12-27; no license copy vendored locally) | Vendored as-is; blob-identical at HEAD (checked 2026-12-27, S12). Imported in `032b3a0` |
 | ponytail-review | `.agents/skills/ponytail-review` | https://github.com/DietrichGebert/ponytail | `skills/ponytail-review/` | `c01848810e995f356b91dfcf5d1d24fa8c5dda67` | MIT (upstream `/LICENSE` Copyright (c) 2026 DietrichGebert, re-verified at HEAD 2026-12-27; no license copy vendored locally) | Locally adapted (`8e70dad` lineage: `Scope:` lead-in, `Out of scope`/`Regressions` groups, `Scope:` verdict kept); S12 2026-12-27 applied non-conflicting upstream HEAD change only (limits-probing sentence in Bug item); conflicting upstream removals of local adaptations not taken. Imported in `032b3a0` |
-| ideas-intake | `.agents/skills/ideas-intake` | local | — | — | local (project AGPL) | Local clean-room rewrite 2026-12-27 (audit-p0 L2) from the behavior of the `adc7970` port (Freddo-Espresso-Buddy/freb-workspace-orchestrator PR #108, ported 2026-12-25 in `6c2bc7f`; no upstream LICENSE found at HEAD `72e8ceb` checked 2026-12-27, so no upstream text retained beyond functional formats); behavior preserved, expression replaced; see ADR-013 addendum 2026-12-27 |
-| check-catalog-review | `.agents/skills/check-catalog-review` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `032b3a0` (initial release); `local` row in `.agents/SKILL_DIRECTORY.md` |
 | continuous-improvement | `.agents/skills/continuous-improvement` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `032b3a0`; `local` row in `.agents/SKILL_DIRECTORY.md`; edited locally since (e.g. `4e94fa3`) |
 | executor-dispatch | `.agents/skills/executor-dispatch` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `032b3a0`; `local` row in `.agents/SKILL_DIRECTORY.md` |
 | project-agent-skills-onboard | `.agents/skills/project-agent-skills-onboard` | local | `—` | `—` | MIT (`SKILL.md` frontmatter `license: MIT`, author manual; no separate LICENSE file) | Local-origin: added in `032b3a0`; `local` in both skill directories (`~/.agents` locator `~/.agents/skills/project-agent-skills-onboard`, content retained here) |
@@ -32,14 +30,13 @@ Every skill under `.agents/skills/` has a row here: upstream repo + pulled commi
   - Cloudflare skills: at first fork scaffold.
   - WordPress skills: at first WordPress fork.
 - Refresh row: fetch new default-branch HEAD, re-check license, update commit/files, update table same PR.
-- Local skill clean-room rewritten from behavior of sister-repo port: `ideas-intake` (`.agents/skills/ideas-intake/`) ported 2026-12-25 from `Freddo-Espresso-Buddy/freb-workspace-orchestrator` PR #108 (merge `adc7970263e8a9b5fccd41044b4163ff7402b877`), then clean-room rewritten 2026-12-27 (audit-p0 L2): behavior retained, expression replaced, no upstream text retained beyond functional formats (no upstream LICENSE found, so unlicensed expression cannot ship in this AGPL repo); locally owned thereafter.
 - `productivity-LICENSE` resolved 2026-12-27: SPDX MIT, Copyright (c) 2026 Matt Pocock; rode in with `grilling`/`grill-me` in `032b3a02b3034ff2c643faf4ad8af2db14d6a991` (initial release) and is byte-identical to upstream `mattpocock/skills` `/LICENSE` (added `2817544484ea89558aabd8a0360e042888fad713`). Filename = upstream category `skills/productivity/`, whose two skills vendored here are `grilling` + `grill-me`. Orphan at skills root removed; identical copies now live in `.agents/skills/grilling/LICENSE` and `.agents/skills/grill-me/LICENSE` (one per owning skill, matching the per-skill license-copy pattern of the other vendored rows). No license text lost.
 
 ## Scopes and enablement
 
 Single home scope/enablement state.
 
-Skill groups: setup/onboarding; orchestrator loop (intake, ideas-intake, dispatch, catalog review, continuous improvement); website lifecycle (+ vendored frontend-design, webapp-testing, qa-only, i18n-localization); design interview (grill-me, grilling); simplify/review (ponytail, ponytail-review); compression voice (caveman).
+Skill groups: setup/onboarding; orchestrator loop (intake, dispatch, continuous improvement); website lifecycle (+ vendored frontend-design, webapp-testing, qa-only, i18n-localization); design interview (grill-me, grilling); simplify/review (ponytail, ponytail-review); compression voice (caveman).
 
 - `platform`: this brain, `.agents/skills/`.
 - `child`: each child repo own service-specific skills.
@@ -53,14 +50,12 @@ Match model-side v1: no runtime matcher/loader; model apply table vs each skill 
 | Skill | Trigger | Signal |
 |---|---|---|
 | caveman | keyword | `/caveman`, "caveman mode", "be brief", "less tokens"; stay on until "stop caveman" or "normal mode" |
-| check-catalog-review | task | Human ask which checks enable, disable, change; monthly review; check-evidence trend |
 | continuous-improvement | task | End work session, weekly, on demand |
 | executor-dispatch | task | Accepted brief ready: enqueue, brief, launch executor |
 | frontend-design | task | Build new UI or reshape existing UI; visual design, typography choices |
 | grill-me | keyword | Explicit `/grill-me` only (`disable-model-invocation: true`); sharpen plan/design |
 | grilling | keyword | Any "grill" trigger phrase; user wants thinking stress-tested |
 | i18n-localization | task | Add UI text, add/ship language, review translation files |
-| ideas-intake | task, path | Files dropped/edited in `IDEAS/raw/`; index/refresh IDEAS; ask what to work on next |
 | ponytail | task, keyword | Any coding task; "ponytail", "be lazy", "simplest solution", "yagni", over-engineering/bloat complaints |
 | ponytail-review | keyword | "review this", "code review", "review the last commit", "review my PR", "is this over-engineered", `/ponytail-review` |
 | project-agent-skills-onboard | task | Materialize chosen skills into target project (pairs with project-skill-picker) |

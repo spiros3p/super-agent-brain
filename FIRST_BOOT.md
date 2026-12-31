@@ -37,10 +37,9 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 - Run `scripts/check-model-routing.sh`. Must print `model routing OK`.
 - If using OpenCode Go Plus, run `scripts/quota-meter.sh`. If any window >= 95%, STOP and report.
 
-### 2.4 Schedule and digest (optional)
+### 2.4 Schedule (optional)
 
-- Test `scripts/digest.sh daily --dry-run` and confirm it prints read-only digest prompt without calling model.
-- Check `crontab -l` (if cron used) for daily/weekly digest and `scripts/queue-pump.sh` entries.
+- Check `crontab -l` (if cron used) for `scripts/queue-pump.sh` entries.
 
 ### 2.5 Operational state
 

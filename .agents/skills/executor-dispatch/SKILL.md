@@ -84,7 +84,7 @@ description: >
    - **Acceptance criteria**: testable statements.
    - **Constraints**: never-list items in scope (if any - flag them), budget,
      leave changes uncommitted (wrapper stages/scans/commits/pushes post-session; model never commits/pushes/tags).
-   - **Oversized context**: run `scripts/condense-context.sh`, output to `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/context.md` for the next dispatch to read.
+   - **Oversized context**: trim evidence/raw context to fit and write the summary to `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/context.md` for the next dispatch to read.
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local)** as a DSH background job:
     pump path: `scripts/executor-mode.sh ensure-local` runs once per drain

@@ -6,8 +6,8 @@
 
 - Check runs only if `status = enabled` AND cadence condition met.
 - **Cadence semantics**: always-on VPS → real cron times. Local workstation → "weekly" means workspace open AND 7+ days since last run.
-- Check budgets BEFORE launch — over-budget check waits next digest.
-- Retry once (passing infra failures only), then park, then digest.
+- Check budgets BEFORE launch — over-budget check waits next sweep.
+- Retry once (passing infra failures only), then park.
 - Cooldown: do not re-propose same finding within 4 weeks unless signal moved >10%.
 - Append evidence link (log/report path) to row every run.
 
@@ -28,8 +28,6 @@
 | U11 | Review provenance audit | Zero-token check: PR `## Agents & models` footer reviewer vs builder (reviewer differs from builder family) + `dispatch-log.tsv` shows `review` lane with `--task-class review` per reviewed PR. | weekly | ~0 tokens | disabled | - |
 | U12 | Red CI auto-fix watch | Watch latest dev deploy/CI runs across dev-capable repos. Red run from our merge → auto-dispatch build fix, review, merge, redeploy (max 2 attempts/signature). | every 2h | ~0 tokens | disabled | - |
 | U13 | Per-repo queue pump | Drain `.opencode-exec/repo-queue.tsv` via `scripts/queue-pump.sh` in review-first order with singleton pump lock, 1 active task per repo in parallel across repos (no memory floor). | every 2h | ~0 tokens | disabled | - |
-| U14 | State-dir self-audit | zero-token `scripts/state-audit.sh`: unknown dispatch lanes, orphan locks, stale queue rows, rows without resolvable tickets, malformed rows; read-only (exit 1 on findings, park-on-fail per lifecycle). | weekly | ~0 tokens | disabled | - |
-| U15 | Skills drift check | zero-token `scripts/check-skills-drift.sh`: SKILL_SOURCES parity + rows completeness + MANIFEST hashes + orphan scan. | weekly | ~0 tokens | disabled | - |
 
 ## Proactive (offensive - improve the platform; proposals only, never direct prod changes)
 
@@ -46,6 +44,5 @@
 
 ## Digests (fixed, always on once any check is enabled)
 
-- **Daily digest** (09:00 local timezone): ran, parked, quota snapshot, today's plan.
 - **Weekly report** (Mon 09:00 local timezone): wins, incidents, usage, suggestions.
 - **Monthly first**: restore drill, cost analysis, autonomy-ladder evidence review.

@@ -1,7 +1,9 @@
 # Epic: v1 — personal-tool restructuring to v1.0 (small always-on VPS)
 
-Source: `IDEAS/raw/2026-12-31-glm54-opus56-sabo-audit-consolidated.md`
-(register F01–F27 in its §5) + `IDEAS/raw/2026-12-31-opus5.6-sabo-v1-audit.md`.
+Source: consolidated audit + Opus audit, archived at tag v0.9.0
+(`IDEAS/raw/2026-12-31-glm54-opus56-sabo-audit-consolidated.md`
+register F01–F27 in its §5 + `IDEAS/raw/2026-12-31-opus5.6-sabo-v1-audit.md`;
+paths historical since step 1 deleted `IDEAS/`).
 Baseline v0.9.0. Owner grilling completed; decisions below are DECIDED,
 not recommendations. One PR per step, test-first, black-box scenario in
 each fix PR (throwaway repos + local bare remotes).

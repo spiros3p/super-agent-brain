@@ -438,6 +438,7 @@ if [ -f "$CONF" ] && cmp -s "$CONF" "$NEWCONF"; then
   echo "workspace.conf unchanged: $CONF"
 else
   if [ -f "$CONF" ]; then
+    echo "init.sh: WARNING: overwriting existing workspace.conf from the built-in template (stale-template risk) — review the result after init (init replacement lands in v1 step 9)" >&2
     if ! cp -p "$CONF" "$CONF.bak"; then
       echo "init.sh: ERROR: cannot backup $CONF to $CONF.bak" >&2; exit 1
     fi
