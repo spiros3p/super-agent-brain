@@ -42,6 +42,12 @@ mkrepo() { # <name> <branch>
   printf '%s' "$dir"
 }
 
+# Clean gitleaks stub on PATH from the start (scanner 2 is required,
+# audit-fixes S1); later shim section overrides per-case via PATH.
+CLEANBIN="$TMP/cleanbin"; mkdir -p "$CLEANBIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$CLEANBIN/gitleaks"; chmod +x "$CLEANBIN/gitleaks"
+export PATH="$CLEANBIN:$PATH"
+
 # Message template.
 check "message-template" "$(scripted_commit_message_of build t1)" "build(t1): sabo dispatch"
 
@@ -402,7 +408,7 @@ spath_case() { # <name> <path> <content> <want-rc>: sets R
   check "spath-$1-rc$4" "$rc" "$4"
   if [ "$4" = "21" ]; then
     check "spath-$1-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-    grep -qF "credential-blocked path" "$TMP/$1.err" && ok "spath-$1-named" || bad "spath-$1-named"
+    { grep -qF "credential-blocked path" "$TMP/$1.err" || grep -qF "BLOCKED-JUNK-PATH" "$TMP/$1.err"; } && ok "spath-$1-named" || bad "spath-$1-named"
     grep -qF "$2" "$TMP/$1.err" && ok "spath-$1-path-named" || bad "spath-$1-path-named"
     if git -C "$R" diff --cached --quiet; then ok "spath-$1-unstaged"; else bad "spath-$1-unstaged"; fi
     if git --git-dir="$TMP/$1.git" rev-parse --verify --quiet "refs/heads/opencode/t-$1" >/dev/null 2>&1; then bad "spath-$1-nothing-pushed"; else ok "spath-$1-nothing-pushed"; fi
@@ -471,6 +477,192 @@ rm -f "$R/.env"
 out="$(scripted_commit_push "$R" opencode/t-delenv t-delenv "build(t-delenv): sabo dispatch" 2>"$TMP/delenv.err")" && rc=0 || rc=$?
 check "delenv-rc0" "$rc" "0"
 if git --git-dir="$TMP/delenv.git" cat-file -e "refs/heads/opencode/t-delenv:.env" 2>/dev/null; then bad "delenv-removed-at-tip"; else ok "delenv-removed-at-tip"; fi
+
+# Added-lines scan (audit-fixes S1): A2 scenario — a comment-only change
+# next to a credential-assignment line commits (context lines unscanned);
+# a real token on an ADDED line still refuses rc21.
+R="$(mkrepo a2scan opencode/t-a2scan)"
+printf 'def login(request):\n    password = request.form["password"]\n    return check(password)\n' >"$R/auth.py"
+git -C "$R" add auth.py && git -C "$R" commit -qm "seed auth" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:opencode/t-a2scan >/dev/null 2>&1 || true
+sed -i 's/^    return/    # validate the form\n    return/' "$R/auth.py"
+out="$(scripted_commit_push "$R" opencode/t-a2scan t-a2scan "build(t-a2scan): sabo dispatch" 2>"$TMP/a2scan.err")" && rc=0 || rc=$?
+check "a2scan-comment-only-rc0" "$rc" "0"
+check "a2scan-pushed" "$(git --git-dir="$TMP/a2scan.git" rev-parse refs/heads/opencode/t-a2scan 2>/dev/null)" "$out"
+R="$(mkrepo addtok opencode/t-addtok)"
+_faketok="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf 'token = "%s"\n' "$_faketok" >"$R/leak.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-addtok t-addtok "build(t-addtok): sabo dispatch" 2>"$TMP/addtok.err")" && rc=0 || rc=$?
+check "addtok-rc21" "$rc" "21"
+check "addtok-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+if git -C "$R" diff --cached --quiet; then ok "addtok-unstaged"; else bad "addtok-unstaged"; fi
+
+# Exceptions from BASE REF honored; worktree-only row does NOT exempt.
+# Base repo carries scripts/secret-exceptions.tsv on main (committed
+# directly); scanner 1 reads the base copy via git show.
+R="$(mkrepo excbase opencode/t-excbase)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\tauth.py\tfixture exception\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+git -C "$R" add scripts/secret-exceptions.tsv && git -C "$R" commit -qm "seed exceptions" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:main >/dev/null 2>&1 || true
+git -C "$R" config "branch.opencode/t-excbase.opencodeBase" main
+git -C "$R" checkout -q opencode/t-excbase 2>/dev/null || true
+printf 'password = "abc123xyz9"\n' >"$R/auth.py"
+out="$(scripted_commit_push "$R" opencode/t-excbase t-excbase "build(t-excbase): sabo dispatch" 2>"$TMP/excbase.err")" && rc=0 || rc=$?
+check "excbase-honored-rc0" "$rc" "0"
+grep -qF "WARN: excepted hit" "$TMP/excbase.err" && ok "excbase-warn-relayed" || bad "excbase-warn-relayed"
+R="$(mkrepo excwork opencode/t-excwork)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\tauth.py\tworktree-only exception attempt\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+printf 'password = "abc123xyz9"\n' >"$R/auth.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-excwork t-excwork "build(t-excwork): sabo dispatch" 2>"$TMP/excwork.err")" && rc=0 || rc=$?
+check "excwork-only-rc21" "$rc" "21"
+check "excwork-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+
+# Hunk-bypass regression (S1 fix MUST1): an added CONTENT line starting
+# '++ ' (diff line '+++ ...') must not be mistaken for a +++ file
+# header — the secret on that line refuses rc21.
+R="$(mkrepo hunkbypass opencode/t-hunk)"
+printf 'seed\n' >"$R/notes.txt"
+git -C "$R" add notes.txt && git -C "$R" commit -qm seed >/dev/null 2>&1
+_faketok2="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf '++ token = "%s"\n' "$_faketok2" >>"$R/notes.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-hunk t-hunk "build(t-hunk): sabo dispatch" 2>"$TMP/hunk.err")" && rc=0 || rc=$?
+check "hunkbypass-rc21" "$rc" "21"
+check "hunkbypass-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+if git -C "$R" diff --cached --quiet; then ok "hunkbypass-unstaged"; else bad "hunkbypass-unstaged"; fi
+
+# Multi-file hunk reset (S1 fix MUST): file1 harmless + file2 secret,
+# base exception scoped to file1 ONLY -> rc21 HIT labeled file2 (the
+# pre-fix parser attributed file2 lines to file1 and the exception
+# swallowed the hit). Base carries the exceptions row (direct commit).
+R="$(mkrepo multifile opencode/t-mfile)"
+mkdir -p "$R/scripts"
+printf 'password_assignment\ta.py\tfixture exception\t1700000000\n' >"$R/scripts/secret-exceptions.tsv"
+git -C "$R" add scripts/secret-exceptions.tsv && git -C "$R" commit -qm "seed exceptions" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:main >/dev/null 2>&1 || true
+git -C "$R" config "branch.opencode/t-mfile.opencodeBase" main
+printf 'x = "innocuous"\n' >"$R/a.py"
+_faketok3="$(printf '%s' 'ghp_' 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789')"
+printf 'token = "%s"\n' "$_faketok3" >"$R/b.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-mfile t-mfile "build(t-mfile): sabo dispatch" 2>"$TMP/mfile.err")" && rc=0 || rc=$?
+check "mfile-rc21" "$rc" "21"
+check "mfile-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "HIT: b.py" "$TMP/mfile.err" && ok "mfile-hit-labeled-b" || bad "mfile-hit-labeled-b"
+# Deletion-only first file + secret second file -> rc21 HIT on second
+# (pre-fix parser never left hunk state and never scanned file 2).
+R="$(mkrepo delfirst opencode/t-delfirst)"
+printf 'seed\n' >"$R/aaa-old.txt"
+git -C "$R" add aaa-old.txt && git -C "$R" commit -qm "seed old" >/dev/null 2>&1
+git -C "$R" push -q origin HEAD:opencode/t-delfirst >/dev/null 2>&1 || true
+rm -f "$R/aaa-old.txt"
+printf 'token = "%s"\n' "$_faketok3" >"$R/zzz-secret.py"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-delfirst t-delfirst "build(t-delfirst): sabo dispatch" 2>"$TMP/delfirst.err")" && rc=0 || rc=$?
+check "delfirst-rc21" "$rc" "21"
+check "delfirst-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "HIT: zzz-secret.py" "$TMP/delfirst.err" && ok "delfirst-hit-labeled-second" || bad "delfirst-hit-labeled-second"
+# Multi-file clean: two innocent files both land.
+R="$(mkrepo multiclean opencode/t-mclean)"
+printf 'one = 1\n' >"$R/one.py"
+printf 'two = 2\n' >"$R/two.py"
+out="$(scripted_commit_push "$R" opencode/t-mclean t-mclean "build(t-mclean): sabo dispatch" 2>"$TMP/mclean.err")" && rc=0 || rc=$?
+check "multiclean-rc0" "$rc" "0"
+check "multiclean-tip-has-both" "$(git --git-dir="$TMP/multiclean.git" ls-tree --name-only refs/heads/opencode/t-mclean | grep -cE '^(one|two)\.py$')" "2"
+
+# Absent gitleaks -> rc24, unstaged, no commit (S1 required scanner 2).
+NOGL="$TMP/nogl-bin"; mkdir -p "$NOGL"
+for _tool in bash git mktemp rm cat cut grep sed awk date dirname basename tr sort head tail env sha256sum; do
+  ln -s "$(command -v "$_tool")" "$NOGL/$_tool" 2>/dev/null || true
+done
+R="$(mkrepo nogl opencode/t-nogl)"
+printf 'innocent\n' >>"$R/file.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(PATH="$NOGL" scripted_commit_push "$R" opencode/t-nogl t-nogl "build(t-nogl): sabo dispatch" 2>"$TMP/nogl.err")" && rc=0 || rc=$?
+check "nogl-rc24" "$rc" "24"
+check "nogl-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "gitleaks not on PATH" "$TMP/nogl.err" && ok "nogl-named" || bad "nogl-named"
+if git -C "$R" diff --cached --quiet; then ok "nogl-unstaged"; else bad "nogl-unstaged"; fi
+
+# Junk-path refusal + guards (audit-fixes S4/E3): NEW junk paths refuse
+# rc21 BLOCKED-JUNK-PATH; tracked junk modifications pass; count/size
+# guards trip rc21, non-numeric guard config rc24 staged-left.
+spath_case junkcov "coverage/lcov.info" "innocuous coverage bytes
+" 21
+R="$(mkrepo junkmod opencode/t-junkmod)"
+mkdir -p "$R/coverage"
+printf 'base coverage\n' >"$R/coverage/x.txt"
+git -C "$R" add coverage/x.txt && git -C "$R" commit -qm "seed tracked coverage" >/dev/null 2>&1
+printf 'modified coverage\n' >>"$R/coverage/x.txt"
+out="$(scripted_commit_push "$R" opencode/t-junkmod t-junkmod "build(t-junkmod): sabo dispatch" 2>"$TMP/junkmod.err")" && rc=0 || rc=$?
+check "junkmod-tracked-modified-rc0" "$rc" "0"
+spath_case junklocal "local-config.json" '{"setting": true}
+' 21
+spath_case junkdist "sub/dist/app.js" "innocuous js
+" 21
+R="$(mkrepo manyfiles opencode/t-many)"
+for _i in $(seq -w 1 51); do printf 'x\n' >"$R/f$_i.txt"; done
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-many t-many "build(t-many): sabo dispatch" 2>"$TMP/many.err")" && rc=0 || rc=$?
+check "manyfiles-rc21" "$rc" "21"
+check "manyfiles-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH new-files=51 > COMMIT_MAX_NEW_FILES=50" "$TMP/many.err" && ok "manyfiles-count-named" || bad "manyfiles-count-named"
+if git -C "$R" diff --cached --quiet; then ok "manyfiles-unstaged"; else bad "manyfiles-unstaged"; fi
+# Guard thresholds live in the PLATFORM conf beside the sourced
+# script (S4 fix): fixture-root copies of scripted-commit.sh +
+# conf-lib.sh + check-brief-secrets.sh, sourced in a subshell so
+# SCRIPTED_COMMIT_ROOT points at the fixture root.
+make_guard_root() { # <dir> <conf-lines...>: fixture platform root copy
+  local _root="$1"; shift
+  mkdir -p "$_root/scripts"
+  cp "$HERE/scripted-commit.sh" "$HERE/conf-lib.sh" "$HERE/check-brief-secrets.sh" "$_root/scripts/"
+  printf '%s\n' "$@" >"$_root/scripts/workspace.conf"
+}
+R="$(mkrepo difflines opencode/t-dlines)"
+printf 'l1\nl2\nl3\nl4\nl5\nl6\n' >"$R/big.txt"
+make_guard_root "$TMP/guardroot5" '# COMMIT_MAX_DIFF_LINES=5'
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardroot5/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines.err")" && rc=0 || rc=$?
+check "dlines-rc21" "$rc" "21"
+check "dlines-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH" "$TMP/dlines.err" && grep -qF "diff-lines=" "$TMP/dlines.err" && ok "dlines-named" || bad "dlines-named"
+make_guard_root "$TMP/guardroot0" '# COMMIT_MAX_DIFF_LINES=0'
+out="$( ( . "$TMP/guardroot0/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines0.err")" && rc=0 || rc=$?
+check "dlines-disabled-rc0" "$rc" "0"
+make_guard_root "$TMP/guardrootbad" '# COMMIT_MAX_DIFF_LINES=abc'
+R="$(mkrepo badguard opencode/t-badguard)"
+printf 'innocent\n' >"$R/innocent.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardrootbad/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-badguard t-badguard "build(t-badguard): sabo dispatch" ) 2>"$TMP/badguard.err")" && rc=0 || rc=$?
+check "badguard-rc24" "$rc" "24"
+check "badguard-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "COMMIT_MAX_DIFF_LINES must be a non-negative integer" "$TMP/badguard.err" && ok "badguard-named" || bad "badguard-named"
+if git -C "$R" diff --cached --quiet; then bad "badguard-staged-left-staged"; else ok "badguard-staged-left-staged"; fi
+# Trusted-source regression: target-repo conf self-disable is IGNORED
+# (platform default 50 governs; 55 new files still refuse rc21).
+R="$(mkrepo selfdisable opencode/t-selfdisable)"
+mkdir -p "$R/scripts"
+printf '# COMMIT_MAX_NEW_FILES=0\n' >"$R/scripts/workspace.conf"
+for _i in $(seq -w 1 55); do printf 'x\n' >"$R/s$_i.txt"; done
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$(scripted_commit_push "$R" opencode/t-selfdisable t-selfdisable "build(t-selfdisable): sabo dispatch" 2>"$TMP/selfdisable.err")" && rc=0 || rc=$?
+check "selfdisable-rc21" "$rc" "21"
+check "selfdisable-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "BLOCKED-JUNK-PATH" "$TMP/selfdisable.err" && ok "selfdisable-named" || bad "selfdisable-named"
+# Platform limit enforced on a child repo with no conf of its own:
+# fixture platform conf COMMIT_MAX_NEW_FILES=1 + 2 new files -> rc21.
+make_guard_root "$TMP/guardroot1" '# COMMIT_MAX_NEW_FILES=1'
+R="$(mkrepo childlimit opencode/t-childlimit)"
+printf 'a\n' >"$R/one.txt"; printf 'b\n' >"$R/two.txt"
+head_before="$(git -C "$R" rev-parse HEAD)"
+out="$( ( . "$TMP/guardroot1/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-childlimit t-childlimit "build(t-childlimit): sabo dispatch" ) 2>"$TMP/childlimit.err")" && rc=0 || rc=$?
+check "childlimit-rc21" "$rc" "21"
+check "childlimit-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
+grep -qF "new-files=2 > COMMIT_MAX_NEW_FILES=1" "$TMP/childlimit.err" && ok "childlimit-named" || bad "childlimit-named"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

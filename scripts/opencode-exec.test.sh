@@ -113,6 +113,9 @@ EOF
 chmod +x "$TMP/stub-gh.sh"
 export GH_STUB_LOG="$TMP/gh-stub.log"
 export OWNER_CONFIRM_GH_BIN="$TMP/stub-gh.sh"
+mkdir -p "$TMP/glclean"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/glclean/gitleaks"; chmod +x "$TMP/glclean/gitleaks"
+export PATH="$TMP/glclean:$PATH"
 : >"$GH_STUB_LOG"
 
 export OPENCODE_EXEC_STATE="$TMP/state"
@@ -148,6 +151,7 @@ cat >"$TMP/.gitignore" <<'EOF'
 stub.log
 auth.json
 fakebin/
+glclean/
 fakebin-status/
 fakebin-snap/
 fakebin-preuntracked/
@@ -811,7 +815,7 @@ mkdir -p "$TMP/oc-noconf/scripts"
 : >"$TMP/oc-noconf/scripts/workspace.conf"
 oc_lib_rc=0; : >"$GH_STUB_LOG"
 ROOT="$TMP/oc-noconf" owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
-if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "OWNER_CONFIRM_USER not configured in scripts/workspace.conf; refusing" "$TMP/oc-lib.err"; then echo "ok: oc-lib-owner-unset-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-owner-unset rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "OWNER_CONFIRM_USER not configured in scripts/workspace.local.conf or scripts/workspace.conf; refusing" "$TMP/oc-lib.err"; then echo "ok: oc-lib-owner-unset-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-owner-unset rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # ADR-017 lib cases: head-less old phrase refuses; wrong head refuses;
 # bad head shape refuses pre-gh; key helper both forms; consume ledger
 # (first ok exact row, replay rc1 no dup, different key ok, consumed rc0).
@@ -1826,6 +1830,24 @@ if grep -qxF "env_config=$_EXPECTED_CFG" "$STUB_LOG"; then
 else
   echo "NOT OK: s1 plan config not exact [$_cfg] want env_config=$_EXPECTED_CFG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# S7: review lanes deny web tools in the injected config (same rule
+# order/positions, only webfetch/websearch flipped allow->deny).
+_EXPECTED_CFG_REVIEW='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
+: >"$STUB_LOG"
+if OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-s1-review-webdeny --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+s7 webdeny check" >/dev/null 2>"$TMP/s7-webdeny.err"; then
+  echo "ok: s7-review-run"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s7 review run failed:"; cat "$TMP/s7-webdeny.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qxF "env_config=$_EXPECTED_CFG_REVIEW" "$STUB_LOG"; then
+  echo "ok: s7-review-config-web-deny-exact"; PASS=$((PASS+1))
+else
+  echo "NOT OK: s7 review config not exact [$(grep '^env_config=' "$STUB_LOG" || true)]"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-s1-review-webdeny >/dev/null 2>&1 || true
 if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent plan"; then
   echo "ok: s1-plan-spawn-standalone"; PASS=$((PASS+1))
 else
@@ -2841,6 +2863,247 @@ git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-xrepo >/dev/null 2>&1 || true
 git -C "$TMP" checkout -q main 2>/dev/null || true
 git -C "$TMP" branch -D opencode/t-xrepo >/dev/null 2>&1 || true
+
+# (sa3-e2) Crash recovery: leftovers on the SAME ticket branch from a
+# killed prior run are stashed + restored, then dispatch proceeds.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash >/dev/null 2>&1 || true
+git -C "$SVC" checkout -qb opencode/t-crash
+git -C "$SVC" config "branch.opencode/t-crash.opencodeBase" main
+printf 'crash-leftover\n' >>"$SVC/file.txt"
+printf 'untracked\n' >"$SVC/stray-crash.txt"
+: >"$STUB_LOG"; : >"$TICKET_STUB_LOG"
+crash_rc=0
+OPENCODE_EXEC_TICKET_BIN="$TMP/ticket-stub.sh" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crash --dir "$SVC" --task-class planning -- "crash recovery check" >/dev/null 2>"$TMP/crash-recovery.err" || crash_rc=$?
+if [ "$crash_rc" -eq 0 ] && grep -qF "crash recovery" "$TMP/crash-recovery.err" \
+    && grep -qF "unpushed=" "$TMP/crash-recovery.err" \
+    && git -C "$SVC" stash list | grep -qF "sabo crash-recovery ticket=t-crash" \
+    && [ "$(cur "$SVC")" = "main" ] \
+    && ! grep -qF "crash-leftover" "$SVC/file.txt"; then
+  echo "ok: crash-recovery-stashes-restores-proceeds"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash recovery rc=$crash_rc branch=[$(cur "$SVC")] stash:"; git -C "$SVC" stash list; cat "$TMP/crash-recovery.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# Ledger row + ACTION ticket for the recovery (S3 fix asserts):
+# exec_rc col == crash-recovery, branch col == opencode/t-crash,
+# stash_ref matches the stash list token, dirty_files >= 2.
+_crow="$(awk -F'\t' -v t="t-crash" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+_crow_ref="$(printf '%s' "$_crow" | awk -F'\t' '{print $6}')"
+_crow_files="$(printf '%s' "$_crow" | awk -F'\t' '{print $7}')"
+if [ "$(printf '%s' "$_crow" | awk -F'\t' '{print $5}')" = "opencode/t-crash" ] \
+    && [ "$(printf '%s' "$_crow" | awk -F'\t' '{print $8}')" = "crash-recovery" ] \
+    && [ "$_crow_files" -ge 2 ] 2>/dev/null \
+    && [ "$_crow_ref" = "$(git -C "$SVC" rev-parse 'stash@{0}' 2>/dev/null || true)" ]; then
+  echo "ok: crash-recovery-ledger-row-fields"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash-recovery ledger row wrong [$_crow] want branch=opencode/t-crash rc=crash-recovery files>=2 ref-in-stash-list"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if grep -qF "dirty-finish ticket=t-crash stash=$_crow_ref" "$TICKET_STUB_LOG"; then
+  echo "ok: crash-recovery-action-ticket-filed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash-recovery ACTION ticket missing:"; cat "$TICKET_STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash >/dev/null 2>&1 || true
+# Dirty on main (not the ticket branch) -> refuse as today, no stash dance.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+printf 'main-dirt\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+dm_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-dirtymain --dir "$SVC" --task-class planning -- "dirty main check" >/dev/null 2>"$TMP/dirtymain.err" || dm_rc=$?
+if [ "$dm_rc" -eq 64 ] && grep -qF "refusing dirty tree" "$TMP/dirtymain.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: dirty-on-main-refused-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: dirty-on-main rc=$dm_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/dirtymain.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+# Dirty on ANOTHER ticket branch -> refuse 64, no crash stash created.
+git -C "$SVC" checkout -qb opencode/t-otherdirty 2>/dev/null || git -C "$SVC" checkout -q opencode/t-otherdirty
+_stash_before="$(git -C "$SVC" stash list | wc -l | tr -d ' ')"
+printf 'other-branch-dirt\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+ob_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-other-run --dir "$SVC" --task-class planning -- "other branch dirty check" >/dev/null 2>"$TMP/otherdirty.err" || ob_rc=$?
+_stash_after="$(git -C "$SVC" stash list | wc -l | tr -d ' ')"
+if [ "$ob_rc" -eq 64 ] && grep -qF "refusing dirty tree" "$TMP/otherdirty.err" && [ "$_stash_after" = "$_stash_before" ]; then
+  echo "ok: dirty-on-other-branch-refused-no-stash"; PASS=$((PASS+1))
+else
+  echo "NOT OK: other-branch rc=$ob_rc stash_before=$_stash_before stash_after=$_stash_after stderr:"; cat "$TMP/otherdirty.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-otherdirty >/dev/null 2>&1 || true
+# Unpushed-commit leftover: local commit ahead of origin + dirty file
+# -> recovery proceeds and WARN names the unpushed count.
+git -C "$SVC" checkout -qb opencode/t-crash2 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crash2
+git -C "$SVC" config "branch.opencode/t-crash2.opencodeBase" main
+printf 'unpushed work\n' >"$SVC/unpushed.txt"
+git -C "$SVC" add unpushed.txt && git -C "$SVC" commit -qm "unpushed crash work" >/dev/null 2>&1
+printf 'crash2-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+crash2_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crash2 --dir "$SVC" --task-class planning -- "crash recovery unpushed check" >/dev/null 2>"$TMP/crash2.err" || crash2_rc=$?
+if [ "$crash2_rc" -eq 0 ] && grep -qF "unpushed=1" "$TMP/crash2.err" && grep -qF "crash recovery" "$TMP/crash2.err"; then
+  echo "ok: crash-recovery-names-unpushed-count"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crash2 rc=$crash2_rc stderr:"; cat "$TMP/crash2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crash2 >/dev/null 2>&1 || true
+
+# Git-log failure during recovery (S3 fix): unpushed count degrades to
+# 'unknown' (never a false 0), recovery still proceeds rc0.
+mkdir -p "$TMP/fakebin-gitlog"
+cat >"$TMP/fakebin-gitlog/git" <<EOF
+#!/usr/bin/env bash
+case " \$* " in
+  *" log "*) [ "\${GITLOG_FAIL:-0}" = "1" ] && exit 128 ;;
+esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$TMP/fakebin-gitlog/git"
+git -C "$SVC" checkout -qb opencode/t-crashlog 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crashlog
+git -C "$SVC" config "branch.opencode/t-crashlog.opencodeBase" main
+printf 'crashlog-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+clog_rc=0
+GITLOG_FAIL=1 PATH="$TMP/fakebin-gitlog:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crashlog --dir "$SVC" --task-class planning -- "crash gitlog fail check" >/dev/null 2>"$TMP/crashlog.err" || clog_rc=$?
+if [ "$clog_rc" -eq 0 ] && grep -qF "unpushed=unknown" "$TMP/crashlog.err" && grep -qF "crash recovery" "$TMP/crashlog.err"; then
+  echo "ok: crash-recovery-gitlog-failure-unpushed-unknown"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crashlog rc=$clog_rc stderr:"; cat "$TMP/crashlog.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crashlog >/dev/null 2>&1 || true
+# No local base branch (S3 fix): recovery recreates local main from
+# origin/main instead of detaching; final checkout is real 'main'.
+git -C "$SVC" checkout -qb opencode/t-crashnb 2>/dev/null || git -C "$SVC" checkout -q opencode/t-crashnb
+git -C "$SVC" config "branch.opencode/t-crashnb.opencodeBase" main
+git -C "$SVC" branch -D main >/dev/null 2>&1 || true
+printf 'crashnb-leftover\n' >>"$SVC/file.txt"
+: >"$STUB_LOG"
+cnb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane plan --ticket t-crashnb --dir "$SVC" --task-class planning -- "crash no-local-base check" >/dev/null 2>"$TMP/crashnb.err" || cnb_rc=$?
+_cnb_main="$(git -C "$SVC" rev-parse main 2>/dev/null || true)"
+_cnb_origin="$(git -C "$SVC" rev-parse origin/main 2>/dev/null || true)"
+if [ "$cnb_rc" -eq 0 ] && [ "$(cur "$SVC")" = "main" ] && [ -n "$_cnb_main" ] && [ "$_cnb_main" = "$_cnb_origin" ]; then
+  echo "ok: crash-recovery-recreates-local-base-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: crashnb rc=$cnb_rc branch=[$(cur "$SVC")] main=[$_cnb_main] origin=[$_cnb_origin] stderr:"; cat "$TMP/crashnb.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-crashnb >/dev/null 2>&1 || true
+
+# (sa4-e3) Junk-path refusal threads BLOCKED-JUNK-PATH into the
+# dirty-finishes ledger (no stash; tree left dirty on the ticket branch).
+cat >"$TMP/stub-junk.sh" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p coverage
+printf 'junk\n' >coverage/junk.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-junk.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+junk_rc=0
+OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-junkpath --dir "$SVC" --task-class build -- "junk path check" >/dev/null 2>"$TMP/junkpath.err" || junk_rc=$?
+_jrow="$(awk -F'\t' -v t="t-junkpath" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
+if [ "$junk_rc" -eq 1 ] && grep -qF "BLOCKED-JUNK-PATH" "$TMP/junkpath.err" \
+    && [ "$(printf '%s' "$_jrow" | awk -F'\t' '{print $6}')" = "BLOCKED-JUNK-PATH" ] \
+    && ! git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-junkpath"; then
+  echo "ok: junkpath-ledger-blocked-junk-ref-no-stash"; PASS=$((PASS+1))
+else
+  echo "NOT OK: junkpath rc=$junk_rc ledger_row=[$_jrow] stderr:"; cat "$TMP/junkpath.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$SVC/coverage"
+git -C "$SVC" checkout -q -- . 2>/dev/null || true
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
+
+# (sa5-e1) Per-spawn timeout: EXEC_TIMEOUT_SEC=1 kills a sleeping stub
+# promptly (rc124, no commit of partials); =0 disables; invalid dies 64;
+# missing timeout binary dies 64 naming it. Fixture conf appended per
+# case (last-non-empty wins) and restored after each.
+cat >"$TMP/stub-sleep.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+sleep "${STUB_SLEEP_SECS:-5}"
+printf 'slept-work\n' >>file.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-sleep.sh"
+cp "$TMP/scripts/workspace.conf" "$TMP/state/wsconf-exec-timeout.bak"
+printf '# EXEC_TIMEOUT_SEC=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_t0="$(date +%s)"
+timeout_rc=0
+STUB_SLEEP_SECS=5 OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout --dir "$SVC" --task-class build -- "timeout check" >/dev/null 2>"$TMP/timeout.err" || timeout_rc=$?
+_elapsed=$(( $(date +%s) - _t0 ))
+_trow="$(awk -F'\t' -v t="t-timeout" '$3==t {print}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
+_trow_rc="$(printf '%s' "$_trow" | awk -F'\t' '{print $6}')"
+if [ "$timeout_rc" -eq 124 ] && [ "$_elapsed" -le 3 ] && [ "$_trow_rc" = "124" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-timeout >/dev/null 2>&1; then
+  echo "ok: timeout-kills-sleeping-stub-rc124-no-push"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout rc=$timeout_rc elapsed=$_elapsed outcome_rc=$_trow_rc row=[$_trow] stderr:"; cat "$TMP/timeout.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" checkout -q -- file.txt 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout >/dev/null 2>&1 || true
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+printf '# EXEC_TIMEOUT_SEC=0\n' >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+timeout_rc=0
+STUB_SLEEP_SECS=2 OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout-off --dir "$SVC" --task-class build -- "timeout disabled check" >/dev/null 2>"$TMP/timeout-off.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 0 ]; then
+  echo "ok: timeout-zero-disabled-completes"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-off rc=$timeout_rc stderr:"; cat "$TMP/timeout-off.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout-off >/dev/null 2>&1 || true
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+printf '# EXEC_TIMEOUT_SEC=abc\n' >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+timeout_rc=0
+OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-timeout-bad --dir "$SVC" --task-class build -- "timeout bad config check" >/dev/null 2>"$TMP/timeout-bad.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/timeout-bad.err"; then
+  echo "ok: timeout-invalid-value-dies-64-pre-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-bad rc=$timeout_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/timeout-bad.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+cp "$TMP/state/wsconf-exec-timeout.bak" "$TMP/scripts/workspace.conf"
+# Missing timeout binary (enabled default): curated PATH without timeout.
+NOTIME_BIN="$TMP/notime-bin"; mkdir -p "$NOTIME_BIN"
+for _tool in git awk sed grep mktemp dirname basename cat rm cp mv chmod mkdir tr head tail sort find date sha256sum env curl; do
+  _src="$(command -v "$_tool" 2>/dev/null || true)"
+  [ -n "$_src" ] && ln -sf "$_src" "$NOTIME_BIN/$_tool"
+done
+_REAL_BASH="$(command -v bash)"
+: >"$STUB_LOG"
+timeout_rc=0
+PATH="$NOTIME_BIN" OPENCODE_BIN="$TMP/stub-sleep.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    "$_REAL_BASH" "$EXEC" --lane build --ticket t-timeout-missing --dir "$SVC" --task-class build -- "timeout missing check" >/dev/null 2>"$TMP/timeout-missing.err" || timeout_rc=$?
+if [ "$timeout_rc" -eq 64 ] && [ ! -s "$STUB_LOG" ] && grep -qF "coreutils 'timeout'" "$TMP/timeout-missing.err"; then
+  echo "ok: timeout-missing-binary-dies-64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: timeout-missing rc=$timeout_rc stub=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/timeout-missing.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-timeout-missing >/dev/null 2>&1 || true
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

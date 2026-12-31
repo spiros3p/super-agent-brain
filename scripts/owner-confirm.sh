@@ -38,10 +38,11 @@
 #         Anything else (free text) prints 'unverified format' and
 #         returns nonzero WITHOUT any network/gh call.
 #     (b) The configured owner authored the fetched object: the JSON
-#         response's .user.login equals OWNER_CONFIRM_USER from
-#         scripts/workspace.conf (commented form, read via conf-lib.sh
-#         conf_value from ${ROOT:-<lib-root>}/scripts/workspace.conf;
-#         exact, case-sensitive) -- an existing issue/comment alone is
+#         response's .user.login equals OWNER_CONFIRM_USER resolved
+#         via conf-lib.sh conf_value_local (gitignored
+#         scripts/workspace.local.conf first, tracked
+#         scripts/workspace.conf fallback; exact, case-sensitive)
+#         -- an existing issue/comment alone is
 #         NOT approval, and an agent/bot-posted comment never satisfies
 #         this unless its author login is the configured owner. Unset/
 #         empty OWNER_CONFIRM_USER refuses before any gh call.
@@ -106,15 +107,15 @@ owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-s
   fi
 
   # Configured owner gate (before any gh call): commented-form
-  # OWNER_CONFIRM_USER in scripts/workspace.conf under the platform
-  # ROOT (lib-root fallback when ROOT is unset, e.g. standalone unit
-  # sourcing of a copied scripts/ tree).
+  # OWNER_CONFIRM_USER resolved local-first (workspace.local.conf,
+  # else tracked workspace.conf) under the platform ROOT (lib-root
+  # fallback when ROOT is unset, e.g. standalone unit sourcing).
   _conf="${ROOT:-$_OWNER_CONFIRM_ROOT}/scripts/workspace.conf"
-  if command -v conf_value >/dev/null 2>&1; then
-    _owner_user="$(conf_value "$_conf" OWNER_CONFIRM_USER)"
+  if command -v conf_value_local >/dev/null 2>&1; then
+    _owner_user="$(conf_value_local "$_conf" OWNER_CONFIRM_USER)"
   fi
   if [ -z "$_owner_user" ]; then
-    echo "owner-confirm: OWNER_CONFIRM_USER not configured in scripts/workspace.conf; refusing" >&2
+    echo "owner-confirm: OWNER_CONFIRM_USER not configured in scripts/workspace.local.conf or scripts/workspace.conf; refusing (set via init --owner-confirm-user <login>)" >&2
     return 1
   fi
 

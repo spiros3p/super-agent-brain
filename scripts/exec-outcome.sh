@@ -18,7 +18,7 @@
 #     _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/
 #     _outcome_file/_capture_file (scratch, unsuffixed globals by design),
 #     _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch),
-#     _credential_blocked, _scripted_exit, _sc_err/_sc_out/_sc_rc,
+#     _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc,
 #     _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current,
 #     _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc,
 #     _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/
@@ -184,6 +184,7 @@ run_scripted_commit() {
 # of the helper (the helper itself re-applies the same exemption at the
 # platform root before staging).
 _credential_blocked=0
+_blocked_ref="BLOCKED-CREDENTIAL"
 _scripted_exit=0
 if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
   _pre_rc=0
@@ -196,6 +197,9 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     if [ -n "$_sc_err" ]; then
       _sc_out="$(scripted_commit_push "$REAL_DIR" "$BRANCH" "$TICKET" "$(scripted_commit_message_of "$LANE" "$TICKET")" 2>"$_sc_err")" || _sc_rc=$?
       cat "$_sc_err" >&2 2>/dev/null || true
+      if grep -qF "BLOCKED-JUNK-PATH" "$_sc_err" 2>/dev/null; then
+        _blocked_ref="BLOCKED-JUNK-PATH"
+      fi
       rm -f "$_sc_err"
     else
       scripted_commit_push "$REAL_DIR" "$BRANCH" "$TICKET" "$(scripted_commit_message_of "$LANE" "$TICKET")" >/dev/null || _sc_rc=$?
@@ -283,6 +287,9 @@ dirty_finish_ticket() { # <stash_ref>
     # Credential-blocked (G7): name blocked file PATHS only, never values.
     _blocked_paths="$(printf '%s\n' "${_restored_dirty:-}" | sed 's/^...//' | paste -sd' ' - 2>/dev/null || true)"
     _action="Credential scan blocked the scripted commit for ticket $TICKET in $REAL_DIR; no commit, no stash (credential material must not enter stash history). Blocked file paths: ${_blocked_paths:-unknown}. Tree left dirty unstaged on branch ${_restored_current:--}. Inspect those files, remove the credential material yourself, then rerun or commit manually; restore branch $RESTORE_BRANCH only once the tree is clean."
+  elif [ "$_ref" = "BLOCKED-JUNK-PATH" ]; then
+    _blocked_paths="$(printf '%s\n' "${_restored_dirty:-}" | sed 's/^...//' | paste -sd' ' - 2>/dev/null || true)"
+    _action="Junk-path refusal blocked the scripted commit for ticket $TICKET in $REAL_DIR; no commit, no stash (junk paths stay out of history; manual owner commit is the override). Blocked file paths: ${_blocked_paths:-unknown}. Tree left dirty unstaged on branch ${_restored_current:--}. Remove or ignore those paths yourself, then rerun or commit manually; restore branch $RESTORE_BRANCH only once the tree is clean."
   elif [ "$_ref" = "FAILED" ]; then
     _action="Dirty finish for ticket $TICKET in $REAL_DIR; stash FAILED. Inspect manually (git -C $REAL_DIR status), commit or stash the changes, then restore branch $RESTORE_BRANCH."
   else
@@ -320,7 +327,7 @@ if [ -n "$_restored_dirty" ]; then
     # G7 credential-blocked: do NOT stash. Sentinel rc keeps the tree
     # dirty below (no branch restore), ledger ref is BLOCKED-CREDENTIAL.
     _stash_rc=21
-    _stash_ref="BLOCKED-CREDENTIAL"
+    _stash_ref="${_blocked_ref:-BLOCKED-CREDENTIAL}"
   elif [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
     git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _stash_rc=$?
   else
@@ -341,8 +348,10 @@ if [ -n "$_restored_dirty" ]; then
     echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
   fi
   dirty_finish_ticket "$_stash_ref"
-  if [ "$_credential_blocked" = "1" ]; then
-    echo "opencode-exec: FAIL: credential-blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=BLOCKED-CREDENTIAL); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove credential material from the blocked files, then commit manually and restore $RESTORE_BRANCH" >&2
+  if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
+    echo "opencode-exec: FAIL: junk-path blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=BLOCKED-JUNK-PATH); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove/ignore the junk paths yourself, then commit manually and restore $RESTORE_BRANCH" >&2
+  elif [ "$_credential_blocked" = "1" ]; then
+    echo "opencode-exec: FAIL: credential-blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=$_stash_ref); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove credential material from the blocked files, then commit manually and restore $RESTORE_BRANCH" >&2
   elif [ "$_stash_rc" -eq 0 ]; then
     echo "opencode-exec: WARN: dirty finish for ticket $TICKET in $REAL_DIR stashed as $_stash_ref; restoring branch $RESTORE_BRANCH" >&2
     _restored_dirty=""

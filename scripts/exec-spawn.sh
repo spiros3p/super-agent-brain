@@ -13,7 +13,8 @@
 #     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
 #     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
 #     OPENCODE_BIN, _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL,
-#     WORKSPACE_SLUG. REPO_LOCK_FD inherited at call time.
+#     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off).
+#     REPO_LOCK_FD inherited at call time.
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
 #     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
 #     EFFECTIVE_SESSION_ID, LOG_FILE, TS_EPOCH, TS_ISO, TITLE, REASON_LOG,
@@ -31,6 +32,7 @@
 #     setup_run_state); trap state: spawn_executor clears the EXIT trap
 #     (trap - EXIT) after the consume point, verbatim position.
 #   External commands: git (snapshot git via plan_snapshot_digest),
+#     timeout (GNU coreutils spawn wrap, when EXEC_TIMEOUT_SEC enabled),
 #     mkdir, chmod, ln, date, printf, tee (capture pipelines), env, bash
 #     (checker --pre-max invocation); entry helpers die,
 #     dr_routing_orchestrator_model / dr_routing_orchestrator_variant
@@ -212,7 +214,8 @@ fi
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
 # denying shell/edit/grep via "*" plus explicit shell/edit/grep denies,
-# allowing read/glob/skill/question/webfetch/websearch, with sensitive
+# allowing read/glob/skill/question/webfetch/websearch (review lanes deny
+# webfetch/websearch instead, S7 below), with sensitive
 # env reads denied after the read allow (nested read object preserves
 # rule order; verified on opencode v2.6.7 `debug agents --standalone`:
 # injected rules land last, last-match-wins, *.env.example re-allowed
@@ -230,6 +233,14 @@ fi
 # `( opencode | tee )` subshell, so tee cannot inherit it either
 # (an orphaned tee must not wedge the lock).
 rc=0
+# Spawn timeout wrap (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC (entry init,
+# default 3600, 0 disables) wraps ONLY the model spawn in both arms via
+# GNU timeout; rc124 flows the normal failure paths (no partial commit).
+# Empty-array expansion is safe on bash >= 4.4.
+local _spawn_timeout=()
+if [ "${EXEC_TIMEOUT_SEC:-3600}" != "0" ]; then
+  _spawn_timeout=(timeout --signal=TERM --kill-after=30s "${EXEC_TIMEOUT_SEC:-3600}s")
+fi
 # S2 capture (review lanes only, local exec): tee child output to the
 # per-run capture file (0600; the state dir is already 0700) so the
 # verdict marker can be machine-parsed post-run. pipefail (set at the
@@ -293,18 +304,24 @@ if [ -n "$OWNER_CONFIRMATION" ]; then
     || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
 fi
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
+# Plan-lane injected config (S7): review lanes deny web tools (untrusted
+# diff input + egress); all other plan lanes keep web allows byte-identical.
+_plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}'
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
-    ( OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+    ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
-    OPENCODE_CONFIG_CONTENT='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}' \
-      env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+    OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
 # Raw spawn rc, captured before plan integrity below may rewrite rc to
 # 1: the session-created marker gates on this (spawn succeeded), not on

@@ -71,6 +71,10 @@ if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/conf-lib.sh"
 fi
+if [ -r "$SCRIPT_DIR/pr-gate.sh" ]; then
+  # shellcheck source=pr-gate.sh
+  . "$SCRIPT_DIR/pr-gate.sh"
+fi
 
 NAMES=()
 STATUSES=()
@@ -115,23 +119,42 @@ done
 # --- Tiered runtime deps (sonnet-phase1 S3; R2 drops free from the
 # required tier, final review drops it entirely): flock/pgrep are
 # required by the pump/wrapper (FAIL when absent);
-# supervisorctl/setsid/gitleaks/curl are used opportunistically (WARN
-# when absent). Presence only — no --version probe beyond the core
-# list above. ---
-for bin in flock pgrep; do
+# supervisorctl/setsid/curl are used opportunistically (WARN when
+# absent); timeout is tiered separately below (FAIL while
+# EXEC_TIMEOUT_SEC enabled incl. the 3600 default, WARN when explicitly
+# 0, PASS when present); gitleaks is REQUIRED fail-closed for scripted-commit
+# scanner 2 (audit-fixes S1, FAIL tier with flock/pgrep). Presence
+# only — no --version probe beyond the core list above. ---
+for bin in flock pgrep gitleaks; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else
     add_check FAIL "binary-$bin" "not found on PATH (required)"
   fi
 done
-for bin in supervisorctl setsid gitleaks curl; do
+for bin in supervisorctl setsid curl; do
   if command -v "$bin" >/dev/null 2>&1; then
     add_check PASS "binary-$bin" "found on PATH"
   else
     add_check WARN "binary-$bin" "not found on PATH (optional)"
   fi
 done
+# timeout (sonnet-audit S5): required while EXEC_TIMEOUT_SEC is enabled
+# (resolved platform conf value; empty/absent resolves to the 3600
+# default, i.e. enabled); WARN-only when explicitly 0 disables it.
+if command -v timeout >/dev/null 2>&1; then
+  add_check PASS "binary-timeout" "found on PATH"
+else
+  _exec_timeout=""
+  if command -v conf_value >/dev/null 2>&1; then
+    _exec_timeout="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
+  fi
+  if [ "$_exec_timeout" = "0" ]; then
+    add_check WARN "binary-timeout" "absent but EXEC_TIMEOUT_SEC=0 disables spawn timeout"
+  else
+    add_check FAIL "binary-timeout" "not found on PATH (required while EXEC_TIMEOUT_SEC enabled; install coreutils timeout or set EXEC_TIMEOUT_SEC=0)"
+  fi
+fi
 
 # --- Git identity configured (values never printed). ---
 for key in user.name user.email; do
@@ -173,6 +196,23 @@ else
   else
     add_check FAIL "workspace-conf" "WORKSPACE_SLUG empty/missing in scripts/workspace.conf"
   fi
+fi
+
+# --- Owner approver configured (audit-fixes S2/U1): resolved via
+# conf_value_local (gitignored workspace.local.conf first, tracked
+# workspace.conf fallback); FAIL when unresolved anywhere. ---
+if command -v conf_value_local >/dev/null 2>&1; then
+  _approver_local="$(conf_value "$ROOT/scripts/workspace.local.conf" OWNER_CONFIRM_USER)"
+  _approver="$(conf_value_local "$ROOT/scripts/workspace.conf" OWNER_CONFIRM_USER)"
+  if [ -z "$_approver" ]; then
+    add_check FAIL "approver-owner" "unresolved: set via init --owner-confirm-user <login> (writes gitignored scripts/workspace.local.conf) or tracked OWNER_CONFIRM_USER in scripts/workspace.conf"
+  elif [ -n "$_approver_local" ]; then
+    add_check PASS "approver-owner" "resolved from scripts/workspace.local.conf"
+  else
+    add_check PASS "approver-owner" "resolved from scripts/workspace.conf"
+  fi
+else
+  add_check FAIL "approver-owner" "conf-lib.sh conf_value_local unavailable"
 fi
 
 # --- Placeholders (audit-p0 A2): an instantiated workspace must not pass
@@ -384,8 +424,33 @@ EOF
         ;;
     esac
   fi
+
+  # Default-branch ruleset (sonnet-audit S6): WARN-only here (merge-time
+  # refusal lives in pr-merge.sh). Needs gh api; never FAILs doctor.
+  _ruleset_repo="$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)"
+  _ruleset_repo="${_ruleset_repo%.git}"
+  _ruleset_repo="${_ruleset_repo%/}"
+  case "$_ruleset_repo" in
+    *://*) _ruleset_repo="${_ruleset_repo#*://*/}" ;;
+    *@*:*) _ruleset_repo="${_ruleset_repo##*:}" ;;
+  esac
+  if ! declare -F prgate_ruleset_covers >/dev/null 2>&1; then
+    add_check WARN "ruleset-default-branch" "pr-gate.sh helpers unavailable; cannot verify"
+  elif [ -z "$_ruleset_repo" ]; then
+    add_check WARN "ruleset-default-branch" "cannot determine origin repo; skipped"
+  else
+    _ddb="$(prgate_default_branch "$_ruleset_repo" 2>/dev/null || true)"
+    if [ -z "$_ddb" ]; then
+      add_check WARN "ruleset-default-branch" "cannot detect default branch for $_ruleset_repo (gh api + origin/HEAD unavailable); unverifiable"
+    elif prgate_ruleset_covers "$_ruleset_repo" "$_ddb" "$_ddb"; then
+      add_check PASS "ruleset-default-branch" "active ruleset covers default branch $_ddb"
+    else
+      add_check WARN "ruleset-default-branch" "no active ruleset covers default branch $_ddb (run the init.sh ruleset offer once as owner; GitHub Free cannot enforce rulesets on private repos)"
+    fi
+  fi
 else
   add_check WARN "token-scope" "skipped (offline); run doctor.sh --network"
+  add_check WARN "ruleset-default-branch" "skipped offline (run doctor.sh --network)"
 fi
 
 # --- Emit: human table (default) or JSON object. ---

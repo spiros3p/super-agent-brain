@@ -85,7 +85,9 @@ done
 if [ -n "${PUMP_EXEC_MARK_DIR:-}" ] && [ -n "$stub_ticket" ]; then
   date +%s%N >"$PUMP_EXEC_MARK_DIR/$stub_ticket.start"
 fi
-if [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
+if [ -n "${PUMP_EXEC_SLEEP_TICKET:-}" ] && [ "$stub_ticket" = "$PUMP_EXEC_SLEEP_TICKET" ]; then
+  sleep "${PUMP_EXEC_SLEEP_TICKET_SECS:-3}"
+elif [ -n "${PUMP_EXEC_SLEEP:-}" ]; then sleep "$PUMP_EXEC_SLEEP"; fi
 if [ -n "${PUMP_EXEC_MARK_DIR:-}" ] && [ -n "$stub_ticket" ]; then
   date +%s%N >"$PUMP_EXEC_MARK_DIR/$stub_ticket.end"
 fi
@@ -872,6 +874,52 @@ for qcode in 2 3; do
   if [ "$qref_rc" = "0" ] && ! grep -qF "refresh failed" "$TMP/pump-quota-exit$qcode.err"; then echo "ok: pump-quota-exit$qcode-no-refresh-failed-warning"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode want rc0 + no 'refresh failed' warning (rc=$qref_rc):"; cat "$TMP/pump-quota-exit$qcode.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
   if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-exit$qcode-snapshot-fresh"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 done
+
+# Wait-n ordering (sonnet-audit S5/E1): the fast repo ticket is
+# FINALIZED (row done) while the hang ticket's executor still sleeps —
+# impossible under the old wait-all barrier.
+bash "$Q" enqueue --repo svc-a --ticket waitn-hang --lane build --task-class build --dir "$TMP/svc-a" --brief "hang repo work" >/dev/null
+bash "$Q" enqueue --repo svc-b --ticket waitn-fast --lane build --task-class build --dir "$TMP/svc-b" --brief "fast repo work" >/dev/null
+MARKS_WN="$TMP/marks-waitn"; mkdir -p "$MARKS_WN"
+PUMP_EXEC_SLEEP_TICKET=waitn-hang PUMP_EXEC_SLEEP_TICKET_SECS=3 PUMP_EXEC_MARK_DIR="$MARKS_WN" bash "$PUMP" --root "$TMP" >/dev/null 2>"$TMP/waitn.err" &
+_wn_pid=$!
+_fast_early=0
+for _try in $(seq 1 40); do
+  [ -f "$MARKS_WN/waitn-hang.end" ] && break
+  if [ "$(row_status svc-b waitn-fast)" = "done" ]; then _fast_early=1; break; fi
+  sleep 0.2
+done
+wait "$_wn_pid"; _wn_rc=$?
+if [ "$_wn_rc" -eq 0 ] && [ "$_fast_early" -eq 1 ] \
+    && [ "$(row_status svc-a waitn-hang)" = "done" ] && [ "$(row_status svc-b waitn-fast)" = "done" ]; then
+  echo "ok: pump-waitn-fast-finalized-before-hang-ends"; PASS=$((PASS+1))
+else
+  echo "NOT OK: pump wait-n rc=$_wn_rc fast_early=$_fast_early hang=[$(row_status svc-a waitn-hang)] fast=[$(row_status svc-b waitn-fast)]"; cat "$TMP/waitn.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# wait-n capability (S5 fix): pump_wait_n_supported version gate.
+# BASH_VERSINFO is readonly on bash 5.x, so assignment may be refused:
+# then assert current-bash support + threshold constants by grep.
+_ws_probe="$( ( . "$HERE/pump-queue.sh"; BASH_VERSINFO=(4 4) 2>/dev/null; printf '%s' "${BASH_VERSINFO[0]}" ) 2>/dev/null || true)"
+if [ "$_ws_probe" = "4" ]; then
+  # shellcheck disable=SC2206 # numeric literals, intentional splitting
+  _wsup_ver() { ( . "$HERE/pump-queue.sh"; BASH_VERSINFO=($1 $2); pump_wait_n_supported ) >/dev/null 2>&1; }
+  if _wsup_ver 4 4; then echo "NOT OK: waitn-supported-4-4-false"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: waitn-supported-4-4-false"; PASS=$((PASS+1)); fi
+  if _wsup_ver 5 0; then echo "NOT OK: waitn-supported-5-0-false"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: waitn-supported-5-0-false"; PASS=$((PASS+1)); fi
+  if _wsup_ver 5 1; then echo "ok: waitn-supported-5-1-true"; PASS=$((PASS+1)); else echo "NOT OK: waitn-supported-5-1-true"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+  if _wsup_ver 5 2; then echo "ok: waitn-supported-5-2-true"; PASS=$((PASS+1)); else echo "NOT OK: waitn-supported-5-2-true"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+else
+  if ( . "$HERE/pump-queue.sh"; pump_wait_n_supported ) >/dev/null 2>&1; then
+    echo "ok: waitn-supported-current-bash"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: waitn-supported-current-bash"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  if grep -qF 'BASH_VERSINFO[0]' "$HERE/pump-queue.sh" && grep -qF '"$_maj" -gt 5' "$HERE/pump-queue.sh" && grep -qF '"$_min" -ge 1' "$HERE/pump-queue.sh"; then
+    echo "ok: waitn-threshold-constants"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: waitn-threshold-constants"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+fi
 
 # Size guard (seam-splits S5): entry + every pump lib ≤600 lines.
 for _szf in queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh; do

@@ -4,6 +4,21 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [0.8.0] - 2026-12-30
+
+### Added
+
+- Secret-scanner overhaul (sonnet-audit S1, C1+S6): scripted-commit staged scan now feeds added lines only (hunk-aware `-U0` extraction, NUL-safe); brief patterns tightened to literal-secret shapes (token-prefix patterns stay context-free); deterministic patterns for the 9 A1 formats; tracked exceptions TSV (`scripts/secret-exceptions.tsv`, base-ref copy for the staged scan, token-prefix patterns never exceptable, malformed = fail closed); gitleaks **required** fail-closed (pinned v8.30.1, checksum-verified install in init + CI) — absent = rc24 + unstage, doctor FAIL tier.
+- Crash recovery + junk/size guards (S3/S4, E2/E3): dirty ticket-branch crash after sync recovers via named `sabo crash-recovery` stash (base restored, dirty-finish ledger/ticket, WARN with stash ref + unpushed count) instead of stranding the ticket; scanner-0 junk-path category for newly added paths (`coverage/`, `dist/`, `node_modules/`, `*.pyc`, `.DS_Store`, scoped `*.log`, local-config) refuses rc21 `BLOCKED-JUNK-PATH`; `COMMIT_MAX_NEW_FILES`/`COMMIT_MAX_DIFF_LINES` guards read only from trusted platform conf.
+- Per-spawn timeout + pump wait-n (S5, E1): `EXEC_TIMEOUT_SEC` (default 3600, 0 = off) wraps only the model spawn; rc124 flows the normal failure paths. Pump finishes as each job ends (`wait -n`, bash >=5.1 capability-checked with per-pid fallback; no refill).
+- ADR-019 executor-isolation spike (proposed, doc-only): options A-D for hostile-agent-resistant evidence, phased recommendation C then A; implementation not authorized by the ADR (phase-2 epic scopes it after owner chooses a deployment model).
+
+### Changed (breaking, pre-1.0)
+
+- Approver ships empty in tracked `workspace.conf` (S2, U1): the init-written gitignored `scripts/workspace.local.conf` (0600) is the approver home, read local-first via `conf_value_local`; init prompts + migrates any tracked non-empty value into the local file. Doctor FAILs when no approver resolves anywhere (and names the resolving file otherwise).
+- Default-branch merges require a verified active GitHub ruleset (S6, S2): `PR_MERGE_ALLOWED_BASES` can never open a default branch; detection failure refuses candidate defaults (main/master) fail-closed. Doctor WARNs when the default branch lacks a covering ruleset.
+- Review lanes deny web tools (S7, S3 half): `review`/`review-fallback` injected plan config denies `webfetch`/`websearch`; all other plan lanes byte-identical.
+
 ## [0.7.2] - 2026-12-30
 
 ### Changed

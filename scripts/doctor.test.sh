@@ -33,7 +33,7 @@ make_bin() { # <dir> [omit-binary ...]
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -50,6 +50,9 @@ for a in "$@"; do
     user.email)
       if [ "${FAKE_GIT_EMAIL+x}" = x ]; then printf '%s\n' "$FAKE_GIT_EMAIL"; else echo "test@example.invalid"; fi
       exit 0 ;;
+    remote)
+      printf '%s\n' "${FAKE_GIT_REMOTE:-}"
+      exit 0 ;;
     core.hooksPath)
       if [ "${FAKE_HOOKS_PATH+x}" = x ]; then printf '%s\n' "$FAKE_HOOKS_PATH"; fi
       exit 0 ;;
@@ -63,12 +66,21 @@ EOF
       jq) printf '#!/usr/bin/env bash\necho "jq-1.7.1"\n' >"$dir/jq" ;;
       rg) printf '#!/usr/bin/env bash\necho "ripgrep 14.0.0"\n' >"$dir/rg" ;;
       shellcheck) printf '#!/usr/bin/env bash\necho "ShellCheck - shell script analysis tool"\necho "ShellCheck version: 0.9.0"\n' >"$dir/shellcheck" ;;
-      python3) printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3" ;;
-      gh) printf '#!/usr/bin/env bash\necho "gh version 2.0.0"\n' >"$dir/gh" ;;
+      python3) _py="$(type -P python3 || true)"; if [ -n "$_py" ]; then printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$_py" >"$dir/python3"; else printf '#!/usr/bin/env bash\necho "Python 3.12.0"\n' >"$dir/python3"; fi ;;
+      gh) cat >"$dir/gh" <<'GHSTUB'
+#!/usr/bin/env bash
+case "$*" in
+  *api*repos/*/rulesets*) printf '%s' "${FAKE_RULESETS_JSON:-[]}"; exit 0 ;;
+  *api*repos/*) printf '%s\n' "${FAKE_DEFAULT_BRANCH:-main}"; exit 0 ;;
+esac
+echo "gh version 2.0.0"
+GHSTUB
+        chmod +x "$dir/gh" ;;
       supervisorctl) printf '#!/usr/bin/env bash\necho "supervisorctl 4.2.1"\n' >"$dir/supervisorctl" ;;
       setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
       gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
       curl) printf '#!/usr/bin/env bash\necho "curl 8.5.0"\n' >"$dir/curl" ;;
+      timeout) printf '#!/usr/bin/env bash\necho "timeout (GNU coreutils) 9.4"\n' >"$dir/timeout" ;;
     esac
     chmod +x "$dir/$b"
   done
@@ -79,6 +91,7 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   local dir="$1" mode="$2" s
   mkdir -p "$dir/scripts" "$dir/opencode/models"
   cp "$HERE/conf-lib.sh" "$dir/scripts/conf-lib.sh"
+  cp "$HERE/pr-gate.sh" "$dir/scripts/pr-gate.sh"
   for s in run-tests dispatch-guard opencode-exec doctor; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$dir/scripts/$s.sh"
     chmod +x "$dir/scripts/$s.sh"
@@ -90,15 +103,15 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   case "$mode" in
     match)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=1.2.3' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     mismatch)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=9.9.9' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     unset)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=' \
-        '# HARNESS_OPENCODE_PIN=' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     noslug)
-      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' >"$dir/scripts/workspace.conf" ;;
+      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
     missing) : ;; # no workspace.conf at all
   esac
 }
@@ -367,6 +380,7 @@ if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pa
 # FAIL; exit 0 (WARNs allowed).
 FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
 run_doctor "$BIN_OK" "$FIX"
 eq "ph-realtemplate-exit" "$rc" "0"
@@ -394,6 +408,7 @@ has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
 # 35. Guidance lines on template clone: WARN (count includes guidance only).
 FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
 run_doctor "$BIN_OK" "$FIX"
 eq "ph-guide-template-exit" "$rc" "0"
@@ -463,7 +478,7 @@ eq "deps-present-exit" "$rc" "0"
 for _db in flock pgrep supervisorctl setsid gitleaks curl; do
   if grep -qE "^PASS[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-present-pass-$_db"; else bad "deps-present-pass-$_db"; fi
 done
-for _db in flock pgrep; do
+for _db in flock pgrep gitleaks; do
   BIN_NODEP="$TMP/bin-no${_db}"; make_bin "$BIN_NODEP" "$_db"
   FIX="$TMP/fix-dep-no${_db}"; make_fixture "$FIX" match
   run_doctor "$BIN_NODEP" "$FIX"
@@ -471,16 +486,88 @@ for _db in flock pgrep; do
   if grep -qE "^FAIL[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "dep-${_db}-absent-fail"; else bad "dep-${_db}-absent-fail"; fi
 done
 
-# 41. Tiered deps (S3; R2): supervisorctl/setsid/gitleaks/curl absent ->
-#     WARN (optional), exit still 0, no FAIL (free no longer checked).
-BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid gitleaks curl
+# 41. Tiered deps (S3; R2; audit-fixes S1): supervisorctl/setsid/curl
+#     absent -> WARN (optional), exit still 0, no FAIL (free no longer
+#     checked; gitleaks moved to the required FAIL tier above).
+BIN_NOOPT="$TMP/bin-noopt"; make_bin "$BIN_NOOPT" supervisorctl setsid curl
 FIX="$TMP/fix-deps-noopt"; make_fixture "$FIX" match
 run_doctor "$BIN_NOOPT" "$FIX"
 eq "deps-optional-absent-exit" "$rc" "0"
-for _db in supervisorctl setsid gitleaks curl; do
+for _db in supervisorctl setsid curl; do
   if grep -qE "^WARN[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-optional-warn-$_db"; else bad "deps-optional-warn-$_db"; fi
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
+
+# 43. Timeout tier (sonnet-audit S5 fix): absent timeout FAILs while
+#     EXEC_TIMEOUT_SEC is enabled (default), WARNs when explicitly 0.
+BIN_TOUT="$TMP/bin-notimeout"; make_bin "$BIN_TOUT" timeout
+FIX="$TMP/fix-timeout-enabled"; make_fixture "$FIX" match
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-enabled-exit" "$rc" "1"
+if grep -qE "^FAIL[[:space:]]+binary-timeout" "$TMP/out" && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/out"; then ok "timeout-absent-enabled-fail"; else bad "timeout-absent-enabled-fail"; cat "$TMP/out"; fi
+printf '# EXEC_TIMEOUT_SEC=0\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_TOUT" "$FIX"
+eq "timeout-absent-disabled-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
+
+# 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
+#     cases (sourced conf-lib) + doctor PASS naming the source file,
+#     FAIL when unresolved anywhere, local-overrides-tracked naming.
+. "$HERE/conf-lib.sh"
+mkdir -p "$TMP/cvl"
+printf '# OWNER_CONFIRM_USER=tracked-user\n' >"$TMP/cvl/workspace.conf"
+printf '# OWNER_CONFIRM_USER=local-user\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "local-user"
+printf '# OWNER_CONFIRM_USER=\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+rm -f "$TMP/cvl/workspace.local.conf"
+eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+printf '# OWNER_CONFIRM_USER=first-local\n# OWNER_CONFIRM_USER=\n# OWNER_CONFIRM_USER=last-local\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "last-local"
+# Release-scan guard (S2 fix, raw scan): tracked repo conf carries NO
+# commented-or-bare non-empty OWNER_CONFIRM_USER line anywhere, and the
+# exact empty template line is present.
+if grep -Eq '^[[:space:]]*#[[:space:]]*OWNER_CONFIRM_USER=[[:space:]]*[^[:space:]]|^OWNER_CONFIRM_USER=[^[:space:]]' "$HERE/workspace.conf"; then
+  bad "tracked-conf-raw-scan-empty-approver"
+else
+  ok "tracked-conf-raw-scan-empty-approver"
+fi
+if grep -qxF -- "# OWNER_CONFIRM_USER=" "$HERE/workspace.conf"; then ok "tracked-conf-empty-template-line"; else bad "tracked-conf-empty-template-line"; fi
+# Doctor: local-only PASS names the local file.
+FIX="$TMP/fix-approver-local"; make_fixture "$FIX" match
+sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
+printf '# OWNER_CONFIRM_USER=local-only-user\n' >"$FIX/scripts/workspace.local.conf"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-only-pass-names-local"; else bad "approver-local-only-pass-names-local"; cat "$TMP/out"; fi
+# Doctor: both set -> PASS names local (precedence).
+printf '# OWNER_CONFIRM_USER=test-owner\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-overrides-tracked"; else bad "approver-local-overrides-tracked"; cat "$TMP/out"; fi
+# Doctor: unresolved anywhere -> FAIL naming the init fix.
+rm -f "$FIX/scripts/workspace.local.conf"
+sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+eq "approver-unresolved-exit" "$rc" "1"
+if grep -qE "^FAIL[[:space:]]+approver-owner" "$TMP/out" && grep -qF -- "--owner-confirm-user" "$TMP/out"; then ok "approver-unresolved-fail-names-fix"; else bad "approver-unresolved-fail-names-fix"; cat "$TMP/out"; fi
+
+# 44. Default-branch ruleset (sonnet-audit S6): --network PASSes with a
+#     covering active ruleset (gh stub via FAKE_* envs), WARNs when
+#     none/unparseable; offline always WARN-skips (checked in §41 area
+#     output via the network case below re-run offline).
+FIX="$TMP/fix-ruleset"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch[[:space:]]+skipped offline" "$TMP/out"; then ok "ruleset-offline-warn-skip"; else bad "ruleset-offline-warn-skip"; cat "$TMP/out"; fi
+export GH_AGENT_BIN="$BIN_OK/gh" FAKE_GIT_REMOTE="https://github.com/owner/repo.git" FAKE_RULESETS_JSON='[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}}}]'
+run_doctor "$BIN_OK" "$FIX" --network
+if grep -qE "^PASS[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-network-covering-pass"; else bad "ruleset-network-covering-pass"; cat "$TMP/out"; fi
+export FAKE_RULESETS_JSON='[]'
+run_doctor "$BIN_OK" "$FIX" --network
+eq "ruleset-none-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-none-warn"; else bad "ruleset-none-warn"; cat "$TMP/out"; fi
+export FAKE_RULESETS_JSON='not-json{{'
+run_doctor "$BIN_OK" "$FIX" --network
+eq "ruleset-unparseable-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-unparseable-warn"; else bad "ruleset-unparseable-warn"; cat "$TMP/out"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

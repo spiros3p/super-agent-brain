@@ -17,6 +17,20 @@ conf_value() { # <file> <key>: last non-empty commented "# KEY=value", trimmed; 
   ' "$1" 2>/dev/null
 }
 
+conf_value_local() { # <workspace.conf-path> <key>: local sibling wins, else tracked
+  # Precedence: <dir-of-tracked>/workspace.local.conf (gitignored, 0600,
+  # init-written) first — same commented-form parser, last non-empty
+  # wins within the file — falling back to the tracked file when the
+  # local value is empty/absent. Scope in phase 1: OWNER_CONFIRM_USER
+  # (approver identity is per-installation, never shipped); the
+  # mechanism itself is generic for any key.
+  _cvl_v="$(conf_value "$(dirname -- "$1")/workspace.local.conf" "$2")"
+  if [ -z "$_cvl_v" ]; then
+    _cvl_v="$(conf_value "$1" "$2")"
+  fi
+  printf '%s' "$_cvl_v"
+}
+
 conf_slug_of() { # <path|name>: basename uppercased, non-alnum -> '_'; empty input -> empty
   [ -n "$1" ] || return 0
   _cs_v="$(basename -- "$1" 2>/dev/null || printf '%s' "$1")"

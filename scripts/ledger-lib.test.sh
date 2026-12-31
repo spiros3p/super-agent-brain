@@ -57,6 +57,10 @@ PYEOF
   export PATH="$TMP/fakebin:$PATH"
   echo "note: sqlite3 CLI absent in sandbox; using python3 sqlite3 stub for index tests"
 fi
+# Clean gitleaks stub (scripted-commit scanner 2 required, audit-fixes S1).
+mkdir -p "$TMP/glclean"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/glclean/gitleaks"; chmod +x "$TMP/glclean/gitleaks"
+export PATH="$TMP/glclean:$PATH"
 
 # shellcheck source=ledger-lib.sh
 . "$HERE/ledger-lib.sh"

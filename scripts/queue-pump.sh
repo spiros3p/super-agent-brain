@@ -2,7 +2,8 @@
 # Cron entrypoint that drains scripts/repo-queue.sh: each batch collects
 # ALL currently-queued repos (1 active task per repo, in parallel across
 # repos; no global parallel cap — local-only-sessions
-# R2, ADR-015), barrier-waits the batch, then finalizes each ticket.
+# R2, ADR-015), finalizes each ticket as it ends (wait -n, S5/E1;
+# per-pid wait fallback; no refill).
 # Non-goals: this pump itself stays SINGLETON (flock below untouched,
 # never parallelized), no two executors ever run in one checkout
 # (next_queued running-row skip + per-repo locks), and no
@@ -74,6 +75,7 @@ EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
 SUP_BIN="$ROOT/scripts/queue-supervisor.sh"
 MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
+# shellcheck disable=SC2034 # read by run_one_prepare (pump-prepare.sh)
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
@@ -87,6 +89,7 @@ QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
 . "$ROOT/scripts/pump-finalize.sh"
 
 # Per-spawn job-id uniqueness (R2): queue-pump-<pid>-<epoch>-<counter>-<reposlug>.
+# shellcheck disable=SC2034 # incremented by run_one_prepare (pump-prepare.sh)
 QP_JOB_COUNTER=0
 
 # Batch state (main-owned; run_one_prepare fills PREP_*, main snapshots
@@ -100,11 +103,13 @@ PREP_PIDFILE=""; PREP_JOB_ID=""; PREP_EXEC_PID=""; PREP_START_TS=""
 # "repo<TAB>ticket" -> 1. next_queued() excludes them so a parked row
 # (back to queued) is never re-picked in the same drain (loop safety);
 # the next pump process retries them fresh.
+# shellcheck disable=SC2034 # read by next_queued (pump-queue.sh), written by prepare/finalize paths
 declare -A QP_PARKED_SKIP=()
 
 # Per-batch prepare tries (main resets each batch): keys prepare already
 # consumed without spawning this batch; next_queued excludes them so a
 # busy-skip ticket is never re-picked inside the same collect loop.
+# shellcheck disable=SC2034 # read by next_queued (pump-queue.sh)
 declare -A QP_TRIED_SKIP=()
 
 for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
@@ -174,7 +179,7 @@ main() {
     exit 1
   fi
   local processed=0 spawned_total=0 next repo ticket rc remaining batch_stop
-  local bi bcode fin_rc key
+  local bi fin_rc key
   while true; do
     if [ "$MAX" != "0" ] && [ "$processed" -ge "$MAX" ]; then
       break
@@ -215,27 +220,57 @@ main() {
         # re-picked this batch (parked tickets also stay skip-listed
         # process-wide in QP_PARKED_SKIP).
         key="$repo"$'\t'"$ticket"
+        # shellcheck disable=SC2034 # read by next_queued (pump-queue.sh)
         QP_TRIED_SKIP["$key"]=1
       fi
     done
     if [ "${#B_SUP_PIDS[@]}" -eq 0 ]; then
       break
     fi
-    # Barrier: wait the whole batch before finalizing any member, then
-    # finalize each (sibling failures never affect other batch members).
-    for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
-      bcode=0
-      wait "${B_SUP_PIDS[bi]}" || bcode=$?
-      B_CODES[bi]="$bcode"
-    done
-    for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+    # Finish-as-each-ends (sonnet-audit S5/E1): reap completions with
+    # wait -n (pid->slot map) and finalize each job as it ends; batch
+    # collect above is unchanged and slots are NOT refilled. Accounting
+    # identical to the old barrier (processed++ on fin rc0, rc2 continue,
+    # fin rc1 stops the drain after draining remaining waits). Fallback:
+    # capability seeded per batch via pump_wait_n_supported (bash >= 5.1
+    # for wait -n -p; older bashes reject -p with EX_USAGE rc2), and any
+    # nonzero wait -n -p result with an empty pid flips immediately —
+    # reap remaining slots with per-pid waits in batch order through
+    # the same finalize path (never loops unfinalized).
+    declare -A B_DONE=()
+    local _waitn_ok=1 _wpid="" _wrc=0 _fb_slot=-1
+    pump_wait_n_supported || _waitn_ok=0
+    while [ "${#B_DONE[@]}" -lt "${#B_SUP_PIDS[@]}" ]; do
+      _wpid=""; _wrc=0
+      if [ "$_waitn_ok" -eq 1 ]; then
+        wait -n -p _wpid 2>/dev/null || _wrc=$?
+        if [ -z "$_wpid" ]; then
+          _waitn_ok=0
+        fi
+      fi
+      if [ "$_waitn_ok" -eq 0 ]; then
+        _fb_slot=-1
+        for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+          [ -z "${B_DONE[$bi]:-}" ] && { _fb_slot=$bi; break; }
+        done
+        [ "$_fb_slot" -ge 0 ] || break
+        _wpid="${B_SUP_PIDS[$_fb_slot]}"; _wrc=0
+        wait "$_wpid" || _wrc=$?
+        bi="$_fb_slot"
+      else
+        for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+          [ "${B_SUP_PIDS[$bi]}" = "$_wpid" ] && break
+        done
+        [ "$bi" -lt "${#B_SUP_PIDS[@]}" ] || break
+      fi
+      B_CODES[bi]="$_wrc"; B_DONE["$bi"]=1
       PREP_REPO="${B_REPOS[bi]}"; PREP_TICKET="${B_TICKETS[bi]}"
       PREP_LANE="${B_LANES[bi]}"; PREP_HAVE_DIR="${B_DIRS[bi]}"
       PREP_TIP_BEFORE="${B_TIPS[bi]}"; PREP_PIDFILE="${B_PIDFILES[bi]}"
       PREP_JOB_ID="${B_JOB_IDS[bi]}"; PREP_EXEC_PID="${B_EXEC_PIDS[bi]}"
       PREP_START_TS="${B_STARTS[bi]}"
       fin_rc=0
-      run_one_finalize "${B_CODES[bi]}" || fin_rc=$?
+      run_one_finalize "$_wrc" || fin_rc=$?
       if [ "$fin_rc" -eq 0 ]; then
         processed=$((processed + 1))
       fi
@@ -244,6 +279,14 @@ main() {
         break
       fi
     done
+    if [ "$batch_stop" -eq 1 ]; then
+      # Old barrier waited every member before stopping: drain the
+      # remaining waits (unfinalized, as before) so no job is orphaned.
+      for ((bi = 0; bi < ${#B_SUP_PIDS[@]}; bi++)); do
+        [ -n "${B_DONE[$bi]:-}" ] && continue
+        wait "${B_SUP_PIDS[bi]}" 2>/dev/null || true
+      done
+    fi
     if [ "$batch_stop" = "1" ]; then
       break
     fi

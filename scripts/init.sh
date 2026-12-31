@@ -10,11 +10,13 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]" >&2
+  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive] [--owner-confirm-user <login>]" >&2
 }
 
 DIR=""
 DRY_RUN=0
+NONINTERACTIVE=0
+OWNER_CONFIRM_USER_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir)
@@ -23,7 +25,10 @@ while [ "$#" -gt 0 ]; do
     --dry-run)
       DRY_RUN=1; shift ;;
     --non-interactive)
-      shift ;;  # documented no-op: init.sh never prompts (stdin ignored)
+      NONINTERACTIVE=1; shift ;;  # never prompts (incl. the approver prompt below)
+    --owner-confirm-user)
+      [ "$#" -ge 2 ] || { echo "init.sh: --owner-confirm-user needs a value" >&2; usage; exit 2; }
+      OWNER_CONFIRM_USER_FLAG="$2"; shift 2 ;;
     *)
       echo "init.sh: unknown arg $1" >&2; usage; exit 2 ;;
   esac
@@ -125,6 +130,7 @@ fi
 # uncommented-preserved blocks, so conf_value sees them.
 PRES_KEYS=(); PRES_LINES=()
 CPRES_KEYS=(); CPRES_LINES=()
+MIGRATED_APPROVER=""
 declare -A PRES_SEEN=()
 declare -A CPRES_SEEN=()
 if [ -f "$CONF" ]; then
@@ -133,6 +139,10 @@ if [ -f "$CONF" ]; then
       ckey="${BASH_REMATCH[1]}"; cval="${BASH_REMATCH[2]}"
       [ -n "$cval" ] || continue
       [ "$ckey" = "WORKSPACE_SLUG" ] && continue
+      # Approver migration (audit-fixes S2/U1): a tracked non-empty
+      # OWNER_CONFIRM_USER is diverted to the local conf below instead
+      # of being preserved into the regenerated tracked conf.
+      if [ "$ckey" = "OWNER_CONFIRM_USER" ]; then MIGRATED_APPROVER="$cval"; continue; fi
       cline="# $ckey=$cval"
       if [ -n "${CPRES_SEEN[$ckey]:-}" ]; then
         ci=0
@@ -150,6 +160,7 @@ if [ -f "$CONF" ]; then
     pkey="${pline%%=*}"
     [[ "$pkey" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [ "$pkey" = "WORKSPACE_SLUG" ] && continue
+    if [ "$pkey" = "OWNER_CONFIRM_USER" ]; then MIGRATED_APPROVER="${pline#*=}"; continue; fi
     if [ -n "${PRES_SEEN[$pkey]:-}" ]; then
       # Replace the earlier occurrence in place (last value, first position).
       pi=0
@@ -176,6 +187,9 @@ if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
     CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
   else
     CPRES_KEYS=(); CPRES_LINES=()
+    # MIGRATED_APPROVER capture (preservation loop above) is deliberately
+    # NOT cleared here: shadow dedup outcome must never lose a diverted
+    # approver (audit-fixes S2 fix — regression-proven approver loss).
   fi
 fi
 
@@ -207,13 +221,28 @@ trap 'rm -f "$NEWCONF"' EXIT
   printf '# whitespace-only env falls back to this conf value; explicit disable is\n'
   printf '# only unset env plus this key left empty/absent (legacy predicate).\n'
   printf '# PR_MERGE_REQUIRED_CHECKS=\n'
+  printf '# Commit guards for scripts/scripted-commit.sh (audit-fixes S4/E3):\n'
+  printf '# max newly-added files / max added+deleted diff lines per scripted\n'
+  printf '# commit; junk-shaped new paths refuse regardless. Read ONLY from this\n'
+  printf '# trusted platform conf (never the target repo'\''s own workspace.conf).\n'
+  printf '# Empty/absent = defaults (50/5000); 0 disables that guard. Manual\n'
+  printf '# owner commit is the override for legit junk-shaped paths (e.g. new\n'
+  printf '# .log fixtures).\n'
+  printf '# COMMIT_MAX_NEW_FILES=\n'
+  printf '# COMMIT_MAX_DIFF_LINES=\n'
+  printf '# Per-dispatch model spawn timeout in seconds for opencode-exec.sh\n'
+  printf '# (sonnet-audit S5/E1): wraps ONLY the model spawn (GNU timeout,\n'
+  printf '# TERM then KILL after 30s). Empty/absent = default 3600; 0 disables.\n'
+  printf '# EXEC_TIMEOUT_SEC=\n'
   printf '# GitHub login of the human owner for HIGH-risk owner confirmation\n'
   printf '# (scripts/owner-confirm.sh, ADR-017): a HIGH brief proceeds only when a\n'
   printf '# comment/issue by exactly this login (case-sensitive) contains the exact\n'
   printf '# approval phrase SABO-APPROVE ticket=<t> brief-sha256=<hex> head=<40hex>\n'
   printf '# (printf %%s of the raw brief | sha256sum; head = git -C <dir> rev-parse HEAD);\n'
   printf '# the approval is single-use (consumed on dispatch, replay refused);\n'
-  printf '# unset/empty refuses fail-closed before any gh call.\n'
+  printf '# unset/empty refuses fail-closed before any gh call. The approver login\n'
+  printf '# itself lives in gitignored scripts/workspace.local.conf (0600, written\n'
+  printf '# by init --owner-confirm-user; local wins over this tracked line).\n'
   printf '# OWNER_CONFIRM_USER=\n'
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
@@ -240,6 +269,11 @@ trap 'rm -f "$NEWCONF"' EXIT
 
 # .gitignore additions: names not already present (exact line or name/).
 gitignore_missing() { # prints names to append; reads $GITIGNORE if present
+  if [ -f "$GITIGNORE" ] && grep -qxF -- "scripts/workspace.local.conf" "$GITIGNORE" 2>/dev/null; then
+    :
+  else
+    printf '%s\n' "scripts/workspace.local.conf"
+  fi
   i=0
   while [ "$i" -lt "${#NAMES[@]}" ]; do
     name="${NAMES[$i]}"
@@ -252,6 +286,93 @@ gitignore_missing() { # prints names to append; reads $GITIGNORE if present
   done
 }
 ADDITIONS="$(gitignore_missing)"
+
+# Approver local conf (audit-fixes S2/U1): resolution order flag >
+# tty prompt (tty stdin only, never --non-interactive/non-tty) >
+# migrated tracked value. Writes gitignored scripts/workspace.local.conf
+# (0600) beside the generated workspace.conf; dry-run prints intent.
+LOCAL_CONF="$CONF_DIR/workspace.local.conf"
+_existing_local_approver=""
+if [ -f "$LOCAL_CONF" ]; then
+  _existing_local_approver="$(awk -v k="OWNER_CONFIRM_USER" '
+    $0 ~ "^[[:space:]]*#[[:space:]]*" k "=" {
+      v = substr($0, index($0, "=") + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (v != "") last = v
+    }
+    END { if (last != "") print last }
+  ' "$LOCAL_CONF" 2>/dev/null || true)"
+fi
+_approver_login="$OWNER_CONFIRM_USER_FLAG"
+_approver_migrated=0
+if [ -z "$_approver_login" ] && [ "$NONINTERACTIVE" != "1" ] && [ -t 0 ]; then
+  printf 'GitHub login for HIGH-risk owner approval (enter to skip): ' >/dev/tty 2>/dev/null || true
+  IFS= read -r _approver_login </dev/tty 2>/dev/null || _approver_login=""
+fi
+if [ -z "$_approver_login" ] && [ -z "$_existing_local_approver" ] && [ -n "$MIGRATED_APPROVER" ]; then
+  _approver_login="$MIGRATED_APPROVER"; _approver_migrated=1
+fi
+if [ -n "$_approver_login" ] && [ "$_approver_login" != "$_existing_local_approver" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ "$_approver_migrated" -eq 1 ]; then
+      echo "would migrate tracked OWNER_CONFIRM_USER into $LOCAL_CONF (0600) and clear the tracked line"
+    else
+      echo "would write $LOCAL_CONF (0600) with OWNER_CONFIRM_USER=$_approver_login"
+    fi
+  else
+    if ! mkdir -p "$CONF_DIR"; then
+      echo "init.sh: ERROR: cannot create $CONF_DIR" >&2; exit 1
+    fi
+    _tmp_local="$(mktemp "$CONF_DIR/.workspace.local.conf.XXXXXX")" || { echo "init.sh: ERROR: cannot create temp local conf" >&2; exit 1; }
+    printf '# OWNER_CONFIRM_USER=%s\n' "$_approver_login" >"$_tmp_local"
+    chmod 600 "$_tmp_local" || { echo "init.sh: ERROR: cannot chmod local conf" >&2; rm -f "$_tmp_local"; exit 1; }
+    mv "$_tmp_local" "$LOCAL_CONF" || { echo "init.sh: ERROR: cannot write $LOCAL_CONF" >&2; exit 1; }
+    if [ "$_approver_migrated" -eq 1 ]; then
+      echo "moved tracked approver into $LOCAL_CONF (gitignored; tracked line stays empty)"
+    else
+      echo "wrote approver local conf $LOCAL_CONF (0600, gitignored)"
+    fi
+  fi
+fi
+
+# gitleaks pinned install (audit-fixes S1): scripted-commit scanner 2
+# is REQUIRED fail-closed, so install the pinned release when missing.
+# sha256 verified against the pinned constants below (fetched from the
+# v8.30.1 release checksums file at authoring time). Dry-run prints
+# intent only; download/verify failure warns with the manual command
+# and never fails init (doctor FAILs until gitleaks lands).
+if ! command -v gitleaks >/dev/null 2>&1; then
+  _gl_ver="8.30.1"
+  _gl_os="$(uname -s)"; _gl_arch="$(uname -m)"
+  _gl_asset=""; _gl_sha=""
+  case "${_gl_os}-${_gl_arch}" in
+    Linux-x86_64) _gl_asset="gitleaks_${_gl_ver}_linux_x64.tar.gz"; _gl_sha="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" ;;
+    Linux-aarch64|Linux-arm64) _gl_asset="gitleaks_${_gl_ver}_linux_arm64.tar.gz"; _gl_sha="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080" ;;
+    Darwin-arm64) _gl_asset="gitleaks_${_gl_ver}_darwin_arm64.tar.gz"; _gl_sha="b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5" ;;
+    Darwin-x86_64) _gl_asset="gitleaks_${_gl_ver}_darwin_x64.tar.gz"; _gl_sha="dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709" ;;
+  esac
+  _gl_dest="${HOME}/.local/bin"
+  if [ -n "$_gl_asset" ]; then
+    _gl_url="https://github.com/gitleaks/gitleaks/releases/download/v${_gl_ver}/${_gl_asset}"
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "init.sh: would install gitleaks v${_gl_ver} from ${_gl_url} (sha256 ${_gl_sha}) to ${_gl_dest}/gitleaks (dry-run)"
+    else
+      _gl_tmp="$(mktemp -d 2>/dev/null || true)"
+      _gl_ok=0
+      if [ -n "$_gl_tmp" ] && curl -fsSL --max-time 120 -o "$_gl_tmp/gl.tgz" "$_gl_url" && printf '%s  %s\n' "$_gl_sha" "$_gl_tmp/gl.tgz" | sha256sum -c - >/dev/null 2>&1; then
+        mkdir -p "$_gl_dest" && tar -xzf "$_gl_tmp/gl.tgz" -C "$_gl_tmp" gitleaks && install -m 0755 "$_gl_tmp/gitleaks" "$_gl_dest/gitleaks" && _gl_ok=1
+      fi
+      if [ "$_gl_ok" = "1" ]; then
+        echo "init.sh: installed gitleaks_${_gl_ver} to ${_gl_dest}/gitleaks (sha256 verified)"
+      else
+        echo "init.sh: WARN: pinned gitleaks_${_gl_ver} install failed (download/sha256); manual install: curl -fsSL ${_gl_url} -o /tmp/gl.tgz && printf '%s  %s\n' ${_gl_sha} /tmp/gl.tgz | sha256sum -c - && tar -xzf /tmp/gl.tgz -C ${_gl_dest} gitleaks" >&2
+      fi
+      [ -n "$_gl_tmp" ] && rm -rf "$_gl_tmp"
+    fi
+  else
+    echo "init.sh: WARN: no pinned gitleaks asset for ${_gl_os}-${_gl_arch}; install manually from https://github.com/gitleaks/gitleaks/releases/tag/v${_gl_ver}" >&2
+  fi
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "Dry run: would write $CONF:"
@@ -353,6 +474,8 @@ esac
 echo ""
 echo "GitHub ruleset (one-time, owner-run — agent token lacks admin by design)"
 echo "Skip this if a protect-main ruleset already exists (a duplicate POST creates a second ruleset)."
+echo "When: before the first merge to the default branch through pr-merge.sh (it refuses default-branch merges without an active covering ruleset), or when doctor.sh --network warns 'ruleset-default-branch'."
+echo "Note: PR_MERGE_ALLOWED_BASES cannot open the default branch — a verified active ruleset is required there."
 echo "Run once as the repo owner (replace the placeholder if shown):"
 echo "gh api --method POST repos/$_ruleset_repo/rulesets --input /dev/stdin <<'JSON'"
 cat <<'JSON'

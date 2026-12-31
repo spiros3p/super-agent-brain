@@ -1,6 +1,6 @@
 # DECISIONS - Architecture Decision Records
 
-> One file per locked architectural decision. Status is one of: `accepted` / `superseded` / `challenged`. The orchestrator cites ADRs in briefs when the "why" matters.
+> One file per locked architectural decision. Status is one of: `accepted` / `superseded` / `challenged` / `proposed` (proposed/spike docs are not locked decisions and authorize no implementation). The orchestrator cites ADRs in briefs when the "why" matters.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -21,3 +21,4 @@
 | ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent role sessions | accepted |
 | ADR-016 | Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation | accepted |
 | ADR-017 | Approval protocol: head-bound phrase, comment-key consumption ledger, replay refusal | accepted |
+| ADR-019 | Executor isolation spike: hostile-agent-resistant evidence options (proposed, doc-only) | proposed |
