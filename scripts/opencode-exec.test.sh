@@ -17,6 +17,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (OWNER_CONFIRM_GH_BIN/GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
+
 TMP="$(mktemp -d /tmp/opencode-exec-test.XXXXXX)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
@@ -97,6 +99,9 @@ cat >"$TMP/stub-gh.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GH_STUB_LOG:?missing GH_STUB_LOG}"
 case "$*" in
+  "api user --jq .login")
+    if [ "${STUB_OC_USER_FAIL:-0}" = "1" ]; then echo "gh: api user failure (stub)" >&2; exit 1; fi
+    printf '%s\n' "${STUB_OC_BOT_LOGIN:-freb-bot}" ;;
   *999999*) echo "gh: HTTP 404 Not Found" >&2; exit 1 ;;
   *888888*) echo "dial tcp: network unreachable" >&2; exit 1 ;;
   *)
@@ -816,6 +821,23 @@ mkdir -p "$TMP/oc-noconf/scripts"
 oc_lib_rc=0; : >"$GH_STUB_LOG"
 ROOT="$TMP/oc-noconf" owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
 if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ] && grep -qF "OWNER_CONFIRM_USER not configured in scripts/workspace.local.conf or scripts/workspace.conf; refusing" "$TMP/oc-lib.err"; then echo "ok: oc-lib-owner-unset-refused-no-call"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-owner-unset rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# P2-1 bot-identity + hook gating (sonnet-audit-2 S4): (a) env hook ignored
+# without ROLE_SCOPE_ALLOW_TESTS -> sibling default, stub never called;
+# (b) verifying login == approver -> distinct-bot refusal before approval
+# fetch; (c) api user failure -> cannot-verify-verifying-agent-identity.
+export STUB_OC_LOGIN="test-owner" STUB_OC_TITLE=""
+STUB_OC_BODY="please proceed: $(oc_phrase_of t-oc "$oc_lib_hash") thanks"; export STUB_OC_BODY
+oc_lib_rc=0; : >"$GH_STUB_LOG"
+( unset ROLE_SCOPE_ALLOW_TESTS; OWNER_CONFIRM_GH_BIN="$TMP/stub-gh.sh" owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" ) >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+if [ "$oc_lib_rc" -ne 0 ] && [ ! -s "$GH_STUB_LOG" ]; then echo "ok: oc-lib-hook-ignored-without-flag"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-hook-ignored-without-flag rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+oc_lib_rc=0; : >"$GH_STUB_LOG"; export STUB_OC_BOT_LOGIN="test-owner"
+owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+if [ "$oc_lib_rc" -ne 0 ] && grep -qF "distinct bot" "$TMP/oc-lib.err" && ! grep -qF "api repos/" "$GH_STUB_LOG"; then echo "ok: oc-lib-bot-equals-owner-refused"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-bot-equals-owner rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+unset STUB_OC_BOT_LOGIN
+oc_lib_rc=0; : >"$GH_STUB_LOG"; export STUB_OC_USER_FAIL=1
+owner_confirm_verified "org/svc-a#42" "org/svc-a" t-oc "$oc_lib_hash" "0000000000000000000000000000000000000000" >/dev/null 2>"$TMP/oc-lib.err" || oc_lib_rc=$?
+if [ "$oc_lib_rc" -ne 0 ] && grep -qF "cannot verify verifying agent identity" "$TMP/oc-lib.err" && ! grep -qF "api repos/" "$GH_STUB_LOG"; then echo "ok: oc-lib-api-user-failure-refused"; PASS=$((PASS+1)); else echo "NOT OK: oc-lib-api-user-failure rc=$oc_lib_rc log=[$(cat "$GH_STUB_LOG")] err:"; cat "$TMP/oc-lib.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+unset STUB_OC_USER_FAIL
 # ADR-017 lib cases: head-less old phrase refuses; wrong head refuses;
 # bad head shape refuses pre-gh; key helper both forms; consume ledger
 # (first ok exact row, replay rc1 no dup, different key ok, consumed rc0).

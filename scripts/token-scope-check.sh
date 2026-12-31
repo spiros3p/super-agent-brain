@@ -24,7 +24,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TOKEN_SCOPE_ROOT:-$(dirname "$SCRIPT_DIR")}"
-GH_BIN="${TOKEN_SCOPE_GH_BIN:-gh}"
+GH_BIN="gh"
+# Gated env hook (P2-1): TOKEN_SCOPE_GH_BIN honored only under
+# ROLE_SCOPE_ALLOW_TESTS=1 -- inline exact predicate (same semantics as
+# conf-lib test_hook_allowed; this read precedes the conf-lib source).
+if [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]; then GH_BIN="${TOKEN_SCOPE_GH_BIN:-$GH_BIN}"; fi
 REPO_ARG=""
 SNAPSHOT=""
 SNAP_TMP=""

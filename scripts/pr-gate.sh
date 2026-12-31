@@ -11,7 +11,10 @@
 #   comma-separated, e.g. auto-merge-deps.sh additions/deletions/
 #   reviewDecision/files/url). Empty <repo> omits --repo. Binary resolution:
 #   $GH_AGENT_BIN, else $GH_BIN, else $GH_AGENT, else gh-agent.sh beside
-#   this file (the pr-merge.sh/auto-merge-deps.sh pattern).
+#   this file (the pr-merge.sh/auto-merge-deps.sh pattern). Env seams
+#   honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib
+#   test_hook_allowed, sonnet-audit-2 P2-1); production falls straight
+#   to the sibling gh-agent.sh.
 #
 # prgate_ci_green <detail-json>
 #   Exit 0 iff statusCheckRollup is present, non-empty, and every entry is
@@ -68,7 +71,8 @@ prgate_required_checks() { # print raw PR_MERGE_REQUIRED_CHECKS (non-empty env w
 
 prgate_fetch_detail() { # <repo> <pr> <outfile-json> [extra-fields-csv]
   local _repo="${1:-}" _pr="${2:-}" _out="${3:-}" _extra="${4:-}"
-  local _bin="${GH_AGENT_BIN:-${GH_BIN:-${GH_AGENT:-$_PRGATE_DIR/gh-agent.sh}}}"
+  local _bin=""
+  _bin="$(_prgate_resolve_gh_bin)"
   local _fields="number,title,body,headRefName,headRefOid,baseRefName,baseRefOid,statusCheckRollup"
   [ -n "$_pr" ] && [ -n "$_out" ] || return 1
   [ -z "$_extra" ] || _fields="$_fields,$_extra"
@@ -175,8 +179,26 @@ prgate_review_outcome() { # <state-dir> <ticket> <head-sha>: print model iff lat
   printf '%s\n' "$_m"
 }
 
+_prgate_resolve_gh_bin() { # print resolved gh binary (prgate_fetch_detail resolution, P2-1 gating)
+  # Internal assignments keep working: a GH_AGENT_BIN set in-shell but
+  # NOT exported is a derived resolved var (e.g. auto-merge-deps.sh
+  # pins GH_AGENT_BIN="$GH_BIN" after its own gated read; pr-merge.sh
+  # resolves GH_AGENT_BIN from its gated GH_AGENT read), not env input.
+  # Env-origin candidates (exported GH_AGENT_BIN/GH_BIN/GH_AGENT) are
+  # honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib
+  # test_hook_allowed); production falls straight to the sibling.
+  if [ -n "${GH_AGENT_BIN:-}" ] && ! export -p 2>/dev/null | grep -q 'declare -x GH_AGENT_BIN='; then
+    printf '%s' "$GH_AGENT_BIN"; return 0
+  fi
+  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+    printf '%s' "${GH_AGENT_BIN:-${GH_BIN:-${GH_AGENT:-$_PRGATE_DIR/gh-agent.sh}}}"
+  else
+    printf '%s' "$_PRGATE_DIR/gh-agent.sh"
+  fi
+}
+
 _prgate_gh_bin() { # print gh-agent binary path (prgate_fetch_detail resolution)
-  printf '%s' "${GH_AGENT_BIN:-${GH_BIN:-${GH_AGENT:-$_PRGATE_DIR/gh-agent.sh}}}"
+  _prgate_resolve_gh_bin
 }
 
 prgate_default_branch() { # <owner/repo>: print default branch; rc1 when undeterminable

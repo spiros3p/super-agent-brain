@@ -376,5 +376,18 @@ case "$BODY" in
     FULL_BODY="$BODY" ;;
   *) FULL_BODY="${BODY}${FOOTER}" ;;
 esac
-GH_AGENT="${GH_AGENT:-$ROOT/gh-agent.sh}"
+# Gated env hooks (sonnet-audit-2 P2-1): pull in conf-lib's
+# test_hook_allowed when absent (side-effect free; guarded for copies
+# without conf-lib beside this file, where hooks stay ignored).
+if ! declare -F test_hook_allowed >/dev/null 2>&1 && [ -f "$ROOT/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/conf-lib.sh"
+fi
+# Gated env hook (P2-1): GH_AGENT honored only under
+# ROLE_SCOPE_ALLOW_TESTS=1 (test_hook_allowed); else sibling default.
+_env_gh_agent="${GH_AGENT:-}"
+GH_AGENT="$ROOT/gh-agent.sh"
+if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed && [ -n "$_env_gh_agent" ]; then
+  GH_AGENT="$_env_gh_agent"
+fi
 exec "$GH_AGENT" pr create --repo "$REPO" --base "$BASE" --head "$HEAD" --title "$TITLE" --body "$FULL_BODY"

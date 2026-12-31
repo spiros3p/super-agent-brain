@@ -62,8 +62,18 @@
 #   'cannot verify'. Fail-closed throughout.
 #   Binary resolution: $OWNER_CONFIRM_GH_BIN (test seam), else
 #   $GH_AGENT_BIN, else gh-agent.sh beside this file (the pr-gate.sh
-#   pattern). Never prints a token; the reference itself (a public
-#   URL/id) may be echoed in errors.
+#   pattern). Env seams are honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1
+#   (conf-lib test_hook_allowed, sonnet-audit-2 P2-1); production
+#   ignores them and uses the sibling gh-agent.sh. GH_AGENT_ENV (the
+#   token-file location gh-agent.sh reads) is operator configuration,
+#   deliberately NOT gated -- the bot-identity check below bounds its
+#   abuse for approvals. Identity check: after binary + approver
+#   resolution and BEFORE fetching the approval object, the verifying
+#   agent's login (`gh api user --jq .login` via the resolved binary)
+#   must resolve and must differ from OWNER_CONFIRM_USER (distinct
+#   bot); empty/nonzero/equal all refuse fail-closed, for every
+#   reference form. Never prints a token; the reference itself (a
+#   public URL/id) may be echoed in errors.
 
 _OWNER_CONFIRM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _OWNER_CONFIRM_ROOT="$(cd "$_OWNER_CONFIRM_DIR/.." && pwd)"
@@ -79,6 +89,7 @@ owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-s
   local _ref="${1:-}" _expected="${2:-}" _ticket="${3:-}" _hash="${4:-}" _head="${5:-}"
   local _o="" _r="" _n="" _cid="" _path="" _bin="" _out="" _rc=0
   local _owner_user="" _conf="" _login="" _body="" _parse_rc=0 _phrase=""
+  local _bot_login="" _bot_rc=0
 
   if [[ "$_ref" =~ ^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)#issuecomment-([1-9][0-9]*)$ ]]; then
     _o="${BASH_REMATCH[1]}"; _r="${BASH_REMATCH[2]}"; _n="${BASH_REMATCH[4]}"; _cid="${BASH_REMATCH[5]}"
@@ -119,7 +130,27 @@ owner_confirm_verified() { # <reference> <expected-owner/repo> <ticket> <brief-s
     return 1
   fi
 
-  _bin="${OWNER_CONFIRM_GH_BIN:-${GH_AGENT_BIN:-$_OWNER_CONFIRM_DIR/gh-agent.sh}}"
+  # Gated env seams (P2-1): honored only under ROLE_SCOPE_ALLOW_TESTS=1
+  # (conf-lib test_hook_allowed); production falls straight to the
+  # sibling gh-agent.sh, never to a neighboring env candidate.
+  _bin="$_OWNER_CONFIRM_DIR/gh-agent.sh"
+  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+    _bin="${OWNER_CONFIRM_GH_BIN:-${GH_AGENT_BIN:-$_bin}}"
+  fi
+
+  # Bot-identity check (P2-1, before any approval fetch): the
+  # verifying agent must be a distinct bot from the approver.
+  _bot_login="$("$_bin" api user --jq .login 2>/dev/null)" || _bot_rc=$?
+  _bot_login="$(printf '%s' "$_bot_login" | head -n 1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ "$_bot_rc" -ne 0 ] || [ -z "$_bot_login" ]; then
+    echo "owner-confirm: cannot verify '$_ref': cannot verify verifying agent identity (gh api user failed or empty login); refusing" >&2
+    return 1
+  fi
+  if [ "$_bot_login" = "$_owner_user" ]; then
+    echo "owner-confirm: cannot verify '$_ref': verifying agent login '$_bot_login' equals approver OWNER_CONFIRM_USER -- approvals must be verified by a distinct bot identity (configure the gh-agent.env bot token); refusing" >&2
+    return 1
+  fi
+
   _out="$("$_bin" api "$_path" 2>&1)" || _rc=$?
   if [ "$_rc" -ne 0 ]; then
     case "$_out" in

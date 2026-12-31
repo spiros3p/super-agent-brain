@@ -2489,6 +2489,25 @@ git -C "$_fbdir" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 _fb_out="$(cd "$_fbdir" && prgate_default_branch o/r 2>/dev/null || true)"
 rm -f "$FAKE_DIR/defaultbranch-fail"
 check "s6-fallback-positive-repo-bound" "$_fb_out" "main"
+# P2-1 (S4): pr-gate env hooks ignored without ROLE_SCOPE_ALLOW_TESTS --
+# GH_AGENT=fake-gh (which logs to FAKE_LOG) must NOT be called;
+# prgate_fetch_detail falls to the sibling gh-agent.sh stub beside a
+# copied pr-gate.sh. With the flag the env hook wins (and every other
+# case in this suite already runs under the exported flag).
+_p21dir="$Tworking/p21"; mkdir -p "$_p21dir"
+cp "$HERE/pr-gate.sh" "$_p21dir/pr-gate.sh"
+cat >"$_p21dir/gh-agent.sh" <<'SIBEOF'
+#!/usr/bin/env bash
+printf 'SIBLING-GH-USED %s\n' "$*" >>"$FAKE_LOG"
+printf '{"number": 5}\n'
+SIBEOF
+chmod +x "$_p21dir/gh-agent.sh"
+: >"$FAKE_LOG"
+set +e
+(cd "$_p21dir" && env -u ROLE_SCOPE_ALLOW_TESTS GH_AGENT="$Tworking/fake-gh.sh" FAKE_LOG="$FAKE_LOG" FAKE_DIR="$FAKE_DIR" bash -c '. ./pr-gate.sh; prgate_fetch_detail o/r 5 "$1"' _ "$Tworking/p21-out.json") >/dev/null 2>&1; _p21rc=$?
+set -e
+if grep -qF "SIBLING-GH-USED" "$FAKE_LOG" && ! grep -qE "^pr view" "$FAKE_LOG"; then check "p21-hook-ignored-without-flag" "yes" "yes"; else check "p21-hook-ignored-without-flag" "$(cat "$FAKE_LOG")" "SIBLING-GH-USED-only"; fi
+check "p21-hook-ignored-fetch-rc" "$_p21rc" "0"
 # prgate_review_model unit: latest sidecar row wins, missing -> unknown.
 check "prgate-asrun-latest-ok" "$(prgate_review_model "$Tstate" t-asrun9 deadbeef)" "ok custom/a-model"
 check "prgate-asrun-missing-unknown" "$(prgate_review_model "$Tstate" t-asrun9 nohead)" "unknown"
