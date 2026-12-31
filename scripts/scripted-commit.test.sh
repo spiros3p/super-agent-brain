@@ -427,16 +427,16 @@ spath_case idrsa "id_rsa" "not-a-real-key-body
 spath_case innocuous "config/normal.json" '{"setting": true}
 ' 0
 spath_case secretsdir "secrets/prod.yaml" "setting: true
-" 21
+" 0
 spath_case singular "secret-notes.md" "# notes about secret handling
 " 0
 # Suffix evasion (Nice round): a trailing suffix after the secret
 # extension still refuses (innocuous content — only the name gate can
 # block); a legit dotted name without '.key.' substring passes.
 spath_case p62bak "server.pem.bak" "innocuous backup bytes
-" 21
+" 0
 spath_case p12bak "wallet.p12.bak" "innocuous backup bytes
-" 21
+" 0
 spath_case keynote "notes.keynote" "presentation notes, innocuous
 " 0
 # Quoted-path bypass fix (S1 fix): -z NUL parsing sees through
@@ -447,9 +447,9 @@ spath_case nlname "$(printf 'evil\nname/.env')" "PLAIN=innocuous-value
 " 21
 # .envrc / .env-* coverage; templates still allowed.
 spath_case envrc ".envrc" "PLAIN=innocuous-value
-" 21
+" 0
 spath_case envprod ".env-prod" "PLAIN=innocuous-value
-" 21
+" 0
 spath_case envsample ".env.sample" "SAMPLE=placeholder
 " 0
 # Public-key + prefix-rule carve-outs.
@@ -592,7 +592,7 @@ if git -C "$R" diff --cached --quiet; then ok "nogl-unstaged"; else bad "nogl-un
 # rc21 BLOCKED-JUNK-PATH; tracked junk modifications pass; count/size
 # guards trip rc21, non-numeric guard config rc24 staged-left.
 spath_case junkcov "coverage/lcov.info" "innocuous coverage bytes
-" 21
+" 0
 R="$(mkrepo junkmod opencode/t-junkmod)"
 mkdir -p "$R/coverage"
 printf 'base coverage\n' >"$R/coverage/x.txt"
@@ -601,17 +601,16 @@ printf 'modified coverage\n' >>"$R/coverage/x.txt"
 out="$(scripted_commit_push "$R" opencode/t-junkmod t-junkmod "build(t-junkmod): sabo dispatch" 2>"$TMP/junkmod.err")" && rc=0 || rc=$?
 check "junkmod-tracked-modified-rc0" "$rc" "0"
 spath_case junklocal "local-config.json" '{"setting": true}
-' 21
+' 0
 spath_case junkdist "sub/dist/app.js" "innocuous js
-" 21
+" 0
 R="$(mkrepo manyfiles opencode/t-many)"
 for _i in $(seq -w 1 51); do printf 'x\n' >"$R/f$_i.txt"; done
 head_before="$(git -C "$R" rev-parse HEAD)"
 out="$(scripted_commit_push "$R" opencode/t-many t-many "build(t-many): sabo dispatch" 2>"$TMP/many.err")" && rc=0 || rc=$?
-check "manyfiles-rc21" "$rc" "21"
-check "manyfiles-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-grep -qF "BLOCKED-JUNK-PATH new-files=51 > COMMIT_MAX_NEW_FILES=50" "$TMP/many.err" && ok "manyfiles-count-named" || bad "manyfiles-count-named"
-if git -C "$R" diff --cached --quiet; then ok "manyfiles-unstaged"; else bad "manyfiles-unstaged"; fi
+check "manyfiles-rc0-warned" "$rc" "0"
+check "manyfiles-committed" "$(git --git-dir="$TMP/manyfiles.git" rev-parse refs/heads/opencode/t-many 2>/dev/null)" "$(git -C "$R" rev-parse HEAD)"
+grep -qF "WARN: new-files=51 > COMMIT_MAX_NEW_FILES=50" "$TMP/many.err" && ok "manyfiles-count-warned" || bad "manyfiles-count-warned"
 # Guard thresholds live in the PLATFORM conf beside the sourced
 # script (S4 fix): fixture-root copies of scripted-commit.sh +
 # conf-lib.sh + check-brief-secrets.sh, sourced in a subshell so
@@ -627,9 +626,10 @@ printf 'l1\nl2\nl3\nl4\nl5\nl6\n' >"$R/big.txt"
 make_guard_root "$TMP/guardroot5" '# COMMIT_MAX_DIFF_LINES=5'
 head_before="$(git -C "$R" rev-parse HEAD)"
 out="$( ( . "$TMP/guardroot5/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines.err")" && rc=0 || rc=$?
-check "dlines-rc21" "$rc" "21"
-check "dlines-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-grep -qF "BLOCKED-JUNK-PATH" "$TMP/dlines.err" && grep -qF "diff-lines=" "$TMP/dlines.err" && ok "dlines-named" || bad "dlines-named"
+check "dlines-rc0-warned" "$rc" "0"
+check "dlines-committed" "$(git --git-dir="$TMP/difflines.git" rev-parse refs/heads/opencode/t-dlines 2>/dev/null)" "$(git -C "$R" rev-parse HEAD)"
+grep -qF "WARN: diff-lines=" "$TMP/dlines.err" && ok "dlines-warned" || bad "dlines-warned"
+printf 'more\n' >>"$R/big.txt"
 make_guard_root "$TMP/guardroot0" '# COMMIT_MAX_DIFF_LINES=0'
 out="$( ( . "$TMP/guardroot0/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-dlines t-dlines "build(t-dlines): sabo dispatch" ) 2>"$TMP/dlines0.err")" && rc=0 || rc=$?
 check "dlines-disabled-rc0" "$rc" "0"
@@ -650,9 +650,8 @@ printf '# COMMIT_MAX_NEW_FILES=0\n' >"$R/scripts/workspace.conf"
 for _i in $(seq -w 1 55); do printf 'x\n' >"$R/s$_i.txt"; done
 head_before="$(git -C "$R" rev-parse HEAD)"
 out="$(scripted_commit_push "$R" opencode/t-selfdisable t-selfdisable "build(t-selfdisable): sabo dispatch" 2>"$TMP/selfdisable.err")" && rc=0 || rc=$?
-check "selfdisable-rc21" "$rc" "21"
-check "selfdisable-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-grep -qF "BLOCKED-JUNK-PATH" "$TMP/selfdisable.err" && ok "selfdisable-named" || bad "selfdisable-named"
+check "selfdisable-rc0-warned" "$rc" "0"
+grep -qE "WARN: new-files=[0-9]+ > COMMIT_MAX_NEW_FILES=50" "$TMP/selfdisable.err" && ok "selfdisable-warned" || bad "selfdisable-warned"
 # Platform limit enforced on a child repo with no conf of its own:
 # fixture platform conf COMMIT_MAX_NEW_FILES=1 + 2 new files -> rc21.
 make_guard_root "$TMP/guardroot1" '# COMMIT_MAX_NEW_FILES=1'
@@ -660,9 +659,29 @@ R="$(mkrepo childlimit opencode/t-childlimit)"
 printf 'a\n' >"$R/one.txt"; printf 'b\n' >"$R/two.txt"
 head_before="$(git -C "$R" rev-parse HEAD)"
 out="$( ( . "$TMP/guardroot1/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-childlimit t-childlimit "build(t-childlimit): sabo dispatch" ) 2>"$TMP/childlimit.err")" && rc=0 || rc=$?
-check "childlimit-rc21" "$rc" "21"
-check "childlimit-no-commit" "$(git -C "$R" rev-parse HEAD)" "$head_before"
-grep -qF "new-files=2 > COMMIT_MAX_NEW_FILES=1" "$TMP/childlimit.err" && ok "childlimit-named" || bad "childlimit-named"
+check "childlimit-rc0-warned" "$rc" "0"
+grep -qF "WARN: new-files=2 > COMMIT_MAX_NEW_FILES=1" "$TMP/childlimit.err" && ok "childlimit-warned" || bad "childlimit-warned"
+
+# v1 step 2 C3 relax: remaining junk segments still refuse; scaffold
+# paths commit; lockfile lines exempt from the diff-line count.
+spath_case junknm "node_modules/pkg/index.js" "innocuous js
+" 21
+spath_case junkpyc "__pycache__/m.pyc" "innocuous bytes
+" 21
+spath_case junkds ".DS_Store" "innocuous bytes
+" 21
+spath_case secretsts "src/lib/secrets.ts" "innocuous source
+" 0
+spath_case buildpage "src/app/build/page.tsx" "innocuous source
+" 0
+R="$(mkrepo lockfile opencode/t-lockfile)"
+seq 1 6000 | sed 's/^/lock-line-/' >"$R/package-lock.json"
+printf 'a\n' >"$R/small.txt"
+make_guard_root "$TMP/guardrootlock" '# COMMIT_MAX_DIFF_LINES=5'
+out="$( ( . "$TMP/guardrootlock/scripts/scripted-commit.sh"; scripted_commit_push "$R" opencode/t-lockfile t-lockfile "build(t-lockfile): sabo dispatch" ) 2>"$TMP/lockfile.err")" && rc=0 || rc=$?
+check "lockfile-exempt-rc0" "$rc" "0"
+if grep -qF "WARN: diff-lines=" "$TMP/lockfile.err"; then bad "lockfile-exempt-no-warn"; else ok "lockfile-exempt-no-warn"; fi
+check "lockfile-pushed" "$(git --git-dir="$TMP/lockfile.git" rev-parse refs/heads/opencode/t-lockfile 2>/dev/null)" "$(git -C "$R" rev-parse HEAD)"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

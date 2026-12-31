@@ -303,6 +303,28 @@ _credential_blocked=0
 _blocked_ref="BLOCKED-CREDENTIAL"
 _scripted_exit=0
 if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
+  # C2 (v1 step 2): agent self-commits -> reset --soft to pre-spawn HEAD (normal scan path below);
+  # non-ancestor HEADs fail closed (never --soft across divergence).
+  _pre_head="$(cat "$STATE/pre-spawn-head" 2>/dev/null || true)"
+  _cur_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  _cur_branch="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
+  _c2_fail=0
+  if [ -n "$_pre_head" ] && [ "$_cur_branch" = "$BRANCH" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ]; then
+    if git -C "$REAL_DIR" merge-base --is-ancestor "$_pre_head" "$_cur_head" 2>/dev/null; then
+      if git -C "$REAL_DIR" reset --soft "$_pre_head" >/dev/null 2>&1; then
+        echo "opencode-exec: agent-committed work on $BRANCH reset --soft to pre-spawn HEAD $_pre_head for the normal scan/commit/push path (ticket $TICKET)" >&2
+      else
+        echo "opencode-exec: FAIL: git reset --soft to pre-spawn HEAD $_pre_head failed on $BRANCH for ticket $TICKET; refusing to proceed (agent commits left in place, nothing pushed by this path)" >&2
+        _c2_fail=1
+      fi
+    else
+      echo "opencode-exec: FAIL: ticket branch $BRANCH HEAD $_cur_head is not descended from pre-spawn HEAD $_pre_head (rewritten history) for ticket $TICKET; refusing reset --soft (would orphan agent commits); nothing pushed by this path" >&2
+      _c2_fail=1
+    fi
+  fi
+  if [ "$_c2_fail" -eq 1 ]; then
+    _scripted_exit=24
+  else
   _pre_rc=0
   _pre_dirty="$(dirty_lines "$REAL_DIR")" || _pre_rc=$?
   if [ "$_pre_rc" -eq 0 ] && [ -n "$_pre_dirty" ]; then
@@ -322,7 +344,14 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     fi
     case "$_sc_rc" in
       0)
-        echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET" >&2 ;;
+        # C2 invariant: remote SHA == local SHA required (never silent 0).
+        _vr="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"; _lh="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+        if [ -n "$_vr" ] && [ "$_vr" = "$_lh" ]; then
+          echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh)" >&2
+        else
+          _scripted_exit=23
+          echo "opencode-exec: FAIL: post-push remote SHA '${_vr:-unknown}' != local HEAD '${_lh:-unknown}' on $BRANCH for ticket $TICKET (push guarantee violated); wrapper exit 23 (exec rc 0)" >&2
+        fi ;;
       10) ;;
       21)
         _credential_blocked=1
@@ -340,6 +369,40 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
       *)
         echo "opencode-exec: WARN: scripted commit failed (exit $_sc_rc) for ticket $TICKET; falling through to dirty-finish handling for leftovers" >&2 ;;
     esac
+  elif [ "$_cur_branch" = "$BRANCH" ]; then
+      # C2 clean-but-ahead: range-scan + push unpushed ticket-branch commits.
+    _lh_now="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _remote_tip="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+    if [ -n "$_lh_now" ] && [ "$_lh_now" != "$_remote_tip" ]; then
+      _sc_rc=0; _sc_out=""
+      _sc_out="$(scripted_push_range "$REAL_DIR" "$BRANCH" "$TICKET")" || _sc_rc=$?
+      case "$_sc_rc" in
+        0)
+          _vr="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+          if [ -n "$_vr" ] && [ "$_vr" = "$_lh_now" ]; then
+            echo "opencode-exec: clean-ahead commits pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh_now)" >&2
+          else
+            _scripted_exit=23
+            echo "opencode-exec: FAIL: post-push remote SHA '${_vr:-unknown}' != local HEAD '$_lh_now' on $BRANCH for ticket $TICKET (push guarantee violated); wrapper exit 23 (exec rc 0)" >&2
+          fi ;;
+        10) ;;
+        21)
+          _credential_blocked=1
+          _scripted_exit=1
+          echo "opencode-exec: FAIL: credential range scan blocked push of ahead commits for ticket $TICKET on $BRANCH; local commits stay unpushed (no stash); wrapper exit 1 (exec rc 0)" >&2 ;;
+        22)
+          _scripted_exit=22
+          echo "opencode-exec: FAIL: clean-ahead push wrong-branch (exit 22) for ticket $TICKET; wrapper exit 22 (exec rc 0)" >&2 ;;
+        23)
+          _scripted_exit=23
+          echo "opencode-exec: FAIL: clean-ahead push failed (exit 23) for ticket $TICKET; local commit ${_sc_out:-unknown} on $BRANCH exists, tree clean, restore proceeds; wrapper exit 23 (exec rc 0)" >&2 ;;
+        24)
+          _scripted_exit=24
+          echo "opencode-exec: FAIL: clean-ahead push failed (exit 24) for ticket $TICKET; wrapper exit 24 (exec rc 0)" >&2 ;;
+        *)
+          echo "opencode-exec: WARN: clean-ahead push failed (exit $_sc_rc) for ticket $TICKET" >&2 ;;
+      esac
+    fi
+  fi
   fi
 fi
 return 0
@@ -406,6 +469,8 @@ dirty_finish_ticket() { # <stash_ref>
   elif [ "$_ref" = "BLOCKED-JUNK-PATH" ]; then
     _blocked_paths="$(printf '%s\n' "${_restored_dirty:-}" | sed 's/^...//' | paste -sd' ' - 2>/dev/null || true)"
     _action="Junk-path refusal blocked the scripted commit for ticket $TICKET in $REAL_DIR; no commit, no stash (junk paths stay out of history; manual owner commit is the override). Blocked file paths: ${_blocked_paths:-unknown}. Tree left dirty unstaged on branch ${_restored_current:--}. Remove or ignore those paths yourself, then rerun or commit manually; restore branch $RESTORE_BRANCH only once the tree is clean."
+  elif [[ "$_ref" == PATCH:* ]]; then
+    _action="Junk-path refusal blocked the scripted commit for ticket $TICKET in $REAL_DIR; work saved as a 0600 patch (never committed/pushed): ${_ref#PATCH:}. Checkout reset clean and restored toward $RESTORE_BRANCH; ticket failed (wrapper exit 1). Apply manually if wanted: git -C $REAL_DIR apply ${_ref#PATCH:}; inspect paths, remove junk, commit manually."
   elif [ "$_ref" = "FAILED" ]; then
     _action="Dirty finish for ticket $TICKET in $REAL_DIR; stash FAILED. Inspect manually (git -C $REAL_DIR status), commit or stash the changes, then restore branch $RESTORE_BRANCH."
   else
@@ -435,11 +500,34 @@ if [ -n "$_restored_dirty" ]; then
     _df_files=-1
   fi
   _stash_rc=0
+  # E1 recovery (v1 step 2): junk blocks save a 0600 patch + reset clean (ticket failed); credential blocks NEVER patch.
+  _patch_ok=0; _patch_file="$STATE/blocked-commit.patch"
+  if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
+    if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+      git -C "$REAL_DIR" add -N -A -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" diff HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >"$_patch_file" 2>/dev/null || true
+      git -C "$REAL_DIR" reset --hard -q HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" clean -fd -e ATTENTION.md -e RISK-LOG.md >/dev/null 2>&1 || true
+    else
+      git -C "$REAL_DIR" add -N -A >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" diff HEAD >"$_patch_file" 2>/dev/null || true
+      git -C "$REAL_DIR" reset --hard -q HEAD >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" clean -fd >/dev/null 2>&1 || true
+    fi
+    if [ -s "$_patch_file" ]; then
+      chmod 600 "$_patch_file" 2>/dev/null || true
+      [ -z "$(dirty_lines "$REAL_DIR" 2>/dev/null || true)" ] && _patch_ok=1
+    fi
+    if [ "$_patch_ok" -ne 1 ]; then rm -f "$_patch_file" 2>/dev/null || true; fi
+  fi
   # Platform root (same condition as dirty_lines exemption): exempt
   # ATTENTION.md/RISK-LOG.md stay in the tree untouched, never swept
   # into the dirty-finish stash; all other dirt (tracked + untracked)
   # is stashed as before. Non-root behavior unchanged.
-  if [ "$_credential_blocked" = "1" ]; then
+  if [ "$_patch_ok" -eq 1 ]; then
+    _stash_ref="PATCH:$_patch_file"
+    _restored_dirty=""
+  elif [ "$_credential_blocked" = "1" ]; then
     # G7 credential-blocked: do NOT stash. Sentinel rc keeps the tree
     # dirty below (no branch restore), ledger ref is BLOCKED-CREDENTIAL.
     _stash_rc=21
@@ -449,7 +537,9 @@ if [ -n "$_restored_dirty" ]; then
   else
     git -C "$REAL_DIR" stash push --include-untracked -m "sabo dirty-finish ticket=$TICKET ts=$_df_ts" >/dev/null 2>&1 || _stash_rc=$?
   fi
-  if [ "$_credential_blocked" = "1" ]; then
+  if [ "$_patch_ok" -eq 1 ]; then
+    :
+  elif [ "$_credential_blocked" = "1" ]; then
     :
   elif [ "$_stash_rc" -eq 0 ]; then
     _stash_ref="$(git -C "$REAL_DIR" rev-parse 'stash@{0}' 2>/dev/null || true)"
@@ -464,7 +554,9 @@ if [ -n "$_restored_dirty" ]; then
     echo "opencode-exec: WARN: could not append dirty-finish ledger row to $_df_ledger for ticket $TICKET; executor exit preserved" >&2
   fi
   dirty_finish_ticket "$_stash_ref"
-  if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
+  if [ "$_patch_ok" -eq 1 ]; then
+    echo "opencode-exec: FAIL: junk-path blocked commit for ticket $TICKET in $REAL_DIR; work saved to patch $_patch_file (0600, not committed/pushed), checkout reset clean, ticket failed; wrapper exit 1 (exec rc 0)" >&2
+  elif [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
     echo "opencode-exec: FAIL: junk-path blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=BLOCKED-JUNK-PATH); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove/ignore the junk paths yourself, then commit manually and restore $RESTORE_BRANCH" >&2
   elif [ "$_credential_blocked" = "1" ]; then
     echo "opencode-exec: FAIL: credential-blocked dirty finish for ticket $TICKET in $REAL_DIR: NO stash made (stash_ref=$_stash_ref); checkout left dirty unstaged on ${_restored_current:-detached HEAD} — remove credential material from the blocked files, then commit manually and restore $RESTORE_BRANCH" >&2

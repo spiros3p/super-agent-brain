@@ -251,10 +251,40 @@ if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
   check_branch_base "$BRANCH"
   trap restore_on_preexec_fail EXIT
 elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  check_branch_base "$BRANCH"
-  git -C "$REAL_DIR" checkout "$BRANCH" \
-    || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+  # E2 resume order (v1 step 2): local branch first; when origin/<ticket>
+  # also exists, diverged refs stop pre-spawn, remote-ahead fast-forwards.
+  if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null; then
+    local _local_sha="" _remote_sha=""
+    _local_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
+    _remote_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null || true)"
+    if [ -n "$_local_sha" ] && [ -n "$_remote_sha" ] && [ "$_local_sha" != "$_remote_sha" ] \
+        && ! git -C "$REAL_DIR" merge-base --is-ancestor "$_local_sha" "$_remote_sha" 2>/dev/null \
+        && ! git -C "$REAL_DIR" merge-base --is-ancestor "$_remote_sha" "$_local_sha" 2>/dev/null; then
+      die "refusing dispatch: local branch $BRANCH ($_local_sha) and origin/$BRANCH ($_remote_sha) have diverged in $REAL_DIR; merge origin/$BRANCH into $BRANCH or delete one branch (owner must authorize a resume); nothing spawned"
+    fi
+    check_branch_base "$BRANCH"
+    git -C "$REAL_DIR" checkout "$BRANCH" \
+      || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+    trap restore_on_preexec_fail EXIT
+    if [ -n "$_local_sha" ] && [ -n "$_remote_sha" ] && [ "$_local_sha" != "$_remote_sha" ] \
+        && git -C "$REAL_DIR" merge-base --is-ancestor "$_local_sha" "$_remote_sha" 2>/dev/null; then
+      git -C "$REAL_DIR" merge --ff-only "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 \
+        || die "cannot fast-forward local $BRANCH to origin/$BRANCH in $REAL_DIR; refusing (earlier remote work must be visible, never silently dropped)"
+    fi
+  else
+    check_branch_base "$BRANCH"
+    git -C "$REAL_DIR" checkout "$BRANCH" \
+      || die "cannot attach existing branch $BRANCH in $REAL_DIR"
+    trap restore_on_preexec_fail EXIT
+  fi
+elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null; then
+  # E2 resume: no local branch, remote ticket branch exists: resume it
+  # (earlier work visible) instead of recreating from base.
+  git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BRANCH" \
+    || die "cannot resume $BRANCH from origin/$BRANCH in $REAL_DIR"
   trap restore_on_preexec_fail EXIT
+  git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
+    || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 else
   git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
     || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
@@ -264,6 +294,11 @@ else
   git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 fi
+# C2 carrier (v1 step 2): pre-spawn ticket-branch HEAD for the outcome
+# push guarantee (exec-outcome.sh reads $STATE/pre-spawn-head). Best
+# effort: a missing carrier degrades to today's dirty-only path.
+mkdir -p "$STATE" 2>/dev/null || true
+git -C "$REAL_DIR" rev-parse HEAD >"$STATE/pre-spawn-head" 2>/dev/null || true
 return 0
 }
 

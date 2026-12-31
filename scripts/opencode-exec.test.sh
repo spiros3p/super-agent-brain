@@ -433,8 +433,11 @@ git -C "$SVC" clean -fdq 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-behind >/dev/null 2>&1 || true
 git -C "$SVC" config --unset "branch.opencode/t-behind.opencodeBase" 2>/dev/null || true
-# wrapper never uses the ancestry lie or an unqualified base ref.
-if grep -qF -- "merge-base --is-ancestor" "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh"; then echo "NOT OK: wrapper still uses merge-base ancestry"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-merge-base-ancestry"; PASS=$((PASS+1)); fi
+# wrapper base validation never uses the ancestry lie (incident
+# 2026-11-24): scoped to check_branch_base body -- v1 step 2 uses
+# ancestry legitimately for E2 divergence detection + C2 reset--soft
+# precondition, never for base validation.
+if sed -n '/^check_branch_base()/,/^}/p' "$HERE/exec-sync.sh" | grep -qF -- "merge-base"; then echo "NOT OK: wrapper base validation still uses merge-base ancestry"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-merge-base-ancestry-in-base-validation"; PASS=$((PASS+1)); fi
 if grep -qF -- 'rev-parse --verify --quiet "origin/$BASE"' "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh"; then echo "NOT OK: wrapper still has unqualified existence check"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: no-unqualified-existence-check"; PASS=$((PASS+1)); fi
 if grep -qF -- 'refs/remotes/origin/$BASE' "$HERE/opencode-exec.sh" "$HERE/exec-sync.sh"; then echo "ok: fully-qualified-base-ref"; PASS=$((PASS+1)); else echo "NOT OK: wrapper misses fully-qualified base ref"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # (ss4) Size guard: entry + every exec lib ≤600 lines (seam-splits S4).
@@ -2209,6 +2212,192 @@ for _splitbin in fakebin-split-ipt fakebin-split-nft; do
 done
 cp "$TMP/p27s-auth.bak" "$TMP/auth.json"
 rm -rf "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
+# (v1-s2) C2 push guarantee: agent self-commit lands scanned on origin;
+# planted secret in agent commit blocks; push-failure rerun pushes.
+cat >"$TMP/stub-commit-self.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+printf 'agent work\n' >agent-work.txt
+git add agent-work.txt
+git commit -qm "agent self commit" >/dev/null 2>&1 || exit 9
+exit 0
+EOF
+cat >"$TMP/stub-commit-secret.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+printf 'token = "%s"\n' "$(printf '%s' 'ghp_' 'abcDEF1234567890abcDEF1234567890')" >agent-work.txt
+git add agent-work.txt
+git commit -qm "agent self commit" >/dev/null 2>&1 || exit 9
+exit 0
+EOF
+cat >"$TMP/stub-commit-pushfail.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+printf 'agent work\n' >agent-work.txt
+git add agent-work.txt
+git commit -qm "agent self commit" >/dev/null 2>&1 || exit 9
+mv "__BARE__" "__BARE__.away" || exit 9
+exit 0
+EOF
+sed -i "s|__BARE__|$TMP/github/org/svc-a.git|g" "$TMP/stub-commit-pushfail.sh"
+cat >"$TMP/stub-e2resume.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+if [ -f resumed.txt ]; then echo "resumed=yes" >>"${STUB_LOG}"; else echo "resumed=no" >>"${STUB_LOG}"; fi
+printf 'work\n' >work.txt
+exit 0
+EOF
+cat >"$TMP/stub-junk.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+mkdir -p node_modules/pkg
+printf 'innocuous\n' >node_modules/pkg/index.js
+exit 0
+EOF
+cat >"$TMP/stub-secretfile.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+printf 'PLAIN=innocuous-value\n' >.env
+exit 0
+EOF
+chmod +x "$TMP/stub-commit-self.sh" "$TMP/stub-commit-secret.sh" "$TMP/stub-commit-pushfail.sh" "$TMP/stub-e2resume.sh" "$TMP/stub-junk.sh" "$TMP/stub-secretfile.sh"
+svc_clean_ticket() { # <ticket>: back to main, drop local ticket branch
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D "opencode/$1" >/dev/null 2>&1 || true
+}
+# C2a: agent self-commit -> scanned wrapper commit on bare origin, remote == local.
+svc_clean_ticket t-c2self
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-commit-self.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-c2self --dir "$SVC" --task-class build -- "v1s2 c2 self commit" >/dev/null 2>"$TMP/v1s2-c2a.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-c2self:agent-work.txt" 2>/dev/null | grep -qF "agent work" \
+    && [ "$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse refs/heads/opencode/t-c2self 2>/dev/null)" = "$(git -C "$SVC" rev-parse refs/heads/opencode/t-c2self 2>/dev/null)" ]; then
+  echo "ok: v1s2-c2-agent-commit-pushed-scanned"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 c2a rc=$_sb_rc err:"; cat "$TMP/v1s2-c2a.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-c2self
+# C2b: planted secret in agent commit -> blocked by scanners, not pushed.
+svc_clean_ticket t-c2secret
+_base_sha="$(git -C "$SVC" rev-parse origin/main)"
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-commit-secret.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-c2secret --dir "$SVC" --task-class build -- "v1s2 c2 planted secret" >/dev/null 2>"$TMP/v1s2-c2b.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 1 ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-c2secret:agent-work.txt" >/dev/null 2>&1 \
+    && [ "$(git -C "$SVC" rev-parse refs/heads/opencode/t-c2secret 2>/dev/null)" = "$_base_sha" ]; then
+  echo "ok: v1s2-c2-planted-secret-blocked"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 c2b rc=$_sb_rc (want 1) err:"; cat "$TMP/v1s2-c2b.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-c2secret >/dev/null 2>&1 || true
+rm -f "$SVC/agent-work.txt"
+# C2c: push fails once (origin moved away mid-run) -> rerun pushes (clean-ahead path).
+svc_clean_ticket t-c2push
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-commit-pushfail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-c2push --dir "$SVC" --task-class build -- "v1s2 c2 push fails once" >/dev/null 2>"$TMP/v1s2-c2c1.err" || _sb_rc=$?
+_c2c_first_rc="$_sb_rc"
+mv "$TMP/github/org/svc-a.git.away" "$TMP/github/org/svc-a.git"
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-c2push --dir "$SVC" --task-class build -- "v1s2 c2 rerun pushes" >/dev/null 2>"$TMP/v1s2-c2c2.err" || _sb_rc=$?
+if [ "$_c2c_first_rc" -eq 23 ] && [ "$_sb_rc" -eq 0 ] \
+    && [ "$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse refs/heads/opencode/t-c2push 2>/dev/null)" = "$(git -C "$SVC" rev-parse refs/heads/opencode/t-c2push 2>/dev/null)" ] \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-c2push:agent-work.txt" 2>/dev/null | grep -qF "agent work"; then
+  echo "ok: v1s2-c2-rerun-pushes-clean-ahead"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 c2c first=$_c2c_first_rc (want 23) rerun=$_sb_rc (want 0) err1:"; cat "$TMP/v1s2-c2c1.err"; echo "err2:"; cat "$TMP/v1s2-c2c2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-c2push
+# E2a: resume from origin/opencode/<ticket> when local branch is gone.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" checkout -qb opencode/t-e2resume origin/main >/dev/null 2>&1
+git -C "$SVC" config user.email "test@example.com"; git -C "$SVC" config user.name "test"; git -C "$SVC" config commit.gpgsign false
+printf 'earlier work\n' >"$SVC/resumed.txt"
+git -C "$SVC" add resumed.txt && git -C "$SVC" commit -qm "earlier work" >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-e2resume >/dev/null 2>&1
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-e2resume >/dev/null 2>&1 || true
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-e2resume.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e2resume --dir "$SVC" --task-class build -- "v1s2 e2 resume" >/dev/null 2>"$TMP/v1s2-e2a.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] && grep -qF "resumed=yes" "$STUB_LOG" \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-e2resume:resumed.txt" 2>/dev/null | grep -qF "earlier work" \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-e2resume:work.txt" 2>/dev/null | grep -qF "work"; then
+  echo "ok: v1s2-e2-resume-origin-branch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e2a rc=$_sb_rc log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/v1s2-e2a.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-e2resume
+# E2b: diverged local+remote ticket branches -> die64 pre-spawn.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" checkout -qb opencode/t-e2div origin/main >/dev/null 2>&1
+git -C "$SVC" config user.email "test@example.com"; git -C "$SVC" config user.name "test"; git -C "$SVC" config commit.gpgsign false
+printf 'local only\n' >"$SVC/local-only.txt"
+git -C "$SVC" add local-only.txt && git -C "$SVC" commit -qm "local only" >/dev/null 2>&1
+git -C "$SVC" checkout -qb tmp-e2div origin/main >/dev/null 2>&1
+printf 'remote only\n' >"$SVC/remote-only.txt"
+git -C "$SVC" add remote-only.txt && git -C "$SVC" commit -qm "remote only" >/dev/null 2>&1
+git -C "$SVC" push -q origin tmp-e2div:opencode/t-e2div >/dev/null 2>&1
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D tmp-e2div >/dev/null 2>&1 || true
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e2div --dir "$SVC" --task-class build -- "v1s2 e2 diverged" >/dev/null 2>"$TMP/v1s2-e2b.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 64 ] && grep -qF "have diverged" "$TMP/v1s2-e2b.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: v1s2-e2-diverged-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e2b rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s2-e2b.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-e2div >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin --delete opencode/t-e2div >/dev/null 2>&1 || true
+git -C "$SVC" fetch -q origin 2>/dev/null || true
+# E1: junk-blocked -> 0600 patch + clean checkout + next ticket runs.
+svc_clean_ticket t-e1junk
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1junk --dir "$SVC" --task-class build -- "v1s2 e1 junk blocked" >/dev/null 2>"$TMP/v1s2-e1j.err" || _sb_rc=$?
+_patch="$TMP/state/runs/svc-a__t-e1junk/blocked-commit.patch"
+_patch_mode="$(stat -c %a "$_patch" 2>/dev/null || true)"
+if [ "$_sb_rc" -eq 1 ] && [ -s "$_patch" ] && [ "$_patch_mode" = "600" ] \
+    && grep -qF "blocked-commit.patch" "$TMP/state/dirty-finishes.tsv" 2>/dev/null \
+    && [ -z "$(git -C "$SVC" status --porcelain)" ] \
+    && [ "$(git -C "$SVC" branch --show-current)" = "main" ] \
+    && grep -qF "node_modules/pkg/index.js" "$_patch"; then
+  echo "ok: v1s2-e1-junk-patch-recovery"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-junk rc=$_sb_rc (want 1) patch_mode=$_patch_mode err:"; cat "$TMP/v1s2-e1j.err"; git -C "$SVC" status --porcelain; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-e1junk
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1ok --dir "$SVC" --task-class build -- "v1s2 e1 next ticket runs" >/dev/null 2>"$TMP/v1s2-e1ok.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ]; then
+  echo "ok: v1s2-e1-next-ticket-runs"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-next rc=$_sb_rc err:"; cat "$TMP/v1s2-e1ok.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+svc_clean_ticket t-e1ok
+# E1 secret: credential block -> NO patch, quarantine preserved.
+svc_clean_ticket t-e1secret
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-secretfile.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1secret --dir "$SVC" --task-class build -- "v1s2 e1 secret blocked" >/dev/null 2>"$TMP/v1s2-e1s.err" || _sb_rc=$?
+_patch2="$TMP/state/runs/svc-a__t-e1secret/blocked-commit.patch"
+if [ "$_sb_rc" -eq 1 ] && [ ! -e "$_patch2" ] && [ -f "$SVC/.env" ]; then
+  echo "ok: v1s2-e1-secret-no-patch-quarantine"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-secret rc=$_sb_rc patch_exists=$([ -e "$_patch2" ] && echo yes || echo no) err:"; cat "$TMP/v1s2-e1s.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -f "$SVC/.env"
+svc_clean_ticket t-e1secret
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
 : >"$STUB_LOG"
@@ -3638,12 +3827,13 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-crashnb >/dev/null 2>&1 || true
 
-# (sa4-e3) Junk-path refusal threads BLOCKED-JUNK-PATH into the
-# dirty-finishes ledger (no stash; tree left dirty on the ticket branch).
+# (sa4-e3, updated v1 step 2 E1) Junk-path refusal threads the patch
+# recovery into the dirty-finishes ledger (0600 patch, tree reset clean,
+# no stash). Junk set is now node_modules/__pycache__/.DS_Store only.
 cat >"$TMP/stub-junk.sh" <<'EOF'
 #!/usr/bin/env bash
-mkdir -p coverage
-printf 'junk\n' >coverage/junk.txt
+mkdir -p node_modules
+printf 'junk\n' >node_modules/junk.txt
 exit 0
 EOF
 chmod +x "$TMP/stub-junk.sh"
@@ -3655,13 +3845,15 @@ OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-junkpath --dir "$SVC" --task-class build -- "junk path check" >/dev/null 2>"$TMP/junkpath.err" || junk_rc=$?
 _jrow="$(awk -F'\t' -v t="t-junkpath" '$3==t {print}' "$TMP/state/dirty-finishes.tsv" 2>/dev/null || true)"
 if [ "$junk_rc" -eq 1 ] && grep -qF "BLOCKED-JUNK-PATH" "$TMP/junkpath.err" \
-    && [ "$(printf '%s' "$_jrow" | awk -F'\t' '{print $6}')" = "BLOCKED-JUNK-PATH" ] \
+    && printf '%s' "$_jrow" | awk -F'\t' '{print $6}' | grep -qF "PATCH:" \
+    && [ -s "$TMP/state/runs/svc-a__t-junkpath/blocked-commit.patch" ] \
+    && [ ! -e "$SVC/node_modules/junk.txt" ] \
     && ! git -C "$SVC" stash list | grep -qF "sabo dirty-finish ticket=t-junkpath"; then
-  echo "ok: junkpath-ledger-blocked-junk-ref-no-stash"; PASS=$((PASS+1))
+  echo "ok: junkpath-ledger-patch-ref-no-stash"; PASS=$((PASS+1))
 else
   echo "NOT OK: junkpath rc=$junk_rc ledger_row=[$_jrow] stderr:"; cat "$TMP/junkpath.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-rm -rf "$SVC/coverage"
+rm -rf "$SVC/node_modules"
 git -C "$SVC" checkout -q -- . 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-junkpath >/dev/null 2>&1 || true
