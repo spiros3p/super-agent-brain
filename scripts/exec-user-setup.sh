@@ -87,31 +87,46 @@ if [ "$INVOKER" != "root" ]; then
   fi
 fi
 
-# d) runtime root (child XDG/session dirs live here from P2-6b on)
+# d) runtime root (child XDG/session dirs live here from P2-6b on):
+# 2770 = setgid + group rwx, so invoker-in-group and sabo-exec can both
+# create per-run dirs inside it (setgid keeps new dirs group-owned).
 RUNTIME_ROOT="${EXEC_RUNTIME_ROOT:-$ROOT/.opencode-exec-sessions}"
 run mkdir -p "$RUNTIME_ROOT"
 run chgrp "$GROUP" "$RUNTIME_ROOT"
-run chmod 0750 "$RUNTIME_ROOT"
+run chmod 2770 "$RUNTIME_ROOT"
 
-# e) per-repo group sharing: group owns everything (symlinks themselves,
-# never targets: chgrp -R -h), dirs g+rw with setgid (new files inherit
-# the group), files g+w EXCEPT git pack files (.git/objects/pack/* keeps
-# its modes: read-only object stores must stay immutable in contents).
+# e) per-repo group sharing: group owns everything EXCEPT the state
+# trees at the repo root (.opencode-exec, .opencode-exec-sessions,
+# .dsh-home -- owner-only 0700 ledgers/state must NEVER become
+# group-writable by sabo-exec, or S1 ledger-write reopens for the
+# sandbox user). Traversal is find-based with those trees pruned by
+# exact root-relative path; symlinks are never followed (find -P
+# default, chgrp -h changes links themselves). Dirs get g+rw with
+# setgid (new files inherit the group), files g+w EXCEPT git pack
+# files (.git/objects/pack/* keeps its modes: read-only object stores
+# must stay immutable in contents).
 for REPO in "${REPOS[@]}"; do
   [ -d "$REPO" ] || { echo "exec-user-setup: --repo not a directory: $REPO" >&2; exit 64; }
-  run chgrp -Rh "$GROUP" "$REPO"
+  _prune=(-path "$REPO/.opencode-exec" -prune -o -path "$REPO/.opencode-exec-sessions" -prune -o -path "$REPO/.dsh-home" -prune -o)
   if [ "$DRY_RUN" -eq 1 ]; then
-    _ndirs="$(find "$REPO" -type d | wc -l)"
-    printf 'plan: find %q -type d -exec chmod g+rw,g+s {} + (%s dirs)\n' "$REPO" "$_ndirs"
-    _nfiles="$(find "$REPO" -type f ! -path '*/.git/objects/pack/*' | wc -l)"
-    printf 'plan: find %q -type f ! -path %s -exec chmod g+w {} + (%s files, pack files excluded)\n' "$REPO" "'*/.git/objects/pack/*'" "$_nfiles"
+    printf 'plan: find %q (.opencode-exec, .opencode-exec-sessions, .dsh-home pruned at repo root) -exec chgrp -h %s {} +
+' "$REPO" "$GROUP"
+    _ndirs="$(find "$REPO" "${_prune[@]}" -type d | wc -l)"
+    printf 'plan: find %q -type d -exec chmod g+rw,g+s {} + (%s dirs, state trees pruned)
+' "$REPO" "$_ndirs"
+    _nfiles="$(find "$REPO" "${_prune[@]}" -type f ! -path '*/.git/objects/pack/*' | wc -l)"
+    printf 'plan: find %q -type f ! -path %s -exec chmod g+w {} + (%s files, pack files and state trees excluded)
+' "$REPO" "'*/.git/objects/pack/*'" "$_nfiles"
   else
-    printf 'exec: find %q -type d -exec chmod g+rw,g+s {} +
+    printf 'exec: find %q (state trees pruned) -exec chgrp -h %s {} +
+' "$REPO" "$GROUP"
+    find "$REPO" "${_prune[@]}" -exec chgrp -h "$GROUP" {} +
+    printf 'exec: find %q -type d -exec chmod g+rw,g+s {} + (state trees pruned)
 ' "$REPO"
-    find "$REPO" -type d -exec chmod g+rw,g+s {} +
-    printf 'exec: find %q -type f ! -path %s -exec chmod g+w {} +
+    find "$REPO" "${_prune[@]}" -type d -exec chmod g+rw,g+s {} +
+    printf 'exec: find %q -type f ! -path %s -exec chmod g+w {} + (pack files and state trees excluded)
 ' "$REPO" "'*/.git/objects/pack/*'"
-    find "$REPO" -type f ! -path '*/.git/objects/pack/*' -exec chmod g+w {} +
+    find "$REPO" "${_prune[@]}" -type f ! -path '*/.git/objects/pack/*' -exec chmod g+w {} +
   fi
 done
 

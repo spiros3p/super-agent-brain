@@ -225,6 +225,12 @@ fi
 if [ -z "$_sb_user" ]; then
   add_check WARN "sandbox-user" "unset: executor children run as invoker uid (isolation off; set EXEC_SANDBOX_USER=sabo-exec + EXEC_MODEL_PROXY=1 after exec-user-setup.sh)"
 else
+  _sb_proxy="$(conf_value "$CONF_FILE" EXEC_MODEL_PROXY)"
+  if [ "$_sb_proxy" = "1" ]; then
+    add_check PASS "sandbox-proxy-required" "EXEC_MODEL_PROXY=1 satisfies the sandbox key requirement"
+  else
+    add_check FAIL "sandbox-proxy-required" "EXEC_SANDBOX_USER=$_sb_user set but EXEC_MODEL_PROXY='${_sb_proxy:-unset}' (must be 1: sandboxed children must not see real provider keys); set EXEC_MODEL_PROXY=1 in scripts/workspace.conf or unset EXEC_SANDBOX_USER"
+  fi
   _sb_uid="$(id -u "$_sb_user" 2>/dev/null || true)"
   if [ -n "$_sb_uid" ]; then
     add_check PASS "sandbox-user" "user $_sb_user resolves (uid $_sb_uid)"
