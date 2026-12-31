@@ -85,6 +85,9 @@ if [ "$EXEC_TIMEOUT_SEC" != "0" ] && ! command -v timeout >/dev/null 2>&1; then
   echo "opencode-exec: FAIL: EXEC_TIMEOUT_SEC=$EXEC_TIMEOUT_SEC enabled but coreutils 'timeout' not found on PATH; refusing fail-closed" >&2
   exit 64
 fi
+# shellcheck disable=SC2034 # read by setup_run_state (exec-spawn.sh)
+EXEC_MODEL_PROXY="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_MODEL_PROXY)" # P2-5: 1=on, ''/0=off, else die64.
+case "$EXEC_MODEL_PROXY" in ''|0) EXEC_MODEL_PROXY=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY must be 1, 0, or empty (got: $EXEC_MODEL_PROXY) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
 # than this is refused (die 64) before any lock/check touches state,
 # instead of failing opaquely downstream. Named constant for tests.

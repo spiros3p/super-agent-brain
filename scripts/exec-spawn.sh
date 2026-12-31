@@ -13,7 +13,8 @@
 #     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
 #     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
 #     OPENCODE_BIN, _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL,
-#     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off).
+#     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off),
+#     EXEC_MODEL_PROXY (entry init, P2-5 gated proxy; 0=off default).
 #     REPO_LOCK_FD inherited at call time.
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
 #     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
@@ -44,6 +45,28 @@
 #     ledger_close_lock_fds (ledger-lib.sh).
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
+
+stop_model_proxy() { # TERM pidfile proxy, short reap wait, KILL fallback, rm runtime files; safe when absent/stale, warn-only
+  [ -n "${STATE:-}" ] && [ -f "$STATE/proxy.pid" ] || return 0
+  local _pid="" _n=0 _st=""
+  _pid="$(cat "$STATE/proxy.pid" 2>/dev/null || true)"
+  case "$_pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      kill "$_pid" 2>/dev/null || true
+      while [ "$_n" -lt 20 ]; do
+        kill -0 "$_pid" 2>/dev/null || break
+        _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
+        [ "$_st" = "Z" ] && break
+        sleep 0.1; _n=$((_n + 1))
+      done
+      kill -0 "$_pid" 2>/dev/null || true
+      _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
+      if [ -n "$_st" ] && [ "$_st" != "Z" ]; then kill -9 "$_pid" 2>/dev/null || true; fi
+      wait "$_pid" 2>/dev/null || true ;;
+  esac
+  rm -f "$STATE/proxy.pid" "$STATE/proxy.port" "$STATE/proxy.token"
+}
 
 # setup_run_state: task assembly + run state + dispatch log row (globals: TASK STATE MODEL_STATE ROLE_DIR EFFECTIVE_SESSION_ID LOG_FILE)
 setup_run_state() {
@@ -114,6 +137,55 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
+# Model proxy (P2-5, gated EXEC_MODEL_PROXY=1, default OFF = zero change):
+# owner-side key-injecting proxy on 127.0.0.1 (scripts/model-proxy.py);
+# child auth becomes a dummy token file (real-auth symlink replaced) and
+# provider baseURL points at the proxy via _proxy_cfg (merged into the
+# spawn config in spawn_executor). Stopped post-spawn by stop_model_proxy;
+# the proxy's --parent-pid watchdog reaps orphans on early dies.
+# SCOPE NOTE (P2-5): this proves the wiring only -- the child still runs
+# as the same uid until the P2-6 drop step, so it can still read the
+# real auth file; the proxy bounds key use, it does not yet bound key
+# READ. Upstream map: nvidia base is verbatim in the opencode binary;
+# opencode-go's https://opencode.ai/zen/go/v1 is INFERRED from the
+# binary's '/zen/go/v1/usage' string -- verify live before enabling
+# EXEC_MODEL_PROXY in production (gated OFF by default contains it).
+_proxy_cfg=""; _proxy_pid=""
+if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
+  _proxy_provider="${MODEL%%/*}"
+  case "$_proxy_provider" in
+    opencode-go) _proxy_upstream="https://opencode.ai/zen/go/v1" ;;
+    nvidia) _proxy_upstream="https://integrate.api.nvidia.com/v1" ;;
+    *) die "EXEC_MODEL_PROXY=1 but no upstream base mapped for model provider '$_proxy_provider' (MODEL=$MODEL); refusing fail-closed" ;;
+  esac
+  [ -f "$ROOT/scripts/model-proxy.py" ] || die "EXEC_MODEL_PROXY=1 but $ROOT/scripts/model-proxy.py is missing; refusing fail-closed"
+  command -v python3 >/dev/null 2>&1 || die "EXEC_MODEL_PROXY=1 but python3 not found on PATH (model proxy requires it); refusing fail-closed"
+  _proxy_port_file="$STATE/proxy.port"; _proxy_token_file="$STATE/proxy.token"
+  stop_model_proxy || true # stale-clear any previous attempt's runtime files
+  nohup python3 "$ROOT/scripts/model-proxy.py" --port-file "$_proxy_port_file" --token-file "$_proxy_token_file" --upstream-base "$_proxy_upstream" --auth-file "$AUTH_FILE" --provider "$_proxy_provider" --parent-pid $$ >/dev/null 2>"$STATE/proxy.log" &
+  _proxy_pid=$!
+  printf '%s\n' "$_proxy_pid" >"$STATE/proxy.pid"
+  _proxy_wait=0
+  while [ ! -s "$_proxy_port_file" ] || [ ! -s "$_proxy_token_file" ]; do
+    if ! kill -0 "$_proxy_pid" 2>/dev/null || [ "$(awk '{print $3}' "/proc/$_proxy_pid/stat" 2>/dev/null || true)" = "Z" ]; then
+      die "model proxy died during startup (pid $_proxy_pid, see $STATE/proxy.log); refusing fail-closed"
+    fi
+    _proxy_wait=$((_proxy_wait + 1))
+    if [ "$_proxy_wait" -gt 50 ]; then
+      echo "opencode-exec: FAIL: model proxy did not come up within ~5s (see $STATE/proxy.log); refusing fail-closed" >&2
+      kill "$_proxy_pid" 2>/dev/null || true
+      die "model proxy startup failed; refusing dispatch (EXEC_MODEL_PROXY=1)"
+    fi
+    sleep 0.1
+  done
+  _proxy_port="$(cat "$_proxy_port_file")"; _proxy_token="$(cat "$_proxy_token_file")"
+  case "$_proxy_port" in ''|*[!0-9]*) die "model proxy wrote an invalid port file; refusing fail-closed" ;; esac
+  case "$_proxy_token" in ''|*[!0-9a-f]*) die "model proxy wrote an invalid token file; refusing fail-closed" ;; esac
+  rm -f "$MODEL_STATE/data/opencode/auth.json"
+  printf '{"%s":{"type":"api","key":"%s"}}' "$_proxy_provider" "$_proxy_token" >"$MODEL_STATE/data/opencode/auth.json"
+  chmod 600 "$MODEL_STATE/data/opencode/auth.json"
+  _proxy_cfg="{\"provider\":{\"$_proxy_provider\":{\"options\":{\"baseURL\":\"http://127.0.0.1:$_proxy_port/${_proxy_upstream#*://*/}\",\"apiKey\":\"$_proxy_token\"}}}}"
+fi
 # Session-creation marker (R3; skipped entirely for review lanes,
 # P2-2 ephemeral: no persistent role dir to mark): read pre-spawn, written post-spawn
 # only on the generated-id path (SESSION_ID empty) and only when the
@@ -327,6 +399,20 @@ _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env
 if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
 fi
+# Proxy config (P2-5): non-plan lanes strip OPENCODE_CONFIG_CONTENT by
+# default (_cfg_env); with the proxy on they carry the provider override
+# instead, and plan lanes merge it with _plan_cfg (python3 json merge,
+# disjoint top-level keys agent/provider).
+_cfg_env=(-u OPENCODE_CONFIG_CONTENT)
+if [ -n "${_proxy_cfg:-}" ]; then
+  if [ "$AGENT" = "plan" ]; then
+    _plan_cfg="$(printf '%s' "$_plan_cfg" | python3 -c 'import json,sys; a=json.load(sys.stdin); a.update(json.loads(sys.argv[1])); sys.stdout.write(json.dumps(a,separators=(",",":")))' "$_proxy_cfg")" \
+      || die "EXEC_MODEL_PROXY=1 but merging the provider override into the plan config failed (python3); refusing fail-closed"
+  else
+    _plan_cfg="$_proxy_cfg"
+  fi
+  _cfg_env=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
+fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
@@ -336,9 +422,9 @@ if [ "$AGENT" = "plan" ]; then
       "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN -u OPENCODE_CONFIG_CONTENT "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
 # Raw spawn rc, captured before plan integrity below may rewrite rc to
 # 1: the session-created marker gates on this (spawn succeeded), not on
@@ -348,5 +434,8 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
   case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
 fi
+# Proxy stop (P2-5): child has exited; kill the proxy before the entry's
+# post-run outcome recording. Warn-only (watchdog covers missed stops).
+stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
 return 0
 }
