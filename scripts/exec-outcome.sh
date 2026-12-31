@@ -1,44 +1,14 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # _dispatch_head/_dispatch_outcomes_file assigned in entry (by design, seam-splits S3)
-# exec-outcome.sh - post-run evidence + finish helpers extracted from
-# opencode-exec.sh (seam-splits S3). Function bodies verbatim from entry
-# (S1 phase functions move whole, incl header comment + return 0).
+# exec-outcome.sh - post-run evidence + finish helpers extracted from opencode-exec.sh (seam-splits S3). Function bodies verbatim from entry (S1 phase functions move whole, incl header comment + return 0).
 # Sourced only by opencode-exec.sh: function definitions, no exec side effects.
 #
 # Globals contract:
-#   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT,
-#     REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID,
-#     MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START,
-#     REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file,
-#     _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty,
-#     _dirty_status_rc, _credential_blocked, _scripted_exit;
-#     env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
-#   Written: rc (record_review_verdict failure promotion), _outcome_sha,
-#     _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/
-#     _outcome_file/_capture_file (scratch, unsuffixed globals by design),
-#     _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch),
-#     _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc,
-#     _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current,
-#     _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc,
-#     _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/
-#     _blocked_paths (dirty_finish_ticket scratch). Function locals (not
-#     globals): dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out,
-#     dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No
-#     `local` for cross-function state (entry globals map).
-#   FDs touched: none directly; ledger_append_locked acquires/releases
-#     the dispatch-log flock internally (record_review_verdict and
-#     write_dispatch_outcome appends, dirty-finish ledger append inside
-#     finalize_run).
-#   External commands: git (rev-parse/status/diff/checkout/branch/stash/
-#     log), awk, grep, sed (dirty_finish_ticket path trim), date, cat,
-#     mkdir, tr, paste, mktemp, rm, printf; sourced fns
-#     scripted_commit_push + scripted_commit_message_of
-#     (scripted-commit.sh), ledger_append_locked (ledger-lib.sh),
-#     queue_slug (queue-lib.sh), dirty_lines (exec-sync.sh); external
-#     scripts check-review-model.sh + delivery-receipt.sh invoked via
-#     bash; ticket.py invoked via bash "$_bin" (OPENCODE_EXEC_TICKET_BIN
-#     seam or $ROOT/scripts/ticket.sh).
+#   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT, REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID, MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START, REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file, _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _credential_blocked, _scripted_exit; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
+#   Written: rc (record_review_verdict failure promotion), _outcome_sha, _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/_outcome_file/_capture_file (scratch), _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch), _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc, _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc, _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/_blocked_paths (dirty_finish_ticket scratch). Function locals (not globals): dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out, dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No `local` for cross-function state (entry globals map).
+#   FDs touched: none directly; ledger_append_locked acquires/releases the dispatch-log flock internally (record_review_verdict/write_dispatch_outcome appends, dirty-finish ledger append in finalize_run).
+#   External commands: git (rev-parse/status/diff/checkout/branch/stash/log), awk, grep, sed (dirty_finish_ticket path trim), date, cat, mkdir, tr, paste, mktemp, rm, printf; sourced fns scripted_commit_push + scripted_commit_message_of (scripted-commit.sh), ledger_append_locked (ledger-lib.sh), queue_slug (queue-lib.sh), dirty_lines (exec-sync.sh); external scripts check-review-model.sh + delivery-receipt.sh via bash; ticket.py via bash "$_bin" (OPENCODE_EXEC_TICKET_BIN seam or $ROOT/scripts/ticket.sh).
 
 # record_review_verdict: marker parse + outcome append (globals: rc _outcome_sha _marker_class)
 record_review_verdict() {
@@ -277,39 +247,33 @@ fi
 return 0
 }
 
+remote_branch_sha() { # <branch>: authoritative remote tip via ls-remote (empty on failure)
+  git -C "$REAL_DIR" ls-remote origin "refs/heads/$1" 2>/dev/null | awk 'NR==1{print $1}'
+}
+
 # run_scripted_commit: scripted stage/scan/commit/push invocation (globals: rc _scripted_exit _credential_blocked)
 run_scripted_commit() {
-# Scripted stage/scan/commit/push (audit-p0 G7): editing (non-plan) lanes
-# with exec rc==0 leave changes uncommitted; the wrapper now stages,
-# credential-scans, commits with the deterministic template, and pushes
-# via scripted-commit.sh. Outcomes: 0/10 proceed to the restore flow
-# below; 21 credential-blocked skips the stash (credential material must
-# not enter stash history silently: ledger row BLOCKED-CREDENTIAL, tree
-# left dirty unstaged on the ticket branch, wrapper exit 1 when rc==0);
-# 22 wrong-branch / 23 push-failed / other fall through to the existing
-# dirty-finish handling for leftovers (23: tree is clean post-commit so
-# restore proceeds). Wrapper exit mapping (should-fix 3): when exec rc==0
-# the wrapper exits with the helper code for 22/23/24 (21 keeps its
-# existing exit-1 semantics; a nonzero exec rc always wins). A 21 from
-# the helper's post-commit gitleaks range scan needs no unstage step
-# (already committed): it takes the same no-stash credential-blocked
-# handling (BLOCKED-CREDENTIAL ledger row when the tree is dirty), the
-# local commit stays unpushed on the ticket branch, and the wrapper
-# exits 1. Plan lanes never call the helper. The exempt-aware
-# dirty_lines gate keeps platform-root ATTENTION/RISK-LOG-only dirt out
-# of the helper (the helper itself re-applies the same exemption at the
-# platform root before staging).
+# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes leave changes
+# uncommitted; wrapper stages/scans/commits/pushes via scripted-commit.sh.
+# 0/10 proceed; 21 credential-blocked: no stash (ledger BLOCKED-CREDENTIAL,
+# tree dirty unstaged, wrapper exit 1); 22/23/24 fall through to dirty-finish
+# (23: clean post-commit, restore proceeds). Wrapper exits with helper code
+# for 22/23/24 when exec rc==0 (21 keeps exit-1; nonzero exec rc always wins).
 _credential_blocked=0
 _blocked_ref="BLOCKED-CREDENTIAL"
 _scripted_exit=0
 if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
-  # C2 (v1 step 2): agent self-commits -> reset --soft to pre-spawn HEAD (normal scan path below);
+  # C2 (v1 step 2): agent self-commits -> reset --soft to pre-spawn HEAD (normal scan path).
   # non-ancestor HEADs fail closed (never --soft across divergence).
   _pre_head="$(cat "$STATE/pre-spawn-head" 2>/dev/null || true)"
   _cur_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
   _cur_branch="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
   _c2_fail=0
-  if [ -n "$_pre_head" ] && [ "$_cur_branch" = "$BRANCH" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ]; then
+  if [ -n "$_pre_head" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ] && [ "$_cur_branch" != "$BRANCH" ]; then
+    # Stranded commits (MUST 3 fix): committed off-branch/detached -> fail closed naming SHA (clean no-commit switches keep restore path).
+    echo "opencode-exec: FAIL: ticket $TICKET work stranded: HEAD $_cur_head on '${_cur_branch:-detached HEAD}' != pre-spawn $_pre_head on $BRANCH; preserve it yourself (git -C $REAL_DIR branch <name> $_cur_head) or rerun; refusing silent restore-to-base success" >&2
+    _c2_fail=1
+  elif [ -n "$_pre_head" ] && [ "$_cur_branch" = "$BRANCH" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ]; then
     if git -C "$REAL_DIR" merge-base --is-ancestor "$_pre_head" "$_cur_head" 2>/dev/null; then
       if git -C "$REAL_DIR" reset --soft "$_pre_head" >/dev/null 2>&1; then
         echo "opencode-exec: agent-committed work on $BRANCH reset --soft to pre-spawn HEAD $_pre_head for the normal scan/commit/push path (ticket $TICKET)" >&2
@@ -345,7 +309,7 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     case "$_sc_rc" in
       0)
         # C2 invariant: remote SHA == local SHA required (never silent 0).
-        _vr="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"; _lh="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+        _vr="$(remote_branch_sha "$BRANCH")"; _lh="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
         if [ -n "$_vr" ] && [ "$_vr" = "$_lh" ]; then
           echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh)" >&2
         else
@@ -371,13 +335,13 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     esac
   elif [ "$_cur_branch" = "$BRANCH" ]; then
       # C2 clean-but-ahead: range-scan + push unpushed ticket-branch commits.
-    _lh_now="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _remote_tip="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+    _lh_now="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _remote_tip="$(remote_branch_sha "$BRANCH")"
     if [ -n "$_lh_now" ] && [ "$_lh_now" != "$_remote_tip" ]; then
       _sc_rc=0; _sc_out=""
       _sc_out="$(scripted_push_range "$REAL_DIR" "$BRANCH" "$TICKET")" || _sc_rc=$?
       case "$_sc_rc" in
         0)
-          _vr="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+          _vr="$(remote_branch_sha "$BRANCH")"
           if [ -n "$_vr" ] && [ "$_vr" = "$_lh_now" ]; then
             echo "opencode-exec: clean-ahead commits pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh_now)" >&2
           else
@@ -501,22 +465,51 @@ if [ -n "$_restored_dirty" ]; then
   fi
   _stash_rc=0
   # E1 recovery (v1 step 2): junk blocks save a 0600 patch + reset clean (ticket failed); credential blocks NEVER patch.
-  _patch_ok=0; _patch_file="$STATE/blocked-commit.patch"
+  _patch_ok=0; _patch_file="$STATE/blocked-commit.patch"; _patch_tmp="$STATE/.blocked-commit.patch.tmp"
   if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
+    # Scan temp BEFORE any patch artifact exists (SHOULD 3): junk gate
+    # fires before content scanners; any hit/unavailable -> credential block.
     if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
       git -C "$REAL_DIR" add -N -A -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
-      git -C "$REAL_DIR" diff HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >"$_patch_file" 2>/dev/null || true
-      git -C "$REAL_DIR" reset --hard -q HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
-      git -C "$REAL_DIR" clean -fd -e ATTENTION.md -e RISK-LOG.md >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" diff HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >"$_patch_tmp" 2>/dev/null || true
     else
       git -C "$REAL_DIR" add -N -A >/dev/null 2>&1 || true
-      git -C "$REAL_DIR" diff HEAD >"$_patch_file" 2>/dev/null || true
-      git -C "$REAL_DIR" reset --hard -q HEAD >/dev/null 2>&1 || true
-      git -C "$REAL_DIR" clean -fd >/dev/null 2>&1 || true
+      git -C "$REAL_DIR" diff HEAD >"$_patch_tmp" 2>/dev/null || true
     fi
-    if [ -s "$_patch_file" ]; then
-      chmod 600 "$_patch_file" 2>/dev/null || true
+    _patch_clean=1
+    if [ -f "$ROOT/scripts/check-brief-secrets.sh" ]; then
+      bash "$ROOT/scripts/check-brief-secrets.sh" <"$_patch_tmp" >/dev/null 2>&1 || _patch_clean=0
+    else
+      _patch_clean=0
+    fi
+    _gl="$(command -v gitleaks 2>/dev/null || true)"
+    if [ "$_patch_clean" -eq 1 ]; then
+      if [ -n "$_gl" ]; then
+        "$_gl" detect --source "$_patch_tmp" >/dev/null 2>&1 || _patch_clean=0
+      else
+        _patch_clean=0
+      fi
+    fi
+    if [ "$_patch_clean" -eq 1 ] && [ -s "$_patch_tmp" ]; then
+      mv "$_patch_tmp" "$_patch_file"; chmod 600 "$_patch_file" 2>/dev/null || true
+      if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
+        # Bare reset --hard (pathspec hard reset is invalid): save exempt contents first, restore after.
+        for _ef in ATTENTION.md RISK-LOG.md; do
+          if [ -f "$REAL_DIR/$_ef" ]; then cp -p "$REAL_DIR/$_ef" "$STATE/exempt-save-$_ef" 2>/dev/null || true; fi
+        done
+        git -C "$REAL_DIR" reset --hard -q HEAD >/dev/null 2>&1 || true
+        git -C "$REAL_DIR" clean -fd -e ATTENTION.md -e RISK-LOG.md >/dev/null 2>&1 || true
+        for _ef in ATTENTION.md RISK-LOG.md; do
+          if [ -f "$STATE/exempt-save-$_ef" ]; then cp -p "$STATE/exempt-save-$_ef" "$REAL_DIR/$_ef" 2>/dev/null || true; rm -f "$STATE/exempt-save-$_ef"; fi
+        done
+      else
+        git -C "$REAL_DIR" reset --hard -q HEAD >/dev/null 2>&1 || true
+        git -C "$REAL_DIR" clean -fd >/dev/null 2>&1 || true
+      fi
       [ -z "$(dirty_lines "$REAL_DIR" 2>/dev/null || true)" ] && _patch_ok=1
+    else
+      rm -f "$_patch_tmp" 2>/dev/null || true
+      git -C "$REAL_DIR" reset -q >/dev/null 2>&1 || true # clear intent-to-add; quarantine untouched
     fi
     if [ "$_patch_ok" -ne 1 ]; then rm -f "$_patch_file" 2>/dev/null || true; fi
   fi

@@ -601,7 +601,7 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
     echo "scripted-commit: FAIL: HEAD sha unreadable in $dir (ticket ${ticket:-?})" >&2
     return 24
   fi
-  remote_tip="$(git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" 2>/dev/null || true)"
+  remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" # authoritative (SHOULD 1 fix round)
   if [ -n "$remote_tip" ] && [ "$remote_tip" = "$sha" ]; then
     echo "scripted-commit: no unpushed commits on $expected (ticket ${ticket:-?}); nothing to push" >&2
     return 10
@@ -670,7 +670,11 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
       return 21
     fi
   else
-    echo "scripted-commit: credential range scan: gitleaks not on PATH, skipped (prior staged scan ran in the committing run)" >&2
+    # Required-gitleaks doctrine (v1 step 2 fix SHOULD 2): push_range
+    # commits were never staged-scanned in THIS run; absent gitleaks
+    # means unscanned commits would push -- fail closed rc24.
+    echo "scripted-commit: FAIL: gitleaks not on PATH; credential range scan is required for clean-ahead pushes (install pinned gitleaks v8.30.1); refusing to push unscanned commits (ticket ${ticket:-?})" >&2
+    return 24
   fi
   if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2

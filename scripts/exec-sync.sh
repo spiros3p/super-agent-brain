@@ -246,31 +246,36 @@ return 0
 }
 
 # attach_branch: safe-attach + pre-exec trap arms (globals: BRANCH_CREATED START_BRANCH CURRENT_BRANCH)
+_reconcile_ticket_remote() { # E2 (v1 step 2): shared local-vs-origin ticket reconciliation, pre-spawn: remote-ahead -> ff-only merge; local-ahead -> keep; diverged -> die64 naming divergence. No-op when no remote ticket branch.
+  git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 || return 0
+  local _local_sha="" _remote_sha=""
+  _local_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
+  _remote_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null || true)"
+  [ -n "$_local_sha" ] && [ -n "$_remote_sha" ] && [ "$_local_sha" != "$_remote_sha" ] || return 0
+  if git -C "$REAL_DIR" merge-base --is-ancestor "$_local_sha" "$_remote_sha" 2>/dev/null; then
+    git -C "$REAL_DIR" merge --ff-only "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 \
+      || die "cannot fast-forward local $BRANCH to origin/$BRANCH in $REAL_DIR; refusing (earlier remote work must be visible, never silently dropped)"
+  elif git -C "$REAL_DIR" merge-base --is-ancestor "$_remote_sha" "$_local_sha" 2>/dev/null; then
+    return 0 # local ahead: keep
+  else
+    die "refusing dispatch: local branch $BRANCH ($_local_sha) and origin/$BRANCH ($_remote_sha) have diverged in $REAL_DIR; merge origin/$BRANCH into $BRANCH or delete one branch (owner must authorize a resume); nothing spawned"
+  fi
+}
+
 attach_branch() {
 if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
   check_branch_base "$BRANCH"
+  _reconcile_ticket_remote
   trap restore_on_preexec_fail EXIT
 elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
-  # E2 resume order (v1 step 2): local branch first; when origin/<ticket>
-  # also exists, diverged refs stop pre-spawn, remote-ahead fast-forwards.
+  # E2 resume order (v1 step 2): local branch first, then reconcile
+  # against origin/<ticket> (shared with the already-on-branch arm).
   if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null; then
-    local _local_sha="" _remote_sha=""
-    _local_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/heads/$BRANCH^{commit}" 2>/dev/null || true)"
-    _remote_sha="$(git -C "$REAL_DIR" rev-parse --verify -q "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null || true)"
-    if [ -n "$_local_sha" ] && [ -n "$_remote_sha" ] && [ "$_local_sha" != "$_remote_sha" ] \
-        && ! git -C "$REAL_DIR" merge-base --is-ancestor "$_local_sha" "$_remote_sha" 2>/dev/null \
-        && ! git -C "$REAL_DIR" merge-base --is-ancestor "$_remote_sha" "$_local_sha" 2>/dev/null; then
-      die "refusing dispatch: local branch $BRANCH ($_local_sha) and origin/$BRANCH ($_remote_sha) have diverged in $REAL_DIR; merge origin/$BRANCH into $BRANCH or delete one branch (owner must authorize a resume); nothing spawned"
-    fi
     check_branch_base "$BRANCH"
     git -C "$REAL_DIR" checkout "$BRANCH" \
       || die "cannot attach existing branch $BRANCH in $REAL_DIR"
     trap restore_on_preexec_fail EXIT
-    if [ -n "$_local_sha" ] && [ -n "$_remote_sha" ] && [ "$_local_sha" != "$_remote_sha" ] \
-        && git -C "$REAL_DIR" merge-base --is-ancestor "$_local_sha" "$_remote_sha" 2>/dev/null; then
-      git -C "$REAL_DIR" merge --ff-only "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 \
-        || die "cannot fast-forward local $BRANCH to origin/$BRANCH in $REAL_DIR; refusing (earlier remote work must be visible, never silently dropped)"
-    fi
+    _reconcile_ticket_remote
   else
     check_branch_base "$BRANCH"
     git -C "$REAL_DIR" checkout "$BRANCH" \

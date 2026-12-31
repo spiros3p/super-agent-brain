@@ -194,6 +194,35 @@ stub-s2-blank.sh
 stub-s2-crlf.sh
 stub-s2-rcnonzero.sh
 stub-s3-asrun-db.sh
+stub-sandbox.sh
+stub-hostile.sh
+stub-commit-self.sh
+stub-commit-secret.sh
+stub-commit-pushfail.sh
+stub-e2resume.sh
+stub-junk.sh
+stub-secretfile.sh
+stub-onbranch.sh
+stub-switchcommit.sh
+stub-detached.sh
+stub-rewrite.sh
+stub-platjunk.sh
+stub-junksecret.sh
+stub-commit.sh
+stub-cred.sh
+stub-edit.sh
+stub-fail.sh
+stub-push23.sh
+stub-sweep-fail.sh
+stub-sweep-ok.sh
+stub-switch.sh
+stub-switch22.sh
+ledger-fixture/
+oc-noconf/
+outside-target.md
+sweep-marker
+sweep-shim/
+
 quoted.txt
 trust-extracted.txt
 *.bak
@@ -2212,6 +2241,217 @@ for _splitbin in fakebin-split-ipt fakebin-split-nft; do
 done
 cp "$TMP/p27s-auth.bak" "$TMP/auth.json"
 rm -rf "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
+svc_clean_ticket() { # <ticket>: back to main, drop local ticket branch
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D "opencode/$1" >/dev/null 2>&1 || true
+}
+# (v1-s2-fix) E2 already-on-branch reconciliation: remote-ahead ff / local-ahead keep / diverged die64 pre-spawn.
+cat >"$TMP/stub-onbranch.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+if [ -f b.txt ]; then echo "bfile=yes" >>"${STUB_LOG}"; else echo "bfile=no" >>"${STUB_LOG}"; fi
+printf 'work\n' >work.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-onbranch.sh"
+_gitcfg() { git -C "$SVC" config user.email "test@example.com"; git -C "$SVC" config user.name "test"; git -C "$SVC" config commit.gpgsign false; }
+# ff case: local=A on ticket branch (checked out), remote=B ahead.
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-xbrff >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin --delete opencode/t-xbrff >/dev/null 2>&1 || true
+_gitcfg
+git -C "$SVC" checkout -qb opencode/t-xbrff origin/main >/dev/null 2>&1
+printf 'a\n' >"$SVC/a.txt"; git -C "$SVC" add a.txt && git -C "$SVC" commit -qm A >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-xbrff >/dev/null 2>&1
+printf 'b\n' >"$SVC/b.txt"; git -C "$SVC" add b.txt && git -C "$SVC" commit -qm B >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-xbrff >/dev/null 2>&1
+_xbr_b="$(git -C "$SVC" rev-parse HEAD)"
+git -C "$SVC" reset -q --hard HEAD~1
+git -C "$SVC" config "branch.opencode/t-xbrff.opencodeBase" main
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-onbranch.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-xbrff --dir "$SVC" --task-class build -- "v1s2fix e2 onboard ff" >/dev/null 2>"$TMP/v1s2-xbrff.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] && grep -qF "bfile=yes" "$STUB_LOG" \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-xbrff:b.txt" 2>/dev/null | grep -qF "b"; then
+  echo "ok: v1s2-e2-onbranch-remote-ahead-ff"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e2-onbranch-ff rc=$_sb_rc log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/v1s2-xbrff.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-xbrff >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin --delete opencode/t-xbrff >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-xbrff.opencodeBase" 2>/dev/null || true
+# keep case: local ahead of remote (already on branch) -> proceeds, local kept.
+git -C "$SVC" checkout -qb opencode/t-xbrkeep origin/main >/dev/null 2>&1
+printf 'b\n' >"$SVC/b.txt"; git -C "$SVC" add b.txt && git -C "$SVC" commit -qm B >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-xbrkeep >/dev/null 2>&1
+printf 'c\n' >"$SVC/c.txt"; git -C "$SVC" add c.txt && git -C "$SVC" commit -qm C >/dev/null 2>&1
+git -C "$SVC" config "branch.opencode/t-xbrkeep.opencodeBase" main
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-onbranch.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-xbrkeep --dir "$SVC" --task-class build -- "v1s2fix e2 onboard keep" >/dev/null 2>"$TMP/v1s2-xbrkeep.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] && grep -qF "bfile=yes" "$STUB_LOG" \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-xbrkeep:c.txt" 2>/dev/null | grep -qF "c"; then
+  echo "ok: v1s2-e2-onbranch-local-ahead-keep"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e2-onbranch-keep rc=$_sb_rc log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/v1s2-xbrkeep.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-xbrkeep >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin --delete opencode/t-xbrkeep >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-xbrkeep.opencodeBase" 2>/dev/null || true
+# diverged case on-branch -> die64 pre-spawn, stub never runs.
+git -C "$SVC" checkout -qb opencode/t-xbrdiv origin/main >/dev/null 2>&1
+printf 'a\n' >"$SVC/a.txt"; git -C "$SVC" add a.txt && git -C "$SVC" commit -qm A >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-xbrdiv >/dev/null 2>&1
+printf 'b\n' >"$SVC/b.txt"; git -C "$SVC" add b.txt && git -C "$SVC" commit -qm B >/dev/null 2>&1
+git -C "$SVC" push -q origin opencode/t-xbrdiv >/dev/null 2>&1
+git -C "$SVC" reset -q --hard HEAD~1
+printf 'diverged\n' >"$SVC/diverged.txt"; git -C "$SVC" add diverged.txt && git -C "$SVC" commit -qm diverged >/dev/null 2>&1
+git -C "$SVC" config "branch.opencode/t-xbrdiv.opencodeBase" main
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-xbrdiv --dir "$SVC" --task-class build -- "v1s2fix e2 onboard diverged" >/dev/null 2>"$TMP/v1s2-xbrdiv.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 64 ] && grep -qF "have diverged" "$TMP/v1s2-xbrdiv.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: v1s2-e2-onbranch-diverged-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e2-onbranch-diverged rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s2-xbrdiv.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-xbrdiv >/dev/null 2>&1 || true
+git -C "$SVC" push -q origin --delete opencode/t-xbrdiv >/dev/null 2>&1 || true
+git -C "$SVC" config --unset "branch.opencode/t-xbrdiv.opencodeBase" 2>/dev/null || true
+git -C "$SVC" fetch -q origin 2>/dev/null || true
+# (v1-s2-fix) C2 stranded commits: branch-switch commit + detached commit fail closed naming the SHA.
+cat >"$TMP/stub-switchcommit.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+git checkout -qb agent-other >/dev/null 2>&1
+printf 'switched work\n' >switched.txt
+git add switched.txt && git commit -qm "agent switched commit" >/dev/null 2>&1
+printf 'stranded_sha=%s\n' "$(git rev-parse HEAD)" >>"${STUB_LOG}"
+exit 0
+EOF
+cat >"$TMP/stub-detached.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+git checkout -q --detach HEAD >/dev/null 2>&1
+printf 'detached work\n' >detached.txt
+git add detached.txt && git commit -qm "agent detached commit" >/dev/null 2>&1
+printf 'stranded_sha=%s\n' "$(git rev-parse HEAD)" >>"${STUB_LOG}"
+exit 0
+EOF
+cat >"$TMP/stub-rewrite.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+git config user.email "test@example.com"; git config user.name "test"; git config commit.gpgsign false
+printf 'a\n' >rewrite-a.txt; git add rewrite-a.txt; git commit -qm A >/dev/null 2>&1
+git checkout -q --orphan orphan-ui >/dev/null 2>&1
+git rm -q -rf . >/dev/null 2>&1 || true
+printf 'rewritten\n' >rewritten.txt; git add rewritten.txt; git commit -qm rewritten >/dev/null 2>&1
+git branch -f __TICKETBR__ HEAD >/dev/null 2>&1
+printf 'head_sha=%s\n' "$(git rev-parse HEAD)" >>"${STUB_LOG}"
+git checkout -q __TICKETBR__ >/dev/null 2>&1
+exit 0
+EOF
+chmod +x "$TMP/stub-switchcommit.sh" "$TMP/stub-detached.sh" "$TMP/stub-rewrite.sh"
+svc_clean_ticket t-swcommit
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-switchcommit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-swcommit --dir "$SVC" --task-class build -- "v1s2fix branch switch commit" >/dev/null 2>"$TMP/v1s2-sw.err" || _sb_rc=$?
+_swsha="$(awk -F= '/^stranded_sha=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+if [ "$_sb_rc" -ne 0 ] && [ -n "$_swsha" ] && grep -qF "$_swsha" "$TMP/v1s2-sw.err" \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/agent-other >/dev/null 2>&1; then
+  echo "ok: v1s2-c2-branch-switch-stranded-fails"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 switch-commit rc=$_sb_rc sha=$_swsha err:"; cat "$TMP/v1s2-sw.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D agent-other >/dev/null 2>&1 || true
+svc_clean_ticket t-swcommit
+svc_clean_ticket t-detached
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-detached.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-detached --dir "$SVC" --task-class build -- "v1s2fix detached commit" >/dev/null 2>"$TMP/v1s2-det.err" || _sb_rc=$?
+_dsha="$(awk -F= '/^stranded_sha=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+if [ "$_sb_rc" -ne 0 ] && [ -n "$_dsha" ] && grep -qF "$_dsha" "$TMP/v1s2-det.err" && grep -qF "detached" "$TMP/v1s2-det.err"; then
+  echo "ok: v1s2-c2-detached-stranded-fails"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 detached rc=$_sb_rc sha=$_dsha err:"; cat "$TMP/v1s2-det.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D orphan-ui >/dev/null 2>&1 || true
+svc_clean_ticket t-detached
+sed -i "s|__TICKETBR__|opencode/t-rewrite|g" "$TMP/stub-rewrite.sh"
+svc_clean_ticket t-rewrite
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-rewrite.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-rewrite --dir "$SVC" --task-class build -- "v1s2fix rewritten history" >/dev/null 2>"$TMP/v1s2-rw.err" || _sb_rc=$?
+_rwsha="$(awk -F= '/^head_sha=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+if [ "$_sb_rc" -ne 0 ] && grep -qF "not descended from pre-spawn" "$TMP/v1s2-rw.err" \
+    && [ "$(git -C "$SVC" rev-parse refs/heads/opencode/t-rewrite 2>/dev/null)" = "$_rwsha" ] \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify --quiet refs/heads/opencode/t-rewrite >/dev/null 2>&1; then
+  echo "ok: v1s2-c2-rewritten-history-fails-closed"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 rewrite rc=$_sb_rc sha=$_rwsha err:"; cat "$TMP/v1s2-rw.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rewrite orphan-ui >/dev/null 2>&1 || true
+# (v1-s2-fix) E1 platform-shaped junk recovery + junk-with-secret no-patch.
+cat >"$TMP/stub-platjunk.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+printf 'agent-change\n' >>ATTENTION.md
+mkdir -p node_modules
+printf 'junk\n' >node_modules/junk.txt
+exit 0
+EOF
+cat >"$TMP/stub-junksecret.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
+mkdir -p node_modules
+printf 'junk\n' >node_modules/junk.txt
+printf 'token = "%s"\n' "$(printf '%s' 'ghp_' 'abcDEF1234567890abcDEF1234567890')" >innocuous.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-platjunk.sh" "$TMP/stub-junksecret.sh"
+cp "$TMP/scripts/workspace.conf" "$TMP/p27fix-conf.bak" 2>/dev/null || true
+git -C "$TMP" checkout -q main 2>/dev/null || true
+git -C "$TMP" checkout -q -- ATTENTION.md scripts/workspace.conf 2>/dev/null || true
+rm -rf "$TMP/node_modules"
+git -C "$TMP" branch -D opencode/brain-platjunk >/dev/null 2>&1 || true
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-platjunk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket brain-platjunk --dir "$TMP" --task-class platform -- "v1s2fix platform junk recovery" >/dev/null 2>"$TMP/v1s2-plat.err" || _sb_rc=$?
+_patch="$TMP/state/runs/platform__brain-platjunk/blocked-commit.patch"
+_patch_mode="$(stat -c %a "$_patch" 2>/dev/null || true)"
+if [ "$_sb_rc" -eq 1 ] && [ -s "$_patch" ] && [ "$_patch_mode" = "600" ] \
+    && grep -qF "agent-change" "$TMP/ATTENTION.md" \
+    && [ ! -e "$TMP/node_modules/junk.txt" ] \
+    && grep -qF "node_modules/junk.txt" "$_patch"; then
+  echo "ok: v1s2-e1-platform-junk-patch-preserves-exempt"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 plat-junk rc=$_sb_rc (want 1) patch_mode=$_patch_mode err:"; cat "$TMP/v1s2-plat.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
+cp "$TMP/p27fix-conf.bak" "$TMP/scripts/workspace.conf" 2>/dev/null || true
+rm -rf "$TMP/node_modules"
+git -C "$TMP" checkout -q main 2>/dev/null || true
+git -C "$TMP" branch -D opencode/brain-platjunk >/dev/null 2>&1 || true
+svc_clean_ticket t-e1junksecret
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-junksecret.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-e1junksecret --dir "$SVC" --task-class build -- "v1s2fix junk plus secret no patch" >/dev/null 2>"$TMP/v1s2-e1js.err" || _sb_rc=$?
+_patch2="$TMP/state/runs/svc-a__t-e1junksecret/blocked-commit.patch"
+if [ "$_sb_rc" -eq 1 ] && [ ! -e "$_patch2" ] && [ -f "$SVC/node_modules/junk.txt" ] && [ -f "$SVC/innocuous.txt" ]; then
+  echo "ok: v1s2-e1-junk-plus-secret-no-patch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s2 e1-junksecret rc=$_sb_rc (want 1) patch_exists=$([ -e "$_patch2" ] && echo yes || echo no) err:"; cat "$TMP/v1s2-e1js.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$SVC/node_modules" "$SVC/innocuous.txt"
+svc_clean_ticket t-e1junksecret
 # (v1-s2) C2 push guarantee: agent self-commit lands scanned on origin;
 # planted secret in agent commit blocks; push-failure rerun pushes.
 cat >"$TMP/stub-commit-self.sh" <<'EOF'
@@ -2264,10 +2504,6 @@ printf 'PLAIN=innocuous-value\n' >.env
 exit 0
 EOF
 chmod +x "$TMP/stub-commit-self.sh" "$TMP/stub-commit-secret.sh" "$TMP/stub-commit-pushfail.sh" "$TMP/stub-e2resume.sh" "$TMP/stub-junk.sh" "$TMP/stub-secretfile.sh"
-svc_clean_ticket() { # <ticket>: back to main, drop local ticket branch
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D "opencode/$1" >/dev/null 2>&1 || true
-}
 # C2a: agent self-commit -> scanned wrapper commit on bare origin, remote == local.
 svc_clean_ticket t-c2self
 : >"$STUB_LOG"; _sb_rc=0
@@ -2347,6 +2583,7 @@ git -C "$SVC" add remote-only.txt && git -C "$SVC" commit -qm "remote only" >/de
 git -C "$SVC" push -q origin tmp-e2div:opencode/t-e2div >/dev/null 2>&1
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D tmp-e2div >/dev/null 2>&1 || true
+git -C "$SVC" config "branch.opencode/t-e2div.opencodeBase" main
 : >"$STUB_LOG"; _sb_rc=0
 OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-e2div --dir "$SVC" --task-class build -- "v1s2 e2 diverged" >/dev/null 2>"$TMP/v1s2-e2b.err" || _sb_rc=$?
