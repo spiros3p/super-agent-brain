@@ -24,7 +24,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/delivery-receipt.sh" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$HERE/exec-facts.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh" "$HERE/exec-spawn.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/check-brief-risk.sh" "$HERE/brief-fence.sh" "$HERE/trust-preamble.txt" "$HERE/check-review-model.sh" "$HERE/delivery-receipt.sh" "$HERE/conf-lib.sh" "$HERE/model-proxy.py" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/owner-confirm.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$HERE/exec-facts.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh" "$HERE/exec-spawn.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -1888,11 +1888,42 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-review-webdeny >/dev/null 2>&1 || true
+
 if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent plan"; then
   echo "ok: s1-plan-spawn-standalone"; PASS=$((PASS+1))
 else
   echo "NOT OK: s1 plan spawn argv missing --standalone:"; head -n 1 "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+# (p25) EXEC_MODEL_PROXY gated wiring (sonnet-audit-2 P2-5): with
+# EXEC_MODEL_PROXY=1 in the fixture conf, a build dispatch carries the
+# provider baseURL override (127.0.0.1 proxy port + upstream path) in
+# OPENCODE_CONFIG_CONTENT, MODEL_STATE auth.json is a dummy-token regular
+# file (not the real-auth symlink), and proxy runtime files are cleaned
+# post-run. Fixture conf/auth restored after the case.
+cp "$TMP/scripts/workspace.conf" "$TMP/p25-conf.bak"
+cp "$TMP/auth.json" "$TMP/p25-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy1 >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_cp_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-proxy1 --dir "$SVC" --task-class build -- "p25 proxy gated check" >/dev/null 2>"$TMP/p25-proxy.err" || _cp_rc=$?
+cp "$TMP/p25-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/p25-auth.bak" "$TMP/auth.json"
+_cp_auth_file="$TMP/state/sessions/svc-a__build/data/opencode/auth.json"
+if [ "$_cp_rc" -eq 0 ] \
+    && grep -qE "env_config=.*127\.0\.0\.1:[0-9]+/zen/go/v1" "$STUB_LOG" \
+    && [ -f "$_cp_auth_file" ] && [ ! -L "$_cp_auth_file" ] \
+    && grep -qxE '\{"opencode-go":\{"type":"api","key":"[0-9a-f]{32}"\}\}' "$_cp_auth_file" \
+    && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.pid" ] && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.port" ] && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.token" ]; then
+  echo "ok: p25-proxy-gated-wiring"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p25 proxy gated rc=$_cp_rc env_config=[$(grep '^env_config=' "$STUB_LOG" || true)] authfile:"; ls -la "$_cp_auth_file" 2>&1; cat "$_cp_auth_file" 2>/dev/null; echo; cat "$TMP/p25-proxy.err"; ls "$TMP/state/runs/svc-a__t-proxy1/" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy1 >/dev/null 2>&1 || true
 if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-plan-env >/dev/null 2>&1 || true
