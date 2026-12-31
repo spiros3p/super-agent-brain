@@ -1987,6 +1987,43 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-proxyoff >/dev/null 2>&1 || true
+# (p26) Sandbox-user entry validation (sonnet-audit-2 P2-6a): set without
+# EXEC_MODEL_PROXY=1 -> die64 naming both keys; set + proxy on + missing
+# user + flag UNSET for the dispatch -> die64 naming exec-user-setup.sh.
+# (Suite exports ROLE_SCOPE_ALLOW_TESTS=1 globally, which would skip the
+# existence/probe checks -- these cases unset it per-dispatch.)
+cp "$TMP/scripts/workspace.conf" "$TMP/p26-conf.bak"
+printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-sbx1 --dir "$SVC" --task-class build -- "p26 sandbox no proxy check" >/dev/null 2>"$TMP/p26-sbx1.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 64 ] && grep -qF "EXEC_SANDBOX_USER=sabo-exec requires EXEC_MODEL_PROXY=1" "$TMP/p26-sbx1.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p26-sandbox-without-proxy-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p26 sandbox-no-proxy rc=$_sb_rc (want 64) err:"; cat "$TMP/p26-sbx1.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
+cp "$TMP/auth.json" "$TMP/p26-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=definitely-not-a-user-xyz\n' >>"$TMP/scripts/workspace.conf"
+: >"$STUB_LOG"
+_sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-sbx1 --dir "$SVC" --task-class build -- "p26 sandbox missing user check" >/dev/null 2>"$TMP/p26-sbx2.err" || _sb_rc=$?
+cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/p26-auth.bak" "$TMP/auth.json"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
+if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh" "$TMP/p26-sbx2.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p26-sandbox-missing-user-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p26 sandbox-missing rc=$_sb_rc (want 64) err:"; cat "$TMP/p26-sbx2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-plan-env >/dev/null 2>&1 || true

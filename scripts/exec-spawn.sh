@@ -46,13 +46,53 @@
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
 
+validate_sandbox_user() { # P2-6a entry validation: EXEC_SANDBOX_USER nonempty requires EXEC_MODEL_PROXY=1 + (unless test-hook flag) resolvable user + sudo setpriv drop probe; stores EXEC_SANDBOX_UID/GID for P2-6b; dies 64 fail-closed
+  EXEC_SANDBOX_UID=""; EXEC_SANDBOX_GID=""
+  [ -n "${EXEC_SANDBOX_USER:-}" ] || return 0
+  if [ "${EXEC_MODEL_PROXY:-0}" != "1" ]; then
+    echo "opencode-exec: FAIL: EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER requires EXEC_MODEL_PROXY=1 (sandboxed children must not see real provider keys); set EXEC_MODEL_PROXY=1 in $ROOT/scripts/workspace.conf or unset EXEC_SANDBOX_USER; refusing fail-closed" >&2
+    exit 64
+  fi
+  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+    return 0 # fixture seam: existence/probe skipped under ROLE_SCOPE_ALLOW_TESTS=1 (drop disabled there too, P2-6b)
+  fi
+  EXEC_SANDBOX_UID="$(id -u "$EXEC_SANDBOX_USER" 2>/dev/null)" || {
+    echo "opencode-exec: FAIL: EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER does not exist; run scripts/exec-user-setup.sh to provision it; refusing fail-closed" >&2
+    exit 64
+  }
+  EXEC_SANDBOX_GID="$(id -g "$EXEC_SANDBOX_USER" 2>/dev/null)" || {
+    echo "opencode-exec: FAIL: cannot resolve gid for EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER; run scripts/exec-user-setup.sh; refusing fail-closed" >&2
+    exit 64
+  }
+  local _sb_id_bin="/usr/bin/id" _sb_probe=""
+  [ -x "$_sb_id_bin" ] || _sb_id_bin="$(command -v id || true)"
+  if command -v timeout >/dev/null 2>&1; then
+    _sb_probe="$(timeout 10 sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null)" || _sb_probe=""
+  else
+    _sb_probe="$(sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null)" || _sb_probe=""
+  fi
+  if [ "$_sb_probe" != "$EXEC_SANDBOX_UID" ]; then
+    echo "opencode-exec: FAIL: cannot verify sudo setpriv drop to $EXEC_SANDBOX_USER (uid $EXEC_SANDBOX_UID, probe output '$_sb_probe'); run scripts/exec-user-setup.sh and grant passwordless sudo for setpriv; refusing fail-closed" >&2
+    exit 64
+  fi
+}
+
 stop_model_proxy() { # TERM pidfile proxy, short reap wait, KILL fallback, rm runtime files; safe when absent/stale, warn-only
-  [ -n "${STATE:-}" ] && [ -f "$STATE/proxy.pid" ] || return 0
+  if [ -z "${STATE:-}" ] || [ ! -f "$STATE/proxy.pid" ]; then
+    [ -n "${STATE:-}" ] && rm -f "$STATE/proxy.port" "$STATE/proxy.token"
+    return 0
+  fi
   local _pid="" _n=0 _st=""
   _pid="$(cat "$STATE/proxy.pid" 2>/dev/null || true)"
   case "$_pid" in
     ''|*[!0-9]*) ;;
     *)
+      # Recycled-pid guard: never signal a pid whose cmdline is not our proxy.
+      if ! tr '\0' ' ' <"/proc/$_pid/cmdline" 2>/dev/null | grep -qF 'model-proxy.py'; then
+        echo "opencode-exec: WARN: pidfile pid $_pid does not look like model-proxy.py; skipping signal, removing runtime files" >&2
+        rm -f "$STATE/proxy.pid" "$STATE/proxy.port" "$STATE/proxy.token"
+        return 0
+      fi
       kill "$_pid" 2>/dev/null || true
       while [ "$_n" -lt 20 ]; do
         kill -0 "$_pid" 2>/dev/null || break

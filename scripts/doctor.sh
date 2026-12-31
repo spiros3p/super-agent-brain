@@ -215,6 +215,52 @@ else
   add_check FAIL "approver-owner" "conf-lib.sh conf_value_local unavailable"
 fi
 
+# --- Sandbox executor user (sonnet-audit-2 P2-6a): EXEC_SANDBOX_USER
+# nonempty -> user resolves + sudo setpriv drop probe + runtime root;
+# unset -> single WARN (isolation off). Offline-safe local probes. ---
+_sb_user=""
+if command -v conf_value >/dev/null 2>&1 && [ -f "$CONF_FILE" ]; then
+  _sb_user="$(conf_value "$CONF_FILE" EXEC_SANDBOX_USER)"
+fi
+if [ -z "$_sb_user" ]; then
+  add_check WARN "sandbox-user" "unset: executor children run as invoker uid (isolation off; set EXEC_SANDBOX_USER=sabo-exec + EXEC_MODEL_PROXY=1 after exec-user-setup.sh)"
+else
+  _sb_proxy="$(conf_value "$CONF_FILE" EXEC_MODEL_PROXY)"
+  if [ "$_sb_proxy" = "1" ]; then
+    add_check PASS "sandbox-proxy-required" "EXEC_MODEL_PROXY=1 satisfies the sandbox key requirement"
+  else
+    add_check FAIL "sandbox-proxy-required" "EXEC_SANDBOX_USER=$_sb_user set but EXEC_MODEL_PROXY='${_sb_proxy:-unset}' (must be 1: sandboxed children must not see real provider keys); set EXEC_MODEL_PROXY=1 in scripts/workspace.conf or unset EXEC_SANDBOX_USER"
+  fi
+  _sb_uid="$(id -u "$_sb_user" 2>/dev/null || true)"
+  if [ -n "$_sb_uid" ]; then
+    add_check PASS "sandbox-user" "user $_sb_user resolves (uid $_sb_uid)"
+    _sb_gid="$(id -g "$_sb_user" 2>/dev/null || true)"
+    _sb_id_bin="/usr/bin/id"
+    [ -x "$_sb_id_bin" ] || _sb_id_bin="$(command -v id || true)"
+    _sb_probe=""
+    if [ -n "$_sb_gid" ]; then
+      if command -v timeout >/dev/null 2>&1; then
+        _sb_probe="$(timeout 10 sudo -n setpriv --reuid="$_sb_uid" --regid="$_sb_gid" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null || true)"
+      else
+        _sb_probe="$(sudo -n setpriv --reuid="$_sb_uid" --regid="$_sb_gid" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null || true)"
+      fi
+    fi
+    if [ "$_sb_probe" = "$_sb_uid" ]; then
+      add_check PASS "sandbox-drop-probe" "sudo setpriv drop to $_sb_user verified"
+    else
+      add_check FAIL "sandbox-drop-probe" "cannot verify sudo setpriv drop to $_sb_user; run scripts/exec-user-setup.sh and grant passwordless sudo for setpriv"
+    fi
+  else
+    add_check FAIL "sandbox-user" "user $_sb_user not found; run scripts/exec-user-setup.sh"
+  fi
+  _sb_root="${EXEC_RUNTIME_ROOT:-$ROOT/.opencode-exec-sessions}"
+  if [ -d "$_sb_root" ]; then
+    add_check PASS "sandbox-runtime-root" "exists (group $(stat -c %G "$_sb_root" 2>/dev/null || echo unknown))"
+  else
+    add_check WARN "sandbox-runtime-root" "missing: $_sb_root (created by scripts/exec-user-setup.sh)"
+  fi
+fi
+
 # --- Placeholders (audit-p0 A2): an instantiated workspace must not pass
 # while template markers remain in root *.md; a template
 # clone WARNs. Excluded: CHANGELOG.md (historical record), INIT.md

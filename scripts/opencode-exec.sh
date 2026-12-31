@@ -88,9 +88,11 @@ fi
 # shellcheck disable=SC2034 # read by setup_run_state (exec-spawn.sh)
 EXEC_MODEL_PROXY="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_MODEL_PROXY)" # P2-5: 1=on, ''/0=off, else die64.
 case "$EXEC_MODEL_PROXY" in ''|0) EXEC_MODEL_PROXY=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY must be 1, 0, or empty (got: $EXEC_MODEL_PROXY) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac
-# Pre-preamble brief byte-length guard (sonnet-phase1 S3): a brief longer
-# than this is refused (die 64) before any lock/check touches state,
-# instead of failing opaquely downstream. Named constant for tests.
+# shellcheck disable=SC2034 # read by validate_sandbox_user (exec-spawn.sh)
+EXEC_SANDBOX_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER)" # P2-6a sandbox drop user (validated below; empty=off)
+validate_sandbox_user
+# Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs
+# die 64 before any lock/check; named constant for tests.
 BRIEF_MAX_BYTES=100000
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
 [ -n "$OPENCODE_BIN" ] || { echo "opencode-exec: opencode not found in PATH" >&2; exit 4; }
