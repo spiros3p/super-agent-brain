@@ -12,6 +12,7 @@ mkdir -p "$TMP/scripts" "$TMP/bin"
 cp "$HERE/pr-notify.sh" "$TMP/scripts/pr-notify.sh"
 cp "$HERE/queue-lib.sh" "$TMP/scripts/queue-lib.sh"
 cp "$HERE/role-scope.sh" "$TMP/scripts/role-scope.sh"
+cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
 # Fixture platform root: origin remote owner/repo marks $TMP as the
 # platform repo itself (pr-notify canonical key rule -> 'platform').
 git init -q "$TMP"
@@ -39,6 +40,7 @@ bad() { echo "NOT OK: $1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2' want '$3')"; fi; }
 
 export PN_GH_LOG="$TMP/gh.log" PN_TICKET_LOG="$TMP/ticket.log"
+export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (OWNER_CONFIRM_GH_BIN/GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
 export GH_AGENT="$TMP/bin/gh-agent-stub"
 export PATH="$TMP/bin:$PATH"
 

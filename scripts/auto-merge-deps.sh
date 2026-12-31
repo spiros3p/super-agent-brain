@@ -35,7 +35,16 @@ fail() {
 }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Gated env hook (P2-1): pull in conf-lib's test_hook_allowed when
+# absent (side-effect free); GH_BIN env honored only under the flag.
+if ! declare -F test_hook_allowed >/dev/null 2>&1 && [ -f "$ROOT/scripts/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/conf-lib.sh"
+fi
 GH_BIN="${GH_BIN:-}"
+if ! { declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; }; then
+  GH_BIN=""
+fi
 if [ -z "$GH_BIN" ]; then
   if [ -x "$ROOT/scripts/gh-agent.sh" ]; then
     GH_BIN="$ROOT/scripts/gh-agent.sh"

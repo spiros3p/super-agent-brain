@@ -29,7 +29,13 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT/ledger-lib.sh"
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
-GH_AGENT_BIN="${GH_AGENT:-$ROOT/gh-agent.sh}"
+# Gated env hook (P2-1): GH_AGENT honored only under
+# ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib test_hook_allowed, pulled in via
+# the pr-gate.sh source above); production uses the sibling default.
+GH_AGENT_BIN="$ROOT/gh-agent.sh"
+if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+  GH_AGENT_BIN="${GH_AGENT:-$GH_AGENT_BIN}"
+fi
 REVIEW_JSON="${REVIEW_JSON_FILE:-$ROOT/../opencode/models/review.json}"
 
 review_field() { # <field>: read one string field from the review lane file

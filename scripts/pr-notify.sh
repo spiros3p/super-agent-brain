@@ -8,7 +8,19 @@ REPO="${1:?owner/repo required}"
 PR="${2:?pr number required}"
 CONTEXT="${3:?context required: what changed, why, evidence, risk}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GH_AGENT_BIN="${GH_AGENT:-$ROOT/scripts/gh-agent.sh}"
+# Gated env hooks (sonnet-audit-2 P2-1): pull in conf-lib's
+# test_hook_allowed when absent (side-effect free; guarded for copies
+# without conf-lib beside this file, where hooks stay ignored).
+if ! declare -F test_hook_allowed >/dev/null 2>&1 && [ -f "$ROOT/scripts/conf-lib.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/conf-lib.sh"
+fi
+# Gated env hook (P2-1): GH_AGENT honored only under
+# ROLE_SCOPE_ALLOW_TESTS=1 (test_hook_allowed); else sibling default.
+GH_AGENT_BIN="$ROOT/scripts/gh-agent.sh"
+if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
+  GH_AGENT_BIN="${GH_AGENT:-$GH_AGENT_BIN}"
+fi
 JSON="$("$GH_AGENT_BIN" pr view "$PR" --repo "$REPO" --json url,title,headRefName,state,headRefOid)"
 STATE="$(printf '%s' "$JSON" | jq -r .state)"
 if [ "$STATE" != "OPEN" ]; then

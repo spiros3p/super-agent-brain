@@ -3,6 +3,19 @@
 # Shared workspace.conf readers (commented-form keys), sourced by executor
 # scripts. Sourcing must stay side-effect free: function definitions only.
 
+test_hook_allowed() { # rc0 iff ROLE_SCOPE_ALLOW_TESTS == 1 (exact)
+  # Central gate for env hooks (sonnet-audit-2 P2-1, S4): the env vars
+  # OWNER_CONFIRM_GH_BIN, GH_AGENT_BIN, GH_BIN, GH_AGENT and
+  # TOKEN_SCOPE_GH_BIN are honored ONLY under this flag; production
+  # ignores them entirely and resolution falls straight to the sibling
+  # gh-agent.sh default (never to a neighboring env candidate).
+  # Internal assignments by scripts themselves (resolved vars, not env
+  # input) are unaffected. GH_AGENT_ENV is deliberately NOT gated: it
+  # is operator configuration (token-file location), and the
+  # owner-confirm bot-identity check bounds its abuse for approvals.
+  [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]
+}
+
 conf_value() { # <file> <key>: last non-empty commented "# KEY=value", trimmed; empty if absent
   # First '=' splits key/value: values (shell commands) may contain
   # spaces and further '=' chars, preserved verbatim after the first '='.
