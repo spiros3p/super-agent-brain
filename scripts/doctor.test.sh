@@ -35,7 +35,7 @@ make_bin() { # <dir> [omit-binary ...]
     src="$(type -P "$tool" || true)"
     if [ -n "$src" ] && [ -e "$src" ]; then ln -s "$src" "$dir/$tool"; fi
   done
-  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout; do
+  for b in dsh opencode git jq rg shellcheck python3 gh supervisorctl setsid gitleaks curl timeout id sudo setpriv; do
     skip=0
     for o in "$@"; do [ "$o" = "$b" ] && skip=1; done
     [ "$skip" -eq 1 ] && continue
@@ -80,9 +80,45 @@ GHSTUB
         chmod +x "$dir/gh" ;;
       supervisorctl) printf '#!/usr/bin/env bash\necho "supervisorctl 4.2.1"\n' >"$dir/supervisorctl" ;;
       setsid) printf '#!/usr/bin/env bash\necho "setsid (util-linux) 2.41"\n' >"$dir/setsid" ;;
+      id)
+        cat >"$dir/id" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -u) [ "${2:-}" = "${FAKE_SANDBOX_USER:-sabo-exec}" ] && { printf '%s\n' "${FAKE_ID_UID:-99001}"; exit 0; }; exit 1 ;;
+  -g) [ "${2:-}" = "${FAKE_SANDBOX_USER:-sabo-exec}" ] && { printf '%s\n' "${FAKE_ID_GID:-99001}"; exit 0; }; exit 1 ;;
+  *) exit 1 ;;
+esac
+EOF
+        ;;
+      sudo)
+        cat >"$dir/sudo" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = "-n" ] && shift
+while case "${1:-}" in *=*) true ;; *) false ;; esac; do shift; done
+[ "${FAKE_SUDO_FAIL:-0}" = "1" ] && exit 1
+exec "$@"
+EOF
+        ;;
+      setpriv)
+        cat >"$dir/setpriv" <<'EOF'
+#!/usr/bin/env bash
+[ "${FAKE_SETPRIV_FAIL:-0}" = "1" ] && exit 1
+for a in "$@"; do case "$a" in --reuid=*) printf '%s\n' "${a#--reuid=}" ;; esac; done
+exit 0
+EOF
+        ;;
       gitleaks) printf '#!/usr/bin/env bash\necho "gitleaks 8.21.0"\n' >"$dir/gitleaks" ;;
       curl) printf '#!/usr/bin/env bash\necho "curl 8.5.0"\n' >"$dir/curl" ;;
-      timeout) printf '#!/usr/bin/env bash\necho "timeout (GNU coreutils) 9.4"\n' >"$dir/timeout" ;;
+      timeout)
+        cat >"$dir/timeout" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) echo "timeout (GNU coreutils) 9.4"; exit 0 ;;
+esac
+while case "${1:-}" in -*|[0-9]*) true ;; *) false ;; esac; do shift; done
+exec "$@"
+EOF
+        ;;
     esac
     chmod +x "$dir/$b"
   done
@@ -570,6 +606,26 @@ export FAKE_RULESETS_JSON='not-json{{'
 run_doctor "$BIN_OK" "$FIX" --network
 eq "ruleset-unparseable-exit" "$rc" "0"
 if grep -qE "^WARN[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-unparseable-warn"; else bad "ruleset-unparseable-warn"; cat "$TMP/out"; fi
+
+# 45. Sandbox user (P2-6a): unset -> single WARN; set+resolvable+probe ok ->
+# PASS lines; set+missing -> FAIL; set+probe fail -> FAIL probe.
+FIX="$TMP/fix-sandbox"; make_fixture "$FIX" match
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^WARN[[:space:]]+sandbox-user[[:space:]]+unset' "$TMP/out"; then ok "sandbox-unset-warn"; else bad "sandbox-unset-warn"; cat "$TMP/out"; fi
+printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$FIX/scripts/workspace.conf"
+mkdir -p "$FIX/.opencode-exec-sessions"
+export FAKE_SANDBOX_USER="sabo-exec"
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^PASS[[:space:]]+sandbox-user' "$TMP/out" && grep -qE '^PASS[[:space:]]+sandbox-drop-probe' "$TMP/out" && grep -qE '^PASS[[:space:]]+sandbox-runtime-root' "$TMP/out"; then ok "sandbox-user-probe-runtime-pass"; else bad "sandbox-user-probe-runtime-pass"; cat "$TMP/out"; fi
+printf '# EXEC_SANDBOX_USER=nosuchuser999\n' >>"$FIX/scripts/workspace.conf"
+run_doctor "$BIN_OK" "$FIX"
+eq "sandbox-missing-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+sandbox-user' "$TMP/out"; then ok "sandbox-missing-fail"; else bad "sandbox-missing-fail"; cat "$TMP/out"; fi
+printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$FIX/scripts/workspace.conf"
+export FAKE_SETPRIV_FAIL=1
+run_doctor "$BIN_OK" "$FIX"
+if grep -qE '^FAIL[[:space:]]+sandbox-drop-probe' "$TMP/out"; then ok "sandbox-probe-fail"; else bad "sandbox-probe-fail"; cat "$TMP/out"; fi
+export FAKE_SETPRIV_FAIL=0
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
