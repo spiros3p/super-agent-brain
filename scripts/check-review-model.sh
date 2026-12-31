@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # As-run reviewer model check (deerflow-port S3): records which model
 # actually served a review-lane session, from the opencode session DB
-# (sqlite at $XDG_DATA_HOME/opencode/opencode.db; copied per-role under
-# sessions/<repo>__<role>/data/opencode/opencode.db), into a sidecar
+# (sqlite at $XDG_DATA_HOME/opencode/opencode.db; review lanes: fresh per-run
+# review-sessions/<repo>__<ticket>-<epoch>-<pid>/data/opencode/opencode.db), into a sidecar
 # ledger review-model-checks.tsv. A requested model is not an as-run
 # model: ok = as-run == configured lane model, mismatch = as-run names
 # a different model, unknown = no usable evidence (honest default).

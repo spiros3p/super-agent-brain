@@ -295,6 +295,10 @@ if [ "$_sandbox_on" -eq 1 ]; then
 else
   chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 fi
+# GC last-use (v1-s4 fix): refresh top-dir mtime every dispatch (mkdir/chmod
+# do not), so GC's 7d age is last-use, not creation; ROLE_DIR when distinct.
+touch "$MODEL_STATE" 2>/dev/null || true
+if [ -n "${ROLE_DIR:-}" ] && [ "$ROLE_DIR" != "$MODEL_STATE" ]; then touch "$ROLE_DIR" 2>/dev/null || true; fi
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # Model proxy (P2-5, gated EXEC_MODEL_PROXY=1, default OFF = zero change):
 # owner-side key-injecting proxy on 127.0.0.1 (scripts/model-proxy.py);
@@ -581,5 +585,6 @@ fi
 # Proxy stop (P2-5): child has exited; kill the proxy before the entry's
 # post-run outcome recording. Warn-only (watchdog covers missed stops).
 stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
+sabo_kill_run_orphans || true # PF2a primary: kill tagged leftovers NOW (before verify/commit/restore can be mutated); final sweep in write_dispatch_outcome stays as safety net
 return 0
 }

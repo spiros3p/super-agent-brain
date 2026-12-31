@@ -397,11 +397,14 @@ sabo_kill_run_orphans() { # PF2a: TERM leftover children tagged SABO_RUN_ID=<thi
   if [ -n "$_left" ]; then kill -KILL $_left 2>/dev/null || true; echo "opencode-exec: WARN: PF2 orphan kill KILLed survivors$_left tagged SABO_RUN_ID=$_tag" >&2; fi
   echo "opencode-exec: orphan cleanup: TERM tagged SABO_RUN_ID=$_tag count=$_n" >&2; return 0
 }
-sabo_gc_sessions() { # PF2b: reap session dirs with mtime >7d under sessions/review-sessions/smoke (STATE_ROOT + EXEC_RUNTIME_ROOT equivalents), excluding current run dirs; find -P type d (symlinks never followed); warn-only
+sabo_gc_sessions() { # PF2b: reap dirs whose NEWEST mtime (top + any nested entry) >7d under sessions/review-sessions/smoke (STATE_ROOT + EXEC_RUNTIME_ROOT), excluding current run dirs; symlinks never followed/reaped; warn-only
   local _r="" _d="" _n=0 _kb=0 _sz=0
   for _r in "$STATE_ROOT/sessions" "$STATE_ROOT/review-sessions" "${EXEC_RUNTIME_ROOT:-}/sessions" "${EXEC_RUNTIME_ROOT:-}/review-sessions" "${EXEC_RUNTIME_ROOT:-}/smoke"; do
-    [ -n "$_r" ] && [ -d "$_r" ] || continue
-    for _d in $(find -P "$_r" -mindepth 1 -maxdepth 1 -type d -mmin +10080 ! -path "${ROLE_DIR:-/nonexistent}" ! -path "${MODEL_STATE:-/nonexistent}" 2>/dev/null || true); do
+    if ! [ -n "$_r" ] || [ ! -d "$_r" ]; then continue; fi
+    for _d in "$_r"/*; do
+      if ! [ -d "$_d" ] || [ -L "$_d" ]; then continue; fi
+      { [ "$_d" = "${ROLE_DIR:-/nonexistent}" ] || [ "$_d" = "${MODEL_STATE:-/nonexistent}" ]; } && continue
+      [ -n "$(find -P "$_d" -mmin -10080 -print -quit 2>/dev/null)" ] && continue
       _sz="$(du -sk "$_d" 2>/dev/null | awk '{print $1}')"; case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac; _kb=$((_kb+_sz))
       rm -rf "$_d" 2>/dev/null && _n=$((_n+1)) || echo "opencode-exec: WARN: session GC could not reap $_d (ticket $TICKET)" >&2
     done
