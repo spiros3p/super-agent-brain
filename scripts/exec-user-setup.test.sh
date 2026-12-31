@@ -208,32 +208,51 @@ else
 fi
 export STUB_UID=0
 
-# --- Egress firewall (P2-7): stateful iptables/nft stubs. ---
+# --- Egress firewall (P2-7): state-machine iptables stub + nft stub. ---
+# iptables stub models REAL semantics over $FAKE_IPT_STATE.d/: one file
+# per chain (rule lines), one jumps file (ordered jump target names).
+# -E rename rewrites jump references (kernel behavior the swap relies on).
 "$REAL_MKDIR" -p "$TMP/bin-egress"
 cat >"$TMP/bin-egress/iptables" <<'EOF'
 #!/usr/bin/env bash
 printf 'iptables %s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
-_state="${FAKE_IPT_STATE:?missing FAKE_IPT_STATE}"
+_d="${FAKE_IPT_STATE:?missing FAKE_IPT_STATE}.d"
 case "${1:-}" in
   -L)
     if [ "${2:-}" = "OUTPUT" ]; then exit 0; fi
-    [ -f "$_state.$2" ] ;;
-  -N) : >"$_state.$2" ;;
-  -F) [ -f "$_state.$2" ] ;;
-  -X) rm -f "$_state.$2" ;;
+    [ -f "$_d/chain.$2" ] ;;
+  -N)
+    [ -f "$_d/chain.$2" ] && exit 1
+    : >"$_d/chain.$2" ;;
+  -F)
+    [ -f "$_d/chain.$2" ] && : >"$_d/chain.$2" ;;
+  -X)
+    [ -f "$_d/chain.$2" ] || exit 1
+    grep -qx "${2:-}" "$_d/jumps" 2>/dev/null && exit 1
+    rm -f "$_d/chain.$2" ;;
   -A)
-    [ "${FAKE_IPT_FAIL_DROP:-0}" = "1" ] && case "$*" in *DROP*) exit 1 ;; esac
-    [ -f "$_state.$2" ] ;;
-  -I) [ -f "$_state.${5:-}" ] && echo "jump ${5:-}" >>"$_state.jump" ;;
-  -C) grep -qx "jump ${4:-}" "$_state.jump" 2>/dev/null ;;
-  -D) grep -qx "jump ${4:-}" "$_state.jump" 2>/dev/null && sed -i "\|^jump ${4:-}$|d" "$_state.jump" ;;
-  -E) [ -f "$_state.$2" ] && mv "$_state.$2" "$_state.$3" ;;
+    [ "${SABO_STUB_FAIL_DROP:-0}" = "1" ] && case "$*" in *DROP*) exit 1 ;; esac
+    [ -f "$_d/chain.$2" ] || exit 1
+    _chain="$2"; shift 2
+    printf '%s\n' "$*" >>"$_d/chain.$_chain" ;;
+  -I)
+    [ -f "$_d/chain.${5:-}" ] || exit 1
+    { printf '%s\n' "${5:-}"; cat "$_d/jumps" 2>/dev/null; } >"$_d/jumps.tmp"
+    mv "$_d/jumps.tmp" "$_d/jumps" ;;
+  -D)
+    grep -qx "${4:-}" "$_d/jumps" 2>/dev/null || exit 1
+    awk -v t="${4:-}" 'BEGIN{d=0} !d && $0==t {d=1; next} {print}' "$_d/jumps" >"$_d/jumps.tmp"
+    mv "$_d/jumps.tmp" "$_d/jumps" ;;
+  -C) grep -qx "${4:-}" "$_d/jumps" 2>/dev/null ;;
+  -E)
+    [ -f "$_d/chain.${2:-}" ] || exit 1
+    [ -f "$_d/chain.${3:-}" ] && exit 1
+    mv "$_d/chain.$2" "$_d/chain.$3"
+    [ -f "$_d/jumps" ] && sed -i "s/^${2:-}$/${3:-}/" "$_d/jumps" ;;
   -S)
-    [ -f "$_state.$2" ] && {
-      echo "-N $2"
-      echo "-A $2 -o lo -j RETURN"
-      echo "-A $2 -m owner --uid-owner ${FAKE_SANDBOX_UID:-99001} -j DROP"
-    } ;;
+    [ -f "$_d/chain.$2" ] || exit 1
+    echo "-N $2"
+    while IFS= read -r _r; do echo "-A $2 $_r"; done <"$_d/chain.$2" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -254,70 +273,101 @@ EOF
 export PATH="$TMP/bin-egress:$PATH"
 export FAKE_IPT_STATE="$TMP/ipt-state" FAKE_NFT_STATE="$TMP/nft-state"
 export STUB_UID=0 STUB_GROUP_EXISTS=1 STUB_USER_EXISTS=1 STUB_GROUPS="tester sabo-exec"
-ipt_reset() { rm -f "$FAKE_IPT_STATE".SABO-EGRESS "$FAKE_IPT_STATE".SABO-EGRESS-NEW "$FAKE_IPT_STATE.jump"; }
+IPTD="$FAKE_IPT_STATE.d"
+ipt_reset() { rm -rf "$IPTD"; "$REAL_MKDIR" -p "$IPTD"; : >"$IPTD/jumps"; }
+ipt_seed_chain() { # <chain>: canonical-correct rule lines
+  printf '%s\n' "-o lo -j RETURN" "-m owner --uid-owner 99001 -j DROP" >"$IPTD/chain.$1"
+}
+ipt_assert_canonical() {
+  [ -f "$IPTD/chain.SABO-EGRESS" ] || return 1
+  [ "$(cat "$IPTD/jumps" 2>/dev/null)" = "SABO-EGRESS" ] || return 1
+  [ "$(ls "$IPTD"/chain.* 2>/dev/null | wc -l)" -eq 1 ] || return 1
+  [ "$(grep -c . "$IPTD/chain.SABO-EGRESS")" -eq 2 ] || return 1
+  grep -qF -- "-o lo -j RETURN" "$IPTD/chain.SABO-EGRESS" || return 1
+  grep -qF -- "--uid-owner 99001 -j DROP" "$IPTD/chain.SABO-EGRESS" || return 1
+}
+ipt_assert_clean() {
+  { [ ! -e "$IPTD/jumps" ] || [ ! -s "$IPTD/jumps" ]; } || return 1
+  [ -z "$(ls "$IPTD"/chain.* 2>/dev/null)" ] || return 1
+}
 
-# 6. Egress install (iptables): build NEW chain, swap jump at OUTPUT 1, rename.
+# 6a. Fresh install -> canonical final state, exactly one jump.
 ipt_reset
 : >"$STUB_LOG"
 SABO_EGRESS_MECHANISM=iptables run_setup egress1 --egress
-if [ "$setup_rc" -eq 0 ] \
-    && grep -qE '^iptables -N SABO-EGRESS-NEW$' "$STUB_LOG" \
-    && grep -qF 'iptables -A SABO-EGRESS-NEW -o lo -j RETURN' "$STUB_LOG" \
-    && grep -qF 'iptables -A SABO-EGRESS-NEW -m owner --uid-owner 99001 -j DROP' "$STUB_LOG" \
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical \
     && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS-NEW$' "$STUB_LOG" \
     && grep -qE '^iptables -E SABO-EGRESS-NEW SABO-EGRESS$' "$STUB_LOG" \
-    && ! grep -qE '^iptables -(D OUTPUT -j SABO-EGRESS|F SABO-EGRESS|X SABO-EGRESS)$' "$STUB_LOG" \
-    && [ -f "$FAKE_IPT_STATE.SABO-EGRESS" ]; then
-  ok "setup-egress-iptables-install-transactional"
+    && ! grep -qE '^iptables -D OUTPUT' "$STUB_LOG"; then
+  ok "setup-egress-fresh-install-canonical-state"
 else
-  bad "setup-egress-iptables-install-transactional rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"
+  bad "setup-egress-fresh-install-canonical-state rc=$setup_rc"; cat "$TMP/egress1.out" "$TMP/egress1.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
 fi
-# 7. Second install: builds NEW again, swaps, retires old; exactly one jump survives.
+# 6b. Reinstall over canonical -> same final state (no duplicates/leftovers).
 SABO_EGRESS_MECHANISM=iptables run_setup egress2 --egress
-if [ "$setup_rc" -eq 0 ] \
-    && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -F SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -X SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -E SABO-EGRESS-NEW SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -I OUTPUT 1 -j SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS-NEW$' "$STUB_LOG" \
-    && [ "$(grep -c '^jump ' "$FAKE_IPT_STATE.jump")" -eq 1 ] \
-    && grep -qx 'jump SABO-EGRESS' "$FAKE_IPT_STATE.jump"; then
-  ok "setup-egress-iptables-reinstall-swaps"
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-reinstall-canonical-state"
 else
-  bad "setup-egress-iptables-reinstall-swaps rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"; cat "$FAKE_IPT_STATE.jump" 2>/dev/null
+  bad "setup-egress-reinstall-canonical-state rc=$setup_rc"; cat "$TMP/egress2.out" "$TMP/egress2.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
 fi
-# 7b. Build failure injection: DROP add fails -> die64, NO jump insert, old chain untouched (absent here: no -F/-X of SABO-EGRESS).
+# 6c. Recovery from shadow-only state (NEW jumped, no canonical).
 ipt_reset
-: >"$STUB_LOG"
-FAKE_IPT_FAIL_DROP=1 SABO_EGRESS_MECHANISM=iptables run_setup egressfail --egress
-if [ "$setup_rc" -eq 64 ] \
-    && grep -qF -- '-j DROP' "$STUB_LOG" \
-    && ! grep -qE '^iptables -I OUTPUT' "$STUB_LOG" \
-    && ! grep -qE '^iptables -(F|X) SABO-EGRESS$' "$STUB_LOG"; then
-  ok "setup-egress-iptables-build-failure-no-swap"
+ipt_seed_chain SABO-EGRESS-NEW
+printf '%s\n' "SABO-EGRESS-NEW" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egress3 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-recovery-shadow-only"
 else
-  bad "setup-egress-iptables-build-failure-no-swap rc=$setup_rc"; cat "$TMP/egressfail.out" "$TMP/egressfail.err" "$STUB_LOG"
+  bad "setup-egress-recovery-shadow-only rc=$setup_rc"; cat "$TMP/egress3.out" "$TMP/egress3.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
 fi
-export FAKE_IPT_FAIL_DROP=0
-# 8. Teardown: jump deleted, chain flushed+removed; second teardown no-op.
+# 6d. Recovery from canonical+shadow both jumped.
 ipt_reset
-SABO_EGRESS_MECHANISM=iptables run_setup egressprep --egress >/dev/null
-: >"$STUB_LOG"
+ipt_seed_chain SABO-EGRESS
+ipt_seed_chain SABO-EGRESS-NEW
+printf '%s\n%s\n' "SABO-EGRESS-NEW" "SABO-EGRESS" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egress4 --egress
+if [ "$setup_rc" -eq 0 ] && ipt_assert_canonical; then
+  ok "setup-egress-recovery-both-jumped"
+else
+  bad "setup-egress-recovery-both-jumped rc=$setup_rc"; cat "$TMP/egress4.out" "$TMP/egress4.err" "$STUB_LOG"; ls "$IPTD"; cat "$IPTD/jumps" 2>/dev/null
+fi
+# 6e. Build failure from canonical state -> die64 AND state byte-identical.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+printf '%s\n' "SABO-EGRESS" >"$IPTD/jumps"
+"$REAL_MKDIR" -p "$TMP/ipt-snap"; cp -r "$IPTD/." "$TMP/ipt-snap/"
+SABO_STUB_FAIL_DROP=1 SABO_EGRESS_MECHANISM=iptables run_setup egressfail --egress
+if [ "$setup_rc" -eq 64 ] && diff -r "$TMP/ipt-snap" "$IPTD" >/dev/null 2>&1; then
+  ok "setup-egress-build-failure-canonical-untouched"
+else
+  bad "setup-egress-build-failure-canonical-untouched rc=$setup_rc"; cat "$TMP/egressfail.out" "$TMP/egressfail.err" "$STUB_LOG"; diff -r "$TMP/ipt-snap" "$IPTD" 2>&1 | head
+fi
+export SABO_STUB_FAIL_DROP=0
+# 6f. Teardown from canonical -> clean; second teardown idempotent rc0.
+ipt_reset
+ipt_seed_chain SABO-EGRESS
+printf '%s\n' "SABO-EGRESS" >"$IPTD/jumps"
 SABO_EGRESS_MECHANISM=iptables run_setup egressrm --egress-remove
-if [ "$setup_rc" -eq 0 ] && grep -qE '^iptables -D OUTPUT -j SABO-EGRESS$' "$STUB_LOG" \
-    && grep -qE '^iptables -X SABO-EGRESS$' "$STUB_LOG" \
-    && [ ! -f "$FAKE_IPT_STATE.SABO-EGRESS" ]; then
-  ok "setup-egress-iptables-remove"
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-canonical-clean"
 else
-  bad "setup-egress-iptables-remove rc=$setup_rc"; cat "$TMP/egressrm.out" "$TMP/egressrm.err" "$STUB_LOG"
+  bad "setup-egress-teardown-canonical-clean rc=$setup_rc"; cat "$TMP/egressrm.out" "$TMP/egressrm.err" "$STUB_LOG"; ls "$IPTD" 2>/dev/null; cat "$IPTD/jumps" 2>/dev/null
 fi
-_lines_before="$(grep -cE '^iptables -(D|F|X) ' "$STUB_LOG")"
 SABO_EGRESS_MECHANISM=iptables run_setup egressrm2 --egress-remove
-if [ "$setup_rc" -eq 0 ] && [ "$(grep -cE '^iptables -(D|F|X) ' "$STUB_LOG")" = "$_lines_before" ]; then
-  ok "setup-egress-remove-idempotent-absent"
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-idempotent-absent"
 else
-  bad "setup-egress-remove-idempotent-absent rc=$setup_rc"; cat "$TMP/egressrm2.err" "$STUB_LOG"
+  bad "setup-egress-teardown-idempotent-absent rc=$setup_rc"; cat "$TMP/egressrm2.err" "$STUB_LOG"
+fi
+# 6g. Teardown from shadow-only state -> clean.
+ipt_reset
+ipt_seed_chain SABO-EGRESS-TMP
+printf '%s\n' "SABO-EGRESS-TMP" >"$IPTD/jumps"
+SABO_EGRESS_MECHANISM=iptables run_setup egressrm3 --egress-remove
+if [ "$setup_rc" -eq 0 ] && ipt_assert_clean; then
+  ok "setup-egress-teardown-shadow-only-clean"
+else
+  bad "setup-egress-teardown-shadow-only-clean rc=$setup_rc"; cat "$TMP/egressrm3.err" "$STUB_LOG"; ls "$IPTD" 2>/dev/null
 fi
 # 9. Dry-run --egress: plan lines, zero mutating calls.
 ipt_reset

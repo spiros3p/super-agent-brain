@@ -120,54 +120,75 @@ egress_run() { # <cmd...>: run() with die64 context on failure (install build/sw
   }
 }
 
-egress_install_iptables() { # <uid>: build SABO-EGRESS-NEW completely, swap jump at OUTPUT 1, retire old chain, rename. Any build failure aborts BEFORE the insert, leaving the old chain/jump untouched (no fail-open window).
-  # Pre-clean a stale NEW chain from an aborted earlier build (never
-  # jumped by construction, except a crash between insert and retire:
-  # removing its jump first restores the still-hooked old chain).
-  if iptables -C OUTPUT -j SABO-EGRESS-NEW >/dev/null 2>&1; then
-    egress_run iptables -D OUTPUT -j SABO-EGRESS-NEW
-  fi
-  if iptables -L SABO-EGRESS-NEW >/dev/null 2>&1; then
-    egress_run iptables -F SABO-EGRESS-NEW
-    egress_run iptables -X SABO-EGRESS-NEW
-  fi
-  egress_run iptables -N SABO-EGRESS-NEW
-  egress_run iptables -A SABO-EGRESS-NEW -o lo -j RETURN
-  egress_run iptables -A SABO-EGRESS-NEW -m owner --uid-owner "$1" -j DROP
-  # Swap point: NEW shadows OLD from here on (drop always active).
-  egress_run iptables -I OUTPUT 1 -j SABO-EGRESS-NEW
-  if iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then
-    egress_run iptables -D OUTPUT -j SABO-EGRESS
-  fi
-  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
-    egress_run iptables -F SABO-EGRESS
-    egress_run iptables -X SABO-EGRESS
-  fi
-  egress_run iptables -E SABO-EGRESS-NEW SABO-EGRESS
-  # Repoint the jump at the final name (a jump inserted under the NEW
-  # name must not dangle after the rename), keeping coverage throughout:
-  # insert final-name jump above, then drop the NEW-name jump.
-  egress_run iptables -I OUTPUT 1 -j SABO-EGRESS
-  egress_run iptables -D OUTPUT -j SABO-EGRESS-NEW
+egress_build_step() { # <build-chain> <cmd...>: run one build step; on failure remove the partial (unjumped) build chain and die64 with live jumps/chains untouched
+  local _build="$1"; shift
+  run "$@" || {
+    echo "exec-user-setup: egress build step failed: $* (partial build chain $_build removed; live jumps/chains untouched); refusing" >&2
+    iptables -F "$_build" >/dev/null 2>&1 || true
+    iptables -X "$_build" >/dev/null 2>&1 || true
+    exit 64
+  }
 }
 
-egress_remove_iptables() {
-  while iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; do
-    run iptables -D OUTPUT -j SABO-EGRESS
-    if [ "$DRY_RUN" -eq 1 ]; then break; fi
-  done
-  while iptables -C OUTPUT -j SABO-EGRESS-NEW >/dev/null 2>&1; do
-    run iptables -D OUTPUT -j SABO-EGRESS-NEW
-    if [ "$DRY_RUN" -eq 1 ]; then break; fi
-  done
-  if iptables -L SABO-EGRESS >/dev/null 2>&1; then
-    run iptables -F SABO-EGRESS
-    run iptables -X SABO-EGRESS
+egress_install_iptables() { # <uid>: shadow-swap install (P2-7 fix): build an unjumped shadow chain completely, insert its jump at OUTPUT 1 (drop active from here on), delete other jumps/chains, rename build -> SABO-EGRESS (real iptables rewrites jump references on -E; NO insert/delete after rename)
+  local _uid="$1" _build="" _jt_canonical=0 _jt_new=0 _jt_tmp=0 _other=""
+  iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 && _jt_canonical=1
+  iptables -C OUTPUT -j SABO-EGRESS-NEW >/dev/null 2>&1 && _jt_new=1
+  iptables -C OUTPUT -j SABO-EGRESS-TMP >/dev/null 2>&1 && _jt_tmp=1
+  if [ "$_jt_new" -eq 0 ]; then
+    _build="SABO-EGRESS-NEW"
+  elif [ "$_jt_tmp" -eq 0 ]; then
+    _build="SABO-EGRESS-TMP"
+  else
+    echo "exec-user-setup: both shadow chains are jumped-to (inconsistent state); refusing to guess — remove jumps manually (iptables -D OUTPUT -j SABO-EGRESS-NEW/-TMP) and retry" >&2
+    exit 64
   fi
-  if iptables -L SABO-EGRESS-NEW >/dev/null 2>&1; then
-    run iptables -F SABO-EGRESS-NEW
-    run iptables -X SABO-EGRESS-NEW
+  # Build phase: NO jump touched. Flush+delete a stale unjumped build chain first.
+  if iptables -L "$_build" >/dev/null 2>&1; then
+    egress_build_step "$_build" iptables -F "$_build"
+    egress_build_step "$_build" iptables -X "$_build"
   fi
+  egress_build_step "$_build" iptables -N "$_build"
+  egress_build_step "$_build" iptables -A "$_build" -o lo -j RETURN
+  egress_build_step "$_build" iptables -A "$_build" -m owner --uid-owner "$_uid" -j DROP
+  # Swap point: build chain shadows any older jump below it (drop always active from here on).
+  egress_run iptables -I OUTPUT 1 -j "$_build"
+  # Delete jumps to the other two names (re-probed now).
+  for _other in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do
+    [ "$_other" = "$_build" ] && continue
+    if iptables -C OUTPUT -j "$_other" >/dev/null 2>&1; then
+      egress_run iptables -D OUTPUT -j "$_other"
+    fi
+  done
+  # Flush+delete the other two chains when present.
+  for _other in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do
+    [ "$_other" = "$_build" ] && continue
+    if iptables -L "$_other" >/dev/null 2>&1; then
+      egress_run iptables -F "$_other"
+      egress_run iptables -X "$_other"
+    fi
+  done
+  # Rename last: real iptables updates jump references; no insert/delete after.
+  if ! run iptables -E "$_build" SABO-EGRESS; then
+    echo "exec-user-setup: rename $_build -> SABO-EGRESS failed; jump still targets the intact build chain (drop preserved), next install recovers; refusing" >&2
+    exit 64
+  fi
+}
+
+egress_remove_iptables() { # delete jumps to all three names (probed), flush+delete all three chains; idempotent when absent
+  local _name=""
+  for _name in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do
+    while iptables -C OUTPUT -j "$_name" >/dev/null 2>&1; do
+      run iptables -D OUTPUT -j "$_name"
+      if [ "$DRY_RUN" -eq 1 ]; then break; fi
+    done
+  done
+  for _name in SABO-EGRESS SABO-EGRESS-NEW SABO-EGRESS-TMP; do
+    if iptables -L "$_name" >/dev/null 2>&1; then
+      run iptables -F "$_name"
+      run iptables -X "$_name"
+    fi
+  done
 }
 
 egress_install_nft() { # <uid>: single-transaction replace from a temp file (check first, then one apply; failure leaves the live table untouched)
