@@ -70,12 +70,26 @@ fi
 # REPO_LOG + STATE were derived before the gh block above (single source);
 # the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
 mkdir -p "$STATE"
-# MODEL_STATE split (R3, ADR-015): smoke keeps the ephemeral per-run
-# XDG trio; every other lane uses the persistent role dir (role = lane
-# minus -fallback suffix). AUTH_FILE was resolved at the top, before this
-# XDG override — only the trio target changes.
+# MODEL_STATE split (R3, ADR-015; P2-2 carve-out below): smoke keeps
+# the ephemeral per-run XDG trio; every other lane uses the persistent
+# role dir (role = lane minus -fallback suffix) EXCEPT review lanes,
+# which are ephemeral per-run since sonnet-audit-2 P2-2 (C2 acceptance:
+# two review tickets/commits never share a session). AUTH_FILE was
+# resolved at the top, before this XDG override — only the trio
+# target changes.
 if [ "$LANE" = "smoke" ]; then
   MODEL_STATE="$STATE"
+elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  # Ephemeral review session (P2-2): fresh dir + fresh session id per
+  # dispatch (epoch+pid suffix; ticket is kebab-validated in the entry
+  # before spawn, so the id stays charset-safe). No persistent role
+  # dir, no session-created marker read/write for review lanes.
+  _eph_epoch="$(date +%s 2>/dev/null || printf '0')"
+  case "$_eph_epoch" in ''|*[!0-9]*) _eph_epoch=0 ;; esac
+  ROLE=""
+  ROLE_DIR=""
+  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_review_${TICKET}_${_eph_epoch}$$"
+  MODEL_STATE="$STATE_ROOT/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
 else
   ROLE="${LANE%-fallback}"
   ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
@@ -84,8 +98,9 @@ else
 fi
 # Effective session id (single source for the last-run header, the spawn
 # --session arg, and the post-run NOTE): explicit --session-id wins, else
-# the generated per-(repo x role) id; empty only for smoke without an
-# explicit id (header records '-', spawn uses --title).
+# the generated id (per-(repo x role) persistent, or the unique
+# ephemeral review id above); empty only for smoke without an explicit
+# id (header records '-', spawn uses --title).
 if [ -n "$SESSION_ID" ]; then
   EFFECTIVE_SESSION_ID="$SESSION_ID"
 elif [ "$LANE" != "smoke" ]; then
@@ -99,7 +114,8 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # older runs. (gh dir above is already chmod 700.)
 chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
-# Session-creation marker (R3): read pre-spawn, written post-spawn
+# Session-creation marker (R3; skipped entirely for review lanes,
+# P2-2 ephemeral: no persistent role dir to mark): read pre-spawn, written post-spawn
 # only on the generated-id path (SESSION_ID empty) and only when the
 # raw spawn exits rc==0 (write site below, before the NOTE append), so a
 # failed spawn never leaves a false marker claiming this run created
@@ -267,7 +283,7 @@ fi
 # The marker WRITE happens post-spawn, only on raw spawn rc==0 (see
 # below), so a spawn that fails leaves no marker and the next run still
 # says created.
-if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
+if [ "$LANE" != "smoke" ] && [ "$LANE" != "review" ] && [ "$LANE" != "review-fallback" ] && [ -z "$SESSION_ID" ]; then
   if [ -f "$ROLE_DIR/session-created" ]; then
     SESSION_CREATED=0
   else
@@ -276,9 +292,10 @@ if [ "$LANE" != "smoke" ] && [ -z "$SESSION_ID" ]; then
 fi
 # As-run review window (deerflow-port S3): review lanes only. Capture
 # the spawn-start epoch and the pre-spawn max session_message id anchor
-# for the persistent per-role session DB, so the post-run checker can
-# slice this run's rows out of the shared session. Best-effort: any
-# gap (no checker/DB/python3) degrades to verdict unknown downstream.
+# for the session DB (fresh per-run DB since P2-2: pre-max is 0, so the
+# checker slices the whole DB by the run window), so the post-run
+# checker can slice this run's rows out. Best-effort: any gap (no
+# checker/DB/python3) degrades to verdict unknown downstream.
 REVIEW_WIN_START=0; REVIEW_WIN_END=0; REVIEW_PRE_MAX=0
 if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   REVIEW_WIN_START="$(date +%s 2>/dev/null || printf '0')"
