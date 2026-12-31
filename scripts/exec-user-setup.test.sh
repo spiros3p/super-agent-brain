@@ -22,6 +22,8 @@ printf 'x\n' >"$TMP/repo1/sub/file.txt"
 printf 'pack\n' >"$TMP/repo1/.git/objects/pack/p1.pack"
 mkdir -p "$TMP/repo1/.opencode-exec"
 printf 'secret-ledger\n' >"$TMP/repo1/.opencode-exec/review-outcomes.tsv"
+mkdir -p "$TMP/repo1/sub/.opencode-exec"
+printf 'nested\n' >"$TMP/repo1/sub/.opencode-exec/ledger.txt"
 chmod 640 "$TMP/repo1/sub/file.txt"
 chmod 600 "$TMP/repo1/.opencode-exec/review-outcomes.tsv"
 chmod 444 "$TMP/repo1/.git/objects/pack/p1.pack"
@@ -119,7 +121,7 @@ if [ "$setup_rc" -eq 0 ] \
     && grep -qE "^chmod 2770 $TMP/runtime\$" "$STUB_LOG" \
     && grep -qE '^chgrp -h sabo-exec ' "$STUB_LOG" \
     && grep -qF "$TMP/repo1/sub/file.txt" "$STUB_LOG" \
-    && ! grep -qF '.opencode-exec' "$STUB_LOG" \
+    && ! grep -E '^(chgrp|chmod) ' "$STUB_LOG" | grep -qF "$TMP/repo1/.opencode-exec/" \
     && grep -qF 'chmod g+rw,g+s' "$STUB_LOG" \
     && grep -qF 'chmod g+w' "$STUB_LOG" \
     && ! grep -E '^chmod g\+w ' "$STUB_LOG" | grep -qF 'p1.pack'; then
@@ -142,6 +144,29 @@ else
   bad "setup-real-modes-prune-and-pack-excluded rc=$setup_rc file=$_fmode outcomes=$_omode pack=$_pmode"; cat "$TMP/realmodes.err" "$STUB_LOG"
 fi
 export STUB_CHMOD_REAL=0
+
+# 2c. Trailing-slash regression: --repo dir/ must still prune the root
+# state tree (canonicalization before prune-pattern construction).
+export STUB_GROUP_EXISTS=0 STUB_USER_EXISTS=0 STUB_GROUPS="tester"
+: >"$STUB_LOG"
+run_setup trailslash --repo "$TMP/repo1/"
+if [ "$setup_rc" -eq 0 ] \
+    && grep -qE '^chmod g\+w ' "$STUB_LOG" \
+    && grep -qF "$TMP/repo1/sub/file.txt" "$STUB_LOG" \
+    && ! grep -E '^(chgrp|chmod) ' "$STUB_LOG" | grep -qF "$TMP/repo1/.opencode-exec/"; then
+  ok "setup-trailing-slash-still-prunes"
+else
+  bad "setup-trailing-slash-still-prunes rc=$setup_rc"; cat "$TMP/trailslash.err" "$STUB_LOG"
+fi
+# 2d. Nested same-name dir is NOT pruned (root-exact prune only): the
+# nested ledger gets the normal group passes.
+: >"$STUB_LOG"
+run_setup nested --repo "$TMP/repo1"
+if [ "$setup_rc" -eq 0 ] && grep -E '^chmod g\+w ' "$STUB_LOG" | grep -qF 'sub/.opencode-exec/ledger.txt'; then
+  ok "setup-nested-state-name-not-pruned"
+else
+  bad "setup-nested-state-name-not-pruned rc=$setup_rc"; cat "$TMP/nested.err" "$STUB_LOG"
+fi
 
 # 3. Apply when group/user/membership already exist: no create calls.
 export STUB_GROUP_EXISTS=1 STUB_USER_EXISTS=1 STUB_GROUPS="tester sabo-exec"

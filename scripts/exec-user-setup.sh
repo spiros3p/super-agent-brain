@@ -107,6 +107,11 @@ run chmod 2770 "$RUNTIME_ROOT"
 # must stay immutable in contents).
 for REPO in "${REPOS[@]}"; do
   [ -d "$REPO" ] || { echo "exec-user-setup: --repo not a directory: $REPO" >&2; exit 64; }
+  # Canonicalize BEFORE building prune patterns: a trailing-slash
+  # --repo (dir/) makes find emit single-slash paths that never match
+  # "$REPO/.opencode-exec" -- the state trees would be traversed and
+  # chgrp/chmodded. pwd -P also resolves '.'/'..' and symlinks.
+  REPO="$(cd "$REPO" && pwd -P)"
   _prune=(-path "$REPO/.opencode-exec" -prune -o -path "$REPO/.opencode-exec-sessions" -prune -o -path "$REPO/.dsh-home" -prune -o)
   if [ "$DRY_RUN" -eq 1 ]; then
     printf 'plan: find %q (.opencode-exec, .opencode-exec-sessions, .dsh-home pruned at repo root) -exec chgrp -h %s {} +
