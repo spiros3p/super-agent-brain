@@ -19,29 +19,30 @@
 # unstaged, in the worktree. Non-root checkouts are unaffected.
 #
 # Credential gate, path refusals then two scanners in order:
-#   0. Path-name refusal (audit-fixes S1): staged paths matching
-#      secret-material names — exact segment set: .env, .envrc,
-#      .env-*, .env.* with ONLY .env.example/.env.sample/.env.template
-#      allowlisted, plus *.pem/*.key/*.p12/*.pfx and their suffixed
-#      forms *.pem.*/*.key.*/*.p12.*/*.pfx.* (server.pem.bak refuses;
-#      'notes.keynote' does not match — no dot after key), id_rsa*/id_ed25519*
-#      (exact id_rsa.pub/id_ed25519.pub carved out), segments starting
-#      credential*/secrets* (prefix rule: 'mycredentials-backup.txt'
-#      allowed, 'secret-notes.md' allowed — singular secret-* never
-#      matches), .netrc — any path segment, case-insensitive; pure
-#      deletions (D status) are NOT gated. Refuse BEFORE scanner 1, so
-#      a refused path never reaches commit even when its content
-#      matches no pattern. Test-fixture keys (e.g. testdata/test.key)
-#      refuse by name by design and need a manual owner commit —
-#      deliberate fail-closed. Manual owner commit is likewise the
-#      override for legit junk-shaped paths (e.g. new .log fixtures).
-#   0a. Junk-path refusal + count/size guards (audit-fixes S4/E3,
-#      after the secret path gate below): NEW paths only (A or R/C
-#      destination) matching junk segments (coverage/dist/build/
-#      node_modules/__pycache__/.DS_Store/local-config*/*.tsbuildinfo/
-#      *.pyc/*.log) refuse rc21 BLOCKED-JUNK-PATH; COMMIT_MAX_NEW_FILES
-#      (default 50) / COMMIT_MAX_DIFF_LINES (default 5000) guards from
-#      workspace.conf (0 disables; non-numeric rc24 staged-left).
+#   0. Path-name refusal (audit-fixes S1; narrowed v1 step 2 C3): staged
+#      paths matching REAL secret-file names only (any segment,
+#      case-insensitive): .env or .env.* (EXCEPT *.example/*.sample
+#      templates), *.pem, *.key, id_rsa* (exact id_rsa.pub carved out).
+#      Source-shaped names (secrets*/credential* prefixes, .envrc,
+#      .env-*, *.p12/*.pfx, id_ed25519*, .netrc, suffixed forms like
+#      server.pem.bak) no longer refuse by name — content scanners
+#      below still cover secret material under any name. Pure deletions
+#      (D status) are NOT gated. Refuse BEFORE scanner 1, so a refused
+#      path never reaches commit even when its content matches no
+#      pattern. Test-fixture keys (e.g. testdata/test.key) refuse by
+#      name by design and need a manual owner commit — deliberate
+#      fail-closed. Manual owner commit is likewise the override for
+#      legit junk-shaped paths.
+#   0a. Junk-path refusal + count/size WARNINGS (audit-fixes S4/E3;
+#      relaxed v1 step 2 C3): NEW paths only (A or R/C destination) in
+#      the junk set (node_modules/__pycache__/.DS_Store segments only —
+#      gitignore governs the rest) refuse rc21 BLOCKED-JUNK-PATH;
+#      COMMIT_MAX_NEW_FILES (default 50) / COMMIT_MAX_DIFF_LINES
+#      (default 5000) from workspace.conf (0 disables; non-numeric
+#      rc24 staged-left) now WARN and proceed, never refuse. Lockfiles
+#      (package-lock.json/yarn.lock/pnpm-lock.yaml/Cargo.lock/
+#      Gemfile.lock/poetry.lock/Pipfile.lock basenames) are exempt from
+#      the diff-line count.
 #   1. sibling check-brief-secrets.sh per file on ADDED LINES ONLY of
 #      the staged diff (-U0, label=<path>, exceptions from the BASE REF
 #      copy of scripts/secret-exceptions.tsv; missing or nonzero ->
@@ -111,17 +112,16 @@ _scripted_secret_path_match() { # <path>: rc0 when any segment is secret-materia
     esac
     _seg="${_seg,,}"
     case "$_seg" in
-      id_rsa.pub|id_ed25519.pub) continue ;; # public-key carve-out (S1 fix)
+      id_rsa.pub) continue ;; # public-key carve-out (not secret material)
     esac
     case "$_seg" in
-      .env|.envrc) return 0 ;;
-      .env-*|.env.*)
+      .env|.env.*)
         case "$_seg" in
-          .env.example|.env.sample|.env.template) ;;
+          *.example|*.sample) ;; # template carve-out (v1 step 2 C3)
           *) return 0 ;;
         esac
         ;;
-      .netrc|*.pem|*.key|*.p12|*.pfx|*.pem.*|*.key.*|*.p12.*|*.pfx.*|id_rsa*|id_ed25519*|credential*|secrets*) return 0 ;;
+      *.pem|*.key|id_rsa*) return 0 ;;
     esac
   done
   return 1
@@ -136,7 +136,7 @@ _scripted_junk_path_match() { # <path>: rc0 when any segment is junk-shaped (new
     esac
     _seg="${_seg,,}"
     case "$_seg" in
-      coverage|dist|build|node_modules|__pycache__|.ds_store|local-config*|*.tsbuildinfo|*.pyc|*.log) return 0 ;;
+      node_modules|__pycache__|.ds_store) return 0 ;; # v1 step 2 C3: only these junk segments refuse
     esac
   done
   return 1
@@ -305,21 +305,19 @@ scripted_commit_push() {
       return 24 ;;
   esac
   if [ "$_max_new" != "0" ] && [ "$new_count" -gt "$_max_new" ]; then
-    echo "scripted-commit: BLOCKED-JUNK-PATH new-files=$new_count > COMMIT_MAX_NEW_FILES=$_max_new; unstaging, no commit (ticket ${ticket:-?})" >&2
-    git -C "$dir" reset -q >/dev/null 2>&1 || true
-    return 21
+    # v1 step 2 C3: limits are WARNINGS (scaffold relax), never refusals.
+    echo "scripted-commit: WARN: new-files=$new_count > COMMIT_MAX_NEW_FILES=$_max_new; proceeding (v1 step 2: count limits warn only) (ticket ${ticket:-?})" >&2
   fi
   if [ "$_max_lines" != "0" ]; then
-    _diff_lines="$(git -C "$dir" diff --cached --numstat 2>/dev/null | awk '{ if ($1 ~ /^[0-9]+$/) a += $1; if ($2 ~ /^[0-9]+$/) d += $2 } END { print a + d + 0 }')" || _numstat_rc=$?
+    _diff_lines="$(git -C "$dir" diff --cached --numstat 2>/dev/null | awk '{ n = split($3, parts, "/"); b = parts[n]; if (b == "package-lock.json" || b == "yarn.lock" || b == "pnpm-lock.yaml" || b == "Cargo.lock" || b == "Gemfile.lock" || b == "poetry.lock" || b == "Pipfile.lock") next; if ($1 ~ /^[0-9]+$/) a += $1; if ($2 ~ /^[0-9]+$/) d += $2 } END { print a + d + 0 }')" || _numstat_rc=$?
     if [ "$_numstat_rc" -ne 0 ]; then
       echo "scripted-commit: FAIL: git diff --cached --numstat failed (exit $_numstat_rc) in $dir on $expected; refusing to scan/commit, leaving staged changes staged (ticket ${ticket:-?})" >&2
       return 24
     fi
     case "$_diff_lines" in ''|*[!0-9]*) _diff_lines=0 ;; esac
     if [ "$_diff_lines" -gt "$_max_lines" ]; then
-      echo "scripted-commit: BLOCKED-JUNK-PATH diff-lines=$_diff_lines > COMMIT_MAX_DIFF_LINES=$_max_lines; unstaging, no commit (ticket ${ticket:-?})" >&2
-      git -C "$dir" reset -q >/dev/null 2>&1 || true
-      return 21
+      # v1 step 2 C3: WARNING only (lockfiles already excluded above).
+      echo "scripted-commit: WARN: diff-lines=$_diff_lines > COMMIT_MAX_DIFF_LINES=$_max_lines; proceeding (v1 step 2: size limits warn only) (ticket ${ticket:-?})" >&2
     fi
   fi
   # Scanner 1 (audit-fixes S1): per-file ADDED-LINES scan of the staged
@@ -566,6 +564,117 @@ scripted_commit_push() {
     fi
   else
     echo "scripted-commit: credential range scan: gitleaks not on PATH, skipped (staged scanner 1 ran)" >&2
+  fi
+  if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
+    echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2
+    printf '%s\n' "$sha"
+    return 23
+  fi
+  echo "scripted-commit: pushed $expected $sha (ticket ${ticket:-?})" >&2
+  printf '%s\n' "$sha"
+  return 0
+}
+
+scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1 step 2 C2): range-scan unpushed commits, then push; rc 0 pushed (sha on stdout), 10 nothing to push, 21 credential range block, 22 wrong/protected branch, 23 push failed (sha on stdout), 24 other
+  local dir="${1:-}" expected="${2:-}" ticket="${3:-}"
+  local cur="" sha="" remote_tip="" gl="" scan_rc=0 range_base="" range="" upstream_ref="" recorded_base="" head_ref=""
+  if [ -z "$dir" ] || [ -z "$expected" ]; then
+    echo "scripted-commit: usage: scripted_push_range <dir> <expected-branch> <ticket>" >&2
+    return 24
+  fi
+  git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+    echo "scripted-commit: FAIL: not a git checkout: $dir (ticket ${ticket:-?})" >&2
+    return 24
+  }
+  cur="$(git -C "$dir" branch --show-current 2>/dev/null || true)"
+  case "$cur" in
+    main|dev|production)
+      echo "scripted-commit: FAIL: refusing on protected branch '$cur' (expected '$expected', ticket ${ticket:-?})" >&2
+      return 22 ;;
+  esac
+  if [ "$cur" != "$expected" ]; then
+    echo "scripted-commit: FAIL: wrong branch '${cur:-detached HEAD}' (expected '$expected', ticket ${ticket:-?})" >&2
+    return 22
+  fi
+  sha="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "$sha" ]; then
+    echo "scripted-commit: FAIL: HEAD sha unreadable in $dir (ticket ${ticket:-?})" >&2
+    return 24
+  fi
+  remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" || true # authoritative; failure -> empty -> push attempt surfaces rc23 fail-closed
+  if [ -n "$remote_tip" ] && [ "$remote_tip" = "$sha" ]; then
+    echo "scripted-commit: no unpushed commits on $expected (ticket ${ticket:-?}); nothing to push" >&2
+    return 10
+  fi
+  # Range base resolution mirrors scripted_commit_push (recorded base ->
+  # @{upstream} -> origin/<expected> -> origin/HEAD -> empty tree).
+  recorded_base="$(git -C "$dir" config --get "branch.$expected.opencodeBase" 2>/dev/null || true)"
+  if [ -n "$recorded_base" ] && git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$recorded_base" >/dev/null 2>&1; then
+    range_base="origin/$recorded_base"
+  elif [ -n "$recorded_base" ] && git -C "$dir" rev-parse --verify -q "${recorded_base}^{commit}" >/dev/null 2>&1; then
+    range_base="$recorded_base"
+  fi
+  if [ -z "$range_base" ]; then
+    upstream_ref="$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+    if [ -n "$upstream_ref" ]; then
+      range_base="$upstream_ref"
+    elif git -C "$dir" rev-parse --verify -q "refs/remotes/origin/$expected" >/dev/null 2>&1; then
+      range_base="origin/$expected"
+    else
+      head_ref="$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
+      if [ -n "$head_ref" ] && git -C "$dir" rev-parse --verify -q "$head_ref" >/dev/null 2>&1; then
+        range_base="$head_ref"
+      else
+        range_base="4b825dc642cb6eb9a060e54bf8d69288fbe4904"
+      fi
+    fi
+  fi
+  range="$range_base..HEAD"
+  if [ -z "$(git -C "$dir" rev-list -n 1 "$range" 2>/dev/null || true)" ]; then
+    echo "scripted-commit: no unpushed commits in range $range (ticket ${ticket:-?}); nothing to push" >&2
+    return 10
+  fi
+  gl="$(command -v gitleaks 2>/dev/null || true)"
+  if [ -n "$gl" ]; then
+    local gl_git_help="" gl_git_flags=""
+    gl_git_help="$("$gl" git --help 2>&1 || true)"
+    scan_rc=0
+    case "$gl_git_help" in
+      *"--log-opts"*)
+        case "$gl_git_help" in *"--redact"*) gl_git_flags=" --redact" ;; esac
+        echo "scripted-commit: credential range scan: gitleaks ($gl git --log-opts=$range$gl_git_flags; version-defensive)" >&2
+        # shellcheck disable=SC2086 # intentional word-split: fixed flag list
+        (cd "$dir" && "$gl" git --log-opts="$range" $gl_git_flags >/dev/null 2>&1) || scan_rc=$?
+        ;;
+      *)
+        local gl_logopts_help="" gl_logopts_flags="" rtmpf=""
+        gl_logopts_help="$("$gl" detect --help 2>&1 || true)"
+        case "$gl_logopts_help" in *"--no-git"*) gl_logopts_flags="$gl_logopts_flags --no-git" ;; esac
+        case "$gl_logopts_help" in *"--redact"*) gl_logopts_flags="$gl_logopts_flags --redact" ;; esac
+        echo "scripted-commit: credential range scan: gitleaks ($gl detect --source <range-diff>$gl_logopts_flags --no-git fallback; version-defensive)" >&2
+        rtmpf="$(mktemp "${TMPDIR:-/tmp}/scripted-commit-range.XXXXXX" 2>/dev/null || true)"
+        if [ -z "$rtmpf" ] || [ ! -f "$rtmpf" ]; then
+          scan_rc=2
+        else
+          git -C "$dir" diff --text "$range_base" HEAD >"$rtmpf" 2>/dev/null || scan_rc=$?
+          if [ "$scan_rc" -eq 0 ]; then
+            # shellcheck disable=SC2086 # intentional word-split: fixed flag list
+            "$gl" detect --source "$rtmpf" $gl_logopts_flags >/dev/null 2>&1 || scan_rc=$?
+          fi
+          rm -f "$rtmpf"
+        fi
+        ;;
+    esac
+    if [ "$scan_rc" -ne 0 ]; then
+      echo "scripted-commit: BLOCKED credential range scan (gitleaks exit $scan_rc, range $range) in $dir on $expected; NOT pushing, local commit $sha stays local and unpushed (ticket ${ticket:-?})" >&2
+      return 21
+    fi
+  else
+    # Required-gitleaks doctrine (v1 step 2 fix SHOULD 2): push_range
+    # commits were never staged-scanned in THIS run; absent gitleaks
+    # means unscanned commits would push -- fail closed rc24.
+    echo "scripted-commit: FAIL: gitleaks not on PATH; credential range scan is required for clean-ahead pushes (install pinned gitleaks v8.30.1); refusing to push unscanned commits (ticket ${ticket:-?})" >&2
+    return 24
   fi
   if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2
