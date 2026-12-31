@@ -69,10 +69,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUTH_FILE="${OPENCODE_AUTH_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json}"
 STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # Per-spawn model timeout (sonnet-audit S5/E1): EXEC_TIMEOUT_SEC from
-# platform conf (commented-form; default 3600, 0 disables). Same-shell
-# global read by spawn_executor (exec-spawn.sh); never exported, no env
-# override. Invalid value, or enabled with coreutils timeout missing,
-# dies 64 fail-closed here (before arg parse completes / any spawn).
+# platform conf (default 3600, 0 disables); invalid/missing-timeout dies 64.
 # shellcheck disable=SC2034 # read by spawn_executor (exec-spawn.sh)
 EXEC_TIMEOUT_SEC="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_TIMEOUT_SEC)"
 case "$EXEC_TIMEOUT_SEC" in
@@ -90,6 +87,8 @@ EXEC_MODEL_PROXY="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_MODEL_PROXY)"
 case "$EXEC_MODEL_PROXY" in ''|0) EXEC_MODEL_PROXY=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY must be 1, 0, or empty (got: $EXEC_MODEL_PROXY) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac
 # shellcheck disable=SC2034 # read by validate_sandbox_user (exec-spawn.sh)
 EXEC_SANDBOX_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER)" # P2-6a sandbox drop user (validated below; empty=off)
+# shellcheck disable=SC2034 # read by validate_sandbox_user/setup_run_state (exec-spawn.sh)
+EXEC_RUNTIME_ROOT="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_RUNTIME_ROOT)"; [ -n "$EXEC_RUNTIME_ROOT" ] || EXEC_RUNTIME_ROOT="$(dirname "$STATE_ROOT")/.opencode-exec-sessions" # P2-6b runtime root (empty = sibling of STATE_ROOT)
 validate_sandbox_user
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs
 # die 64 before any lock/check; named constant for tests.

@@ -253,9 +253,17 @@ else
   else
     add_check FAIL "sandbox-user" "user $_sb_user not found; run scripts/exec-user-setup.sh"
   fi
-  _sb_root="${EXEC_RUNTIME_ROOT:-$ROOT/.opencode-exec-sessions}"
+  _sb_root="$(conf_value "$CONF_FILE" EXEC_RUNTIME_ROOT)"
+  [ -n "$_sb_root" ] || _sb_root="$ROOT/.opencode-exec-sessions"
   if [ -d "$_sb_root" ]; then
-    add_check PASS "sandbox-runtime-root" "exists (group $(stat -c %G "$_sb_root" 2>/dev/null || echo unknown))"
+    _sb_mode="$(stat -c %a "$_sb_root" 2>/dev/null || true)"
+    if [ "$_sb_mode" != "2770" ]; then
+      add_check FAIL "sandbox-runtime-root" "mode ${_sb_mode:-unknown} (want 2770 setgid group-writable); run scripts/exec-user-setup.sh"
+    elif [ ! -x "$_sb_root" ] || [ ! -w "$_sb_root" ]; then
+      add_check FAIL "sandbox-runtime-root" "not traversable/writable by invoker (sabo-exec group not active?); activate with 'sg sabo-exec' or re-login after scripts/exec-user-setup.sh"
+    else
+      add_check PASS "sandbox-runtime-root" "exists (group $(stat -c %G "$_sb_root" 2>/dev/null || echo unknown))"
+    fi
   else
     add_check WARN "sandbox-runtime-root" "missing: $_sb_root (created by scripts/exec-user-setup.sh)"
   fi
