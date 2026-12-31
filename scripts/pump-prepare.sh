@@ -11,7 +11,7 @@
 #
 # Globals contract:
 #   Read: STATE, ROOT, QUEUE_BIN, GUARD_BIN, EXEC_BIN, SUP_BIN, JOBS_BIN,
-#     STUCK_BIN, MAIN_DIR_BIN, PUMP_LOCK_FD (closed in spawn children),
+#     MAIN_DIR_BIN, PUMP_LOCK_FD (closed in spawn children),
 #     TMPDIR (env, tmp paths), QP_PARKED_SKIP (park writes),
 #     QP_JOB_COUNTER (incremented here), ARGS (via read_args).
 #   Written: PREP_REPO, PREP_TICKET, PREP_LANE, PREP_HAVE_DIR,
@@ -22,12 +22,32 @@
 #     spawned supervisor/wrapper children ({PUMP_LOCK_FD}>&- redirections;
 #     the pump keeps its own copy and holds the singleton lock).
 #   External commands: bash "$QUEUE_BIN"/"$GUARD_BIN"/"$JOBS_BIN"/
-#     "$STUCK_BIN"/"$SUP_BIN"/"$EXEC_BIN" invocations, git (tip/dir
+#     "$SUP_BIN"/"$EXEC_BIN" invocations, git (tip/dir
 #     resolution), head, setsid (supervisor spawn when present), date,
 #     grep, cat, mktemp, rm, printf; sibling fns brief_of / read_args /
 #     arg_value / exec_pidfile / parked_file (pump-queue.sh), queue_slug +
 #     proc_state_start (queue-lib.sh). Body never calls
 #     write_sidecar_marker (the supervisor owns the sidecar).
+
+consec_failures() { # <outcomes-file> <repo> <ticket> <marker-ts>: trailing consecutive rc!=0 rows for (repo,ticket), any lane; rows with ts_epoch <= marker-ts ignored; success (rc=0) resets; missing file -> 0
+  local _f="$1" _repo="$2" _ticket="$3" _mts="${4:-0}"
+  [ -f "$_f" ] || { printf '0\n'; return 0; }
+  awk -F'\t' -v repo="$_repo" -v ticket="$_ticket" -v mts="$_mts" '
+    NR==1 && $1=="ts_epoch" { next }
+    $3 != ticket || $5 != repo { next }
+    ($1+0) <= mts { next }
+    $6 == "0" { c=0; next }
+    { c++ }
+    END { print c+0 }' "$_f" 2>/dev/null || printf '0\n'
+}
+
+unblock_marker_ts() { # <repo> <ticket>: ts_epoch from the manual-retry .unblocked marker (repo-queue.sh); 0 if absent/invalid
+  local _mf _ts=""
+  _mf="$STATE/queue/$(queue_slug "$1")__$2.unblocked"
+  [ -f "$_mf" ] && _ts="$(awk -F= '$1=="ts_epoch"{print $2; exit}' "$_mf" 2>/dev/null || true)"
+  case "$_ts" in ''|*[!0-9]*) _ts=0 ;; esac
+  printf '%s\n' "$_ts"
+}
 
 run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop (consumed without spawn)
   local repo="$1" ticket="$2" brief
@@ -96,24 +116,16 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
   # before dispatch proceeds (the ticket is being retried for real now).
   rm -f "$(parked_file "$repo" "$ticket")"
 
-  # Stuck-loop detection over dispatch evidence: a ticket+lane pair
-  # repeated in the recent window blocks instead of re-dispatching.
-  # Detector errors (exit 2) log to stderr only; they must not strand
-  # the queue.
-  local stuck_out="" stuck_rc=0 stuck_line=""
-  stuck_out="$(bash "$STUCK_BIN" "$STATE/dispatch-log.tsv")" || stuck_rc=$?
-  if [ "$stuck_rc" -eq 1 ]; then
-    if printf '%s\n' "$stuck_out" | grep -qF "STUCK ticket=$ticket lane=$lane "; then
-      stuck_line="$(printf '%s\n' "$stuck_out" | grep -F "STUCK ticket=$ticket lane=$lane " | head -n 1)"
-      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: stuck loop detected for $ticket $stuck_line" >/dev/null
-      echo "queue-pump: stuck loop detected for $ticket; blocked, continuing" >&2
-      printf '%s\n' "$stuck_out" >&2
-      return 2
-    fi
-    echo "queue-pump: stuck pair(s) for other ticket+lane present; draining $ticket anyway" >&2
-    printf '%s\n' "$stuck_out" >&2
-  elif [ "$stuck_rc" -ne 0 ]; then
-    echo "queue-pump: stuck-detect exited $stuck_rc; proceeding" >&2
+  # Consecutive-failure stop (E3, v1 step 4; replaces stuck-detect.sh):
+  # >=3 trailing rc!=0 dispatch-outcomes rows for this (repo,ticket) --
+  # any lane -- block instead of re-dispatching. A success row resets
+  # the count; rows at/before the manual-unblock marker do not count.
+  local consec=0
+  consec="$(consec_failures "$STATE/dispatch-outcomes.tsv" "$repo" "$ticket" "$(unblock_marker_ts "$repo" "$ticket")")"
+  if [ "$consec" -ge 3 ]; then
+    bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: stuck loop detected for $ticket repo=$repo ticket=$ticket lane=$lane consecutive_failures=$consec" >/dev/null
+    echo "queue-pump: stuck loop detected for $ticket consecutive_failures=$consec repo=$repo; blocked, continuing" >&2
+    return 2
   fi
 
   # ensure-local runs ONCE in main before the drain loop (R2); never here.

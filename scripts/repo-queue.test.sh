@@ -78,9 +78,12 @@ expect_pass "start-after-finish" start --repo svc-a --ticket t4 --pid "$$"
 expect_pass "block-ok" block --repo svc-a --ticket t4 --reason "needs owner"
 # 12. unblock -> queued.
 expect_pass "unblock-ok" unblock --repo svc-a --ticket t4
+grep -qE "^ts_epoch=[0-9]+$" "$TMP/state/queue/svc-a__t4.unblocked" 2>/dev/null || { echo "NOT OK: unblock must write .unblocked manual-retry marker ([$(cat "$TMP/state/queue/svc-a__t4.unblocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qE "^ts_epoch=[0-9]+$" "$TMP/state/queue/svc-a__t4.unblocked" 2>/dev/null; then echo "ok: unblock-writes-retry-marker"; PASS=$((PASS+1)); fi
 # 13. requeue blocked -> queued.
 expect_pass "block-again" block --repo svc-a --ticket t4
 expect_pass "requeue-ok" requeue --repo svc-a --ticket t4
+if grep -qE "^ts_epoch=[0-9]+$" "$TMP/state/queue/svc-a__t4.unblocked" 2>/dev/null; then echo "ok: requeue-writes-retry-marker"; PASS=$((PASS+1)); else echo "NOT OK: requeue must write .unblocked manual-retry marker"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # 14. requeue queued refused.
 expect_fail "requeue-queued" "need running|blocked" requeue --repo svc-a --ticket t4
 # 15. stale-sweep requeues dead-pid running rows.

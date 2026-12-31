@@ -23,7 +23,6 @@ cp "$HERE/pump-prepare.sh" "$TMP/scripts/pump-prepare.sh"
 cp "$HERE/pump-finalize.sh" "$TMP/scripts/pump-finalize.sh"
 cp "$HERE/queue-supervisor.sh" "$TMP/scripts/queue-supervisor.sh"
 cp "$HERE/dispatch-guard.sh" "$TMP/scripts/dispatch-guard.sh"
-cp "$HERE/stuck-detect.sh" "$TMP/scripts/stuck-detect.sh"
 cp "$HERE/ledger-lib.sh" "$TMP/scripts/ledger-lib.sh"
 cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
 cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
@@ -551,35 +550,35 @@ if [ "$(row_status svc-a c-gitfail)" = "blocked" ]; then echo "ok: pump-critic-g
 rm -f "$TMP/fail-status.flag"
 git -C "$TMP/svc-a" checkout -q "$_old_base" 2>/dev/null || true
 
-# 12c. Stuck-loop detection (IDEA-043): pre-seeded dispatch-log with >=3
-# same ticket+lane rows in the last 20 blocks the ticket, exec never runs.
+# 12c. Consecutive-failure stop (E3): pre-seeded dispatch-outcomes with
+# >=3 trailing rc!=0 rows for (repo,ticket) blocks it, exec never runs.
 bash "$Q" enqueue --repo svc-a --ticket stuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "stuck loop" >/dev/null
 {
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
-  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tstuck1\tbuild\treason\n' "176363000$i" "$i"; done
-} >"$TMP/state/dispatch-log.tsv"
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tstuck1\tbuild\tsvc-a\t1\tdeadbeef\n' "176363000$i" "$i"; done
+} >"$TMP/state/dispatch-outcomes.tsv"
 exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
 # Pump now exports OPENCODE_EXEC_STATE=$STATE itself (state from REPO_QUEUE_STATE); no per-invocation pin needed.
 expect_pass "pump-stuck-loop" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a stuck1)" = "blocked" ] || { echo "NOT OK: stuck1 should be blocked by stuck detector (got [$(row_status svc-a stuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "pump: stuck loop detected for stuck1" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason wrong ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF "lane=build count=3" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason missing lane+count ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "repo=svc-a ticket=stuck1 lane=build consecutive_failures=3" "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null || { echo "NOT OK: stuck1 block reason missing repo/ticket/lane/count ([$(cat "$TMP/state/queue/svc-a__stuck1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite stuck detection"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -q -- "--ticket stuck1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran stuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-rm -f "$TMP/state/dispatch-log.tsv"
+rm -f "$TMP/state/dispatch-outcomes.tsv"
 
 # 12d. Other ticket stuck (same lane): queued ticket Y still dispatches
 # and finishes (detector is global; pump blocks only on its own pair).
 bash "$Q" enqueue --repo svc-a --ticket notstuck1 --lane build --task-class build --dir "$TMP/svc-a" --brief "other stuck drains" >/dev/null
 {
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
-  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tother-stuck\tbuild\treason\n' "176363001$i" "$i"; done
-} >"$TMP/state/dispatch-log.tsv"
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tother-stuck\tbuild\tsvc-a\t1\tdeadbeef\n' "176363001$i" "$i"; done
+} >"$TMP/state/dispatch-outcomes.tsv"
 expect_pass "pump-other-stuck-drains" bash "$PUMP" --root "$TMP" --max 1
 [ "$(row_status svc-a notstuck1)" = "done" ] || { echo "NOT OK: notstuck1 should finish despite other stuck pair (got [$(row_status svc-a notstuck1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -q -- "--ticket notstuck1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran notstuck1"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -e "$TMP/state/queue/svc-a__notstuck1.blocked" ] || { echo "NOT OK: notstuck1 blocked file should not exist"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-rm -f "$TMP/state/dispatch-log.tsv"
+rm -f "$TMP/state/dispatch-outcomes.tsv"
 
 # 12f. Single state rule: --state dir without OPENCODE_EXEC_STATE in env.
 # Stuck scan reads the seeded log under --state, and executor dispatch
@@ -588,9 +587,9 @@ STATE2="$TMP/state2"
 mkdir -p "$STATE2"
 REPO_QUEUE_STATE="$STATE2" bash "$Q" enqueue --repo svc-a --ticket state-stuck --lane build --task-class build --dir "$TMP/svc-a" --brief "state stuck" >/dev/null
 {
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
-  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tstate-stuck\tbuild\treason\n' "176363002$i" "$i"; done
-} >"$STATE2/dispatch-log.tsv"
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tstate-stuck\tbuild\tsvc-a\t1\tdeadbeef\n' "176363002$i" "$i"; done
+} >"$STATE2/dispatch-outcomes.tsv"
 expect_pass "pump-state-stuck" env -u OPENCODE_EXEC_STATE bash "$PUMP" --root "$TMP" --state "$STATE2" --max 1
 grep -qF "pump: stuck loop detected for state-stuck" "$STATE2/queue/svc-a__state-stuck.blocked" 2>/dev/null || { echo "NOT OK: state-stuck not blocked from --state log ([$(cat "$STATE2/queue/svc-a__state-stuck.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 REPO_QUEUE_STATE="$STATE2" bash "$Q" enqueue --repo svc-a --ticket state-land1 --lane build --task-class build --dir "$TMP/svc-a" --brief "state land" >/dev/null
@@ -607,9 +606,9 @@ ALT="$TMP/state-alt"
 mkdir -p "$ALT"
 REPO_QUEUE_STATE="$ALT" bash "$Q" enqueue --repo svc-a --ticket env-stuck --lane build --task-class build --dir "$TMP/svc-a" --brief "env stuck" >/dev/null
 {
-  printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n'
-  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tbuild\tbuild\tm\thigh\tenv-stuck\tbuild\treason\n' "176363003$i" "$i"; done
-} >"$ALT/dispatch-log.tsv"
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:0%sZ\tenv-stuck\tbuild\tsvc-a\t1\tdeadbeef\n' "176363003$i" "$i"; done
+} >"$ALT/dispatch-outcomes.tsv"
 exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
 expect_pass "pump-env-state-stuck" env -u REPO_QUEUE_STATE OPENCODE_EXEC_STATE="$ALT" bash "$PUMP" --root "$TMP" --max 1
 grep -qF "pump: stuck loop detected for env-stuck" "$ALT/queue/svc-a__env-stuck.blocked" 2>/dev/null || { echo "NOT OK: env-stuck not blocked from preset OPENCODE_EXEC_STATE log ([$(cat "$ALT/queue/svc-a__env-stuck.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
@@ -620,6 +619,42 @@ _alt_status="$(REPO_QUEUE_STATE="$ALT" bash "$Q" list | awk -F'\t' '$2=="env-lan
 [ "$_alt_status" = "done" ] || { echo "NOT OK: env-land1 not done (got [$_alt_status])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -qF "env-land1" "$ALT/dispatch-log.tsv" 2>/dev/null; then echo "ok: pump-preset-exec-evidence-lands-in-alt"; PASS=$((PASS+1)); else echo "NOT OK: executor dispatch evidence did not land under preset OPENCODE_EXEC_STATE dir"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 if [ -f "$TMP/.opencode-exec/dispatch-log.tsv" ] && grep -qF "env-land1" "$TMP/.opencode-exec/dispatch-log.tsv"; then echo "NOT OK: executor evidence split to default state (preset env ignored)"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: pump-preset-no-split-to-default"; PASS=$((PASS+1)); fi
+
+# 12i. E3 success reset: F,F,S,F,F trailing -> count 2, ticket runs.
+bash "$Q" enqueue --repo svc-a --ticket reset1 --lane build --task-class build --dir "$TMP/svc-a" --brief "success resets" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  printf '1763630201\t2026-11-20T00:00:01Z\treset1\tbuild\tsvc-a\t1\tdeadbeef\n'
+  printf '1763630202\t2026-11-20T00:00:02Z\treset1\tbuild\tsvc-a\t1\tdeadbeef\n'
+  printf '1763630203\t2026-11-20T00:00:03Z\treset1\tbuild\tsvc-a\t0\tdeadbeef\n'
+  printf '1763630204\t2026-11-20T00:00:04Z\treset1\treview\tsvc-a\t24\tdeadbeef\n'
+  printf '1763630205\t2026-11-20T00:00:05Z\treset1\tbuild\tsvc-a\t1\tdeadbeef\n'
+} >"$TMP/state/dispatch-outcomes.tsv"
+expect_pass "pump-stuck-success-reset" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a reset1)" = "done" ] || { echo "NOT OK: reset1 should run after success reset (got [$(row_status svc-a reset1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$TMP/state/dispatch-outcomes.tsv"
+
+# 12j. E3 unblock window: 3 fails block; unblock marker resets the
+# counting window; the run's success row + 2 new fails do not re-block.
+bash "$Q" enqueue --repo svc-a --ticket ub1 --lane build --task-class build --dir "$TMP/svc-a" --brief "unblock window" >/dev/null
+{
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  for i in 1 2 3; do printf '%s\t2026-11-20T00:00:1%sZ\tub1\tbuild\tsvc-a\t1\tdeadbeef\n' "176363030$i" "$i"; done
+} >"$TMP/state/dispatch-outcomes.tsv"
+expect_pass "pump-stuck-blocks-first" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a ub1)" = "blocked" ] || { echo "NOT OK: ub1 should block at 3 consecutive fails (got [$(row_status svc-a ub1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" unblock --repo svc-a --ticket ub1 >/dev/null
+grep -qF "^ts_epoch=" "$TMP/state/queue/svc-a__ub1.unblocked" 2>/dev/null || grep -qE "^ts_epoch=[0-9]+" "$TMP/state/queue/svc-a__ub1.unblocked" 2>/dev/null || { echo "NOT OK: ub1 .unblocked marker missing/bad ([$(cat "$TMP/state/queue/svc-a__ub1.unblocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+_mts="$(awk -F= '$1=="ts_epoch"{print $2; exit}' "$TMP/state/queue/svc-a__ub1.unblocked" 2>/dev/null || true)"
+expect_pass "pump-unblocked-runs" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a ub1)" = "done" ] || { echo "NOT OK: ub1 should run after unblock (got [$(row_status svc-a ub1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+printf '%s\t2026-11-20T00:02:00Z\tub1\tbuild\tsvc-a\t0\tdeadbeef\n' "$((_mts + 1))" >>"$TMP/state/dispatch-outcomes.tsv"
+printf '%s\t2026-11-20T00:02:01Z\tub1\tbuild\tsvc-a\t1\tdeadbeef\n' "$((_mts + 2))" >>"$TMP/state/dispatch-outcomes.tsv"
+printf '%s\t2026-11-20T00:02:02Z\tub1\tbuild\tsvc-a\t1\tdeadbeef\n' "$((_mts + 3))" >>"$TMP/state/dispatch-outcomes.tsv"
+bash "$Q" enqueue --repo svc-a --ticket ub1 --lane build --task-class build --dir "$TMP/svc-a" --brief "unblock window again" >/dev/null
+expect_pass "pump-unblocked-single-fails-no-reblock" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a ub1)" = "done" ] || { echo "NOT OK: ub1 re-blocked after only 2 post-success fails (got [$(row_status svc-a ub1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+rm -f "$TMP/state/dispatch-outcomes.tsv"
 
 # 12h. Finding 9: queued --owner-confirmation reaches the executor argv.
 bash "$Q" enqueue --repo svc-a --ticket hc-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "high risk work" --owner-confirmation "org/svc-a#1" >/dev/null

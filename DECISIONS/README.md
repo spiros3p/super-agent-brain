@@ -18,7 +18,7 @@
 | ADR-012 | License: keep MITNC-1.0 for v0.1.0, revisit before public/hosted launch | superseded |
 | ADR-013 | dsh-superagent lineage: derived prototype, local brain, ports are copies | accepted |
 | ADR-014 | License: AGPL-3.0-only community + commercial by separate agreement | accepted |
-| ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent role sessions | accepted |
+| ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent per-ticket sessions | accepted |
 | ADR-016 | Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation | accepted |
 | ADR-017 | Approval protocol: head-bound phrase, comment-key consumption ledger, replay refusal | accepted |
 | ADR-019 | Executor isolation: hostile-agent-resistant evidence (option A implemented sonnet-audit-2) | accepted |

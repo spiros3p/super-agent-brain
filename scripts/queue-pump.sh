@@ -32,11 +32,11 @@
 # Singleton: a non-blocking flock on queue-pump.lock; a second pump exits 0.
 # State rule (single rule): the pump's resolved STATE (--state or
 # REPO_QUEUE_STATE or <root>/.opencode-exec) is always exported as
-# OPENCODE_EXEC_STATE, so launched executors, stuck scans, and dispatch
-# evidence all land in the same state dir.
+# OPENCODE_EXEC_STATE, so launched executors, stuck scans (pump-prepare
+# consecutive-failure check), and dispatch evidence land in one dir.
 # Usage: queue-pump.sh [--state <dir>] [--root <dir>] [--max <n>]
 # Exit 0 when the queue is drained or parked; 64 on policy refusal; 1 on error.
-# pre_dispatch (stuck check), post_run (critics/outcome) hook points live here (see ORCHESTRATOR.md §Lifecycle hooks).
+# pre_dispatch (consecutive-failure check), post_run (critics/outcome) hook points live here (see ORCHESTRATOR.md §Lifecycle hooks).
 set -euo pipefail
 
 fail() {
@@ -77,7 +77,6 @@ MODE_BIN="$ROOT/scripts/executor-mode.sh"
 JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 # shellcheck disable=SC2034 # read by run_one_prepare (pump-prepare.sh)
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
-STUCK_BIN="$ROOT/scripts/stuck-detect.sh"
 QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
 # shellcheck disable=SC1091
 . "$ROOT/scripts/queue-lib.sh"
@@ -112,7 +111,7 @@ declare -A QP_PARKED_SKIP=()
 # shellcheck disable=SC2034 # read by next_queued (pump-queue.sh)
 declare -A QP_TRIED_SKIP=()
 
-for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN" "$STUCK_BIN"; do
+for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 

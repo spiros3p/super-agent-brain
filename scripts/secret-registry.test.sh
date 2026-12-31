@@ -298,6 +298,11 @@ check rekey-redact-under-new-key "$out" '[REDACTED] [REDACTED]'
 # 19b. Rekey with unwritable key dir: pre-staging the new keyfile temp
 #      fails BEFORE the .enc swap -> exit 64, .enc sha256 unchanged,
 #      old key still installed and redacting (registry not bricked).
+# (v1s4 F19) Permission-denial fixture: uid 0 ignores the chmod 500 dir,
+# so the rekey would succeed. Explicit SKIP as root (no counts).
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: rekey-unwritable-* (uid 0 bypasses permission fixtures)"
+else
 NEWKEY2="$TMP/new2.registry.key"
 printf '%s\n' 'fixture-key-material-3' >"$NEWKEY2"; chmod 600 "$NEWKEY2"
 _before_sha="$(sha256sum "$ENC_STATE/secrets.tsv.enc" | cut -d' ' -f1)"
@@ -313,6 +318,7 @@ assert_present rekey-unwritable-oldkey-intact 'fixture-key-material-2' "$XDG_CFG
 assert_absent rekey-unwritable-no-staged-key 'fixture-key-material-3' "$XDG_CFG/regtest/registry.key"
 out="$(printf 'enc-secret-alpha-1 enc-secret-beta-22\n' | OPENCODE_EXEC_STATE="$ENC_STATE" XDG_CONFIG_HOME="$XDG_CFG" WORKSPACE_SLUG=regtest bash "$SR" redact --all)"
 check rekey-unwritable-oldkey-redact "$out" '[REDACTED] [REDACTED]'
+fi
 
 # 20. Tamper (documented, detection NOT asserted): flip one ciphertext
 #     byte past the salt header. openssl enc is unauthenticated, so the

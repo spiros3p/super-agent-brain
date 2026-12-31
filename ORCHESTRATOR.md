@@ -55,7 +55,7 @@ Named points only. No config file, no runner v1 — document existing seams; opt
 
 | Point | Lives today |
 |---|---|
-| `pre_dispatch` | `scripts/dispatch-guard.sh` (incl. queue-pump guard re-run) + `scripts/stuck-detect.sh` check in queue-pump |
+| `pre_dispatch` | `scripts/dispatch-guard.sh` (incl. queue-pump guard re-run) + consecutive-failure check in pump-prepare (queue-pump) |
 | `pre_exec` | `scripts/opencode-exec.sh` pre-exec sequence: sync/fetch, secret lint (`check-brief-secrets.sh`), risk lint (`check-brief-risk.sh`), opt-in `executor-preflight.sh` (`--preflight`/`OPENCODE_EXEC_PREFLIGHT` precedent) |
 | `post_run` | `scripts/queue-pump.sh` outcome handling: sidecar marker, post-run critics (IDEA-042), finish/block |
 | `post_merge` | `scripts/pr-merge.sh` (reviewer stamping + merge gates) |
