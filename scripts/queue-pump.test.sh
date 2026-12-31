@@ -160,6 +160,10 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+# F06 lock-ordering proof hooks (v1 step 5): marker at refresh start,
+# optional sleep inside the (slow network) refresh.
+if [ -n "${QUOTA_METER_MARKER:-}" ]; then : >"$QUOTA_METER_MARKER"; fi
+if [ -n "${QUOTA_METER_SLEEP:-}" ]; then sleep "$QUOTA_METER_SLEEP"; fi
 if [ -n "${QUOTA_METER_FAIL_FILE:-}" ] && [ -f "$QUOTA_METER_FAIL_FILE" ]; then
   echo "quota-meter stub: transport fail" >&2; exit 4
 fi
@@ -909,6 +913,34 @@ for qcode in 2 3; do
   if [ "$qref_rc" = "0" ] && ! grep -qF "refresh failed" "$TMP/pump-quota-exit$qcode.err"; then echo "ok: pump-quota-exit$qcode-no-refresh-failed-warning"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode want rc0 + no 'refresh failed' warning (rc=$qref_rc):"; cat "$TMP/pump-quota-exit$qcode.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
   if awk -F'\t' 'BEGIN { bad = 0 } NR > 2 && $1 == 1 { bad = 1 } END { exit bad }' "$QREF_SNAP"; then echo "ok: pump-quota-exit$qcode-snapshot-fresh"; PASS=$((PASS+1)); else echo "NOT OK: meter exit $qcode left stale ts_epoch=1 snapshot"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 done
+
+# 16c. F06 quota refresh outside the pump lock (v1 step 5): a slow
+# refresh (stub sleeps 3s after writing its marker) must NOT hold the
+# singleton lock — a second pump started during the refresh drains
+# instead of exiting 'another pump holds the lock'.
+{
+  printf '# quota-snapshot\t1\n'
+  printf 'ts_epoch\tts_iso\twindow\tpercent\tresets_at\tstatus\n'
+  printf '1\t2026-01-01T00:00:00Z\trolling\t97\t-\tok\n'
+} >"$QREF_SNAP"
+QREF_MARK="$TMP/quota-refresh-started"
+rm -f "$QREF_MARK"
+env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" QUOTA_METER_MARKER="$QREF_MARK" QUOTA_METER_SLEEP=3 \
+  bash "$PUMP" --root "$TMP" >"$TMP/pump-quota-lockorder.out" 2>"$TMP/pump-quota-lockorder.err" &
+_qref_bg=$!
+for _ in $(seq 1 50); do [ -f "$QREF_MARK" ] && break; sleep 0.1; done
+if [ -f "$QREF_MARK" ]; then echo "ok: pump-quota-refresh-started-marker"; PASS=$((PASS+1)); else echo "NOT OK: quota refresh marker never appeared"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# Second pump during the slow refresh (no sleep): must NOT lock-block.
+_qref2_rc=0
+env QUOTA_SNAPSHOT_FILE="$QREF_SNAP" QUOTA_METER_SLEEP= bash "$PUMP" --root "$TMP" --max 1 \
+  >"$TMP/pump-quota-lockorder2.out" 2>"$TMP/pump-quota-lockorder2.err" || _qref2_rc=$?
+case "$(cat "$TMP/pump-quota-lockorder2.out" "$TMP/pump-quota-lockorder2.err" 2>/dev/null)" in
+  *"another pump holds the lock"*) echo "NOT OK: second pump lock-blocked during quota refresh"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
+  *) if [ "$_qref2_rc" = "0" ]; then echo "ok: pump-quota-refresh-outside-lock"; PASS=$((PASS+1)); else echo "NOT OK: second pump during refresh rc=$_qref2_rc:"; cat "$TMP/pump-quota-lockorder2.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi ;;
+esac
+_qref_bg_rc=0
+wait "$_qref_bg" || _qref_bg_rc=$?
+[ "$_qref_bg_rc" = "0" ] || { echo "NOT OK: slow-refresh pump rc=$_qref_bg_rc (want 0)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # Wait-n ordering (sonnet-audit S5/E1): the fast repo ticket is
 # FINALIZED (row done) while the hang ticket's executor still sleeps —

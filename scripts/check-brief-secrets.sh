@@ -11,7 +11,11 @@
 #   bearer tokens, private keys, bash -x / set -x trace flags (leak
 #   vectors), assignment-family secrets (password/api-key/secret/token
 #   names fire only on literal-secret value shapes — quoted 10+ or
-#   unquoted 8+ mixed letter+digit; dotted/bracket/$-ref values excluded).
+#   unquoted 8+ mixed letter+digit; dotted/bracket/$-ref values excluded;
+#   v1 step 5 F26: names equal to KEY or ending _KEY (MONKEY= never
+#   matches) fire only on >=12-char token-charset literal values,
+#   quoted or unquoted. key_assignment is exceptionable, like its
+#   password/api_key/secret/token siblings).
 # Exit: 0 clean, 1 hits found, 2 usage/scanner error (fail-closed, never clean on error).
 #   Never prints secret values;
 #   prints file:line and redacted pattern name only.
@@ -136,7 +140,7 @@ _report_hit() { # <label:line> <pattern>: exception-aware reporting; rc0 when co
 scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
   local label="$1" tmp="$2" hits=0
   local lines="" grep_rc=0 _ln="" _content="" _rest="" _name="" _lname="" _pat="" _tok="" _q=""
-  lines="$(grep -a -P -n -i -e '(password|api[_-]?key|secret|token)[[:space:]]*[:=]' "$tmp" | cut -d: -f1)" || grep_rc=$?
+  lines="$(grep -a -P -n -i -e '(password|api[_-]?key|secret|token|key)[[:space:]]*[:=]' "$tmp" | cut -d: -f1)" || grep_rc=$?
   if [ "$grep_rc" -ge 2 ]; then
     echo "check-brief-secrets: FAIL: grep error (exit $grep_rc) scanning $label; refusing to report clean" >&2
     return 2
@@ -158,6 +162,7 @@ scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
         *api-key*|*api_key*|*apikey*) _pat="apikey_assignment" ;;
         *secret*) _pat="secret_assignment" ;;
         *token*) _pat="token_assignment" ;;
+        *_key|key) _pat="key_assignment" ;;
       esac
       if [ -n "$_pat" ]; then
         case "${_after:0:1}" in
@@ -165,7 +170,12 @@ scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
             _q="${_after:0:1}"
             local _body="${_after:1}"
             local _val="${_body%%$_q*}"
-            if [ "${#_val}" -ge 10 ]; then
+            if [ "$_pat" = "key_assignment" ]; then
+              # F26: >=12 chars of token-ish charset only.
+              if [[ "$_val" =~ ^[A-Za-z0-9_./+=\-~]{12,}$ ]]; then
+                _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
+              fi
+            elif [ "${#_val}" -ge 10 ]; then
               _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
             fi
             ;;
@@ -178,7 +188,12 @@ scan_assignments() { # $1=label, $2=tmpfile. Assignment-family shape scan (S1).
               *'['*) : ;; # bracket/index expression
               *)
                 if ! [[ "$_tok" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+ ]]; then
-                  if [ "${#_tok}" -ge 8 ] && [[ "$_tok" =~ [0-9] ]] && [[ "$_tok" =~ [A-Za-z] ]]; then
+                  if [ "$_pat" = "key_assignment" ]; then
+                    # F26: >=12 chars of token-ish charset only.
+                    if [[ "$_tok" =~ ^[A-Za-z0-9_./+=\-~]{12,}$ ]]; then
+                      _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
+                    fi
+                  elif [ "${#_tok}" -ge 8 ] && [[ "$_tok" =~ [0-9] ]] && [[ "$_tok" =~ [A-Za-z] ]]; then
                     _report_hit "$label:$_ln" "$_pat" && hits=$((hits+1))
                   fi
                 fi

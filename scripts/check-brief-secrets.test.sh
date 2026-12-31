@@ -200,6 +200,30 @@ rc=0
 printf '%s' 'hello' | bash "$CHECK" --exceptions "$TMP/exc-trailing.tsv" >/dev/null 2>"$TMP/exc-trailing.err" || rc=$?
 if [ "$rc" -eq 2 ]; then echo "ok: exc-trailing-tab-row-exit2"; PASS=$((PASS+1)); else echo "NOT OK: exc-trailing-tab rc=$rc (want 2) err:"; cat "$TMP/exc-trailing.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
+# 21. *KEY= name rule (v1 step 5, F26): names equal to KEY or ending
+#     _KEY fire on >=12-char token-charset literal values (quoted or
+#     unquoted); MONKEY= never matches (name does not end _KEY);
+#     KEY=short misses on length; API_KEY= still hits the existing
+#     apikey_assignment pattern. Values are built at runtime so this
+#     fixture file carries no contiguous literal assignments.
+KEYVAL="$(printf 'Ab3'; printf 'xY9%.0s' $(seq 1 10))"
+expect_hit "key-llm-unquoted-hit" "key_assignment" "LLM_KEY=${KEYVAL}"
+expect_hit "key-llm-quoted-hit" "key_assignment" "LLM_KEY=\"${KEYVAL}\""
+expect_hit "key-bare-hit" "key_assignment" "KEY=${KEYVAL}"
+expect_clean "key-monkey-miss" "MONKEY=${KEYVAL}"
+expect_clean "key-short-miss" "KEY=abc123"
+expect_clean "key-quoted-short-miss" "LLM_KEY=\"abc123xyz9\""
+expect_hit "key-api-still-hit" "apikey_assignment" "API_K""EY=${KEYVAL}"
+# key_assignment is exceptionable like its assignment siblings.
+printf 'key_assignment\tbrief.txt\tfixture exception for test\t1700000000\n' >"$TMP/exc-key.tsv"
+rc=0
+printf '%s' "LLM_KEY=${KEYVAL}" | bash "$CHECK" --exceptions "$TMP/exc-key.tsv" --label brief.txt >/dev/null 2>"$TMP/exc-key.err" || rc=$?
+if [ "$rc" -eq 0 ] && grep -qF "excepted hit" "$TMP/exc-key.err"; then
+  echo "ok: exc-key-assignment-exceptionable"; PASS=$((PASS+1))
+else
+  echo "NOT OK: exc-key-assignment rc=$rc err:"; cat "$TMP/exc-key.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

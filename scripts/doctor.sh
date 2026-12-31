@@ -401,6 +401,23 @@ check_pin() { # <binary> <pin-key> <check-name>
 check_pin dsh HARNESS_DSH_PIN harness-pin-dsh
 check_pin opencode HARNESS_OPENCODE_PIN harness-pin-opencode
 
+# --- opencode v2 flag check (v1 step 5, E6): the wrapper spawns
+# `opencode run --standalone` (@opencode/cli v2+); FAIL whenever
+# `opencode run --help` lacks --standalone, regardless of the pin
+# (a pin-unset clone still WARNs on harness-pin-opencode above, but a
+# missing flag is a hard FAIL: the installed binary cannot run the
+# wrapper's spawn shape at all). ---
+if command -v opencode >/dev/null 2>&1; then
+  _oc_help="$(opencode run --help 2>&1 || true)"
+  case "$_oc_help" in
+    *--standalone*) add_check PASS "harness-opencode-standalone" "opencode run --help lists --standalone" ;;
+    *) add_check FAIL "harness-opencode-standalone" "opencode run --help lacks --standalone (wrapper needs v2 flags; install @opencode/cli v2+)" ;;
+  esac
+  unset _oc_help
+else
+  add_check FAIL "harness-opencode-standalone" "opencode missing on PATH; cannot verify --standalone (install @opencode/cli v2+)"
+fi
+
 # --- Secret registry encryption (audit-p0 B1, offline only, no crypto). ---
 # Mirrors secret-registry.sh mode selection: both files present -> FAIL
 # naming both (plaintext would be ignored forever); secrets.tsv.enc

@@ -47,6 +47,18 @@ if grep -qx -- "-K" "$QM_ARGV_LOG" && grep -qx -- "-" "$QM_ARGV_LOG"; then
 else
   bad "curl -K - missing from argv"
 fi
+# v1 step 5 (F06): curl bounded by --connect-timeout 5 / --max-time 20,
+# as adjacent argv pairs on the command line (stdin config flow kept).
+if awk 'prev=="--connect-timeout" && $0=="5" { f=1 } { prev=$0 } END { exit !f }' "$QM_ARGV_LOG"; then
+  ok "curl-connect-timeout-5"
+else
+  bad "curl-connect-timeout-5: $(paste -sd' ' "$QM_ARGV_LOG")"
+fi
+if awk 'prev=="--max-time" && $0=="20" { f=1 } { prev=$0 } END { exit !f }' "$QM_ARGV_LOG"; then
+  ok "curl-max-time-20"
+else
+  bad "curl-max-time-20: $(paste -sd' ' "$QM_ARGV_LOG")"
+fi
 
 # 2. String percent ("85") is coerced; at/above warn -> 2.
 export QM_BODY='{"usage":{"rolling":{"percent":"85","resetsAt":"x","status":"ok"}}}'
