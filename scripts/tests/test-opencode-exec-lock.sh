@@ -37,7 +37,7 @@ cp "$HERE/exec-outcome.sh" "$ROOT/scripts/exec-outcome.sh"
 cp "$HERE/exec-spawn.sh" "$ROOT/scripts/exec-spawn.sh"
 chmod +x "$ROOT/scripts/"*.sh
 cp "$REAL_ROOT/opencode/models/build.json" "$ROOT/opencode/models/build.json"
-printf '# WORKSPACE_SLUG=test-workspace\nother-repo|git@example.com:org/other-repo.git\n' >"$ROOT/scripts/workspace.conf"
+printf '# WORKSPACE_SLUG=test-workspace\nother-repo|git@example.com:org/other-repo.git\n# VERIFY_CMD_ROOT=true\n# VERIFY_CMD_OTHER_REPO=true\n' >"$ROOT/scripts/workspace.conf"
 
 git init -q --bare "$TMP/origin.git"
 git init -q "$ROOT"

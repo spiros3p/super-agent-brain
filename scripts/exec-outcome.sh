@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # _dispatch_head/_dispatch_outcomes_file assigned in entry (by design, seam-splits S3)
-# exec-outcome.sh - post-run evidence + finish helpers extracted from opencode-exec.sh (seam-splits S3). Function bodies verbatim from entry (S1 phase functions move whole, incl header comment + return 0).
-# Sourced only by opencode-exec.sh: function definitions, no exec side effects.
-#
+# exec-outcome.sh - post-run evidence + finish helpers (seam-splits S3), sourced only by opencode-exec.sh.
 # Globals contract:
 #   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT, REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID, MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START, REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file, _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _credential_blocked, _scripted_exit; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
 #   Written: rc (record_review_verdict failure promotion), _outcome_sha, _marker_line/_marker_class/_verdict/_verdict_head/_row_outcome/_outcome_file/_capture_file (scratch), _review_checker/_review_rc/_receipt_bin/_receipt_rc (scratch), _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc, _pre_rc/_pre_dirty (scratch), RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc, _df_ts/_df_iso/_df_files/_df_ledger (scratch), _stash_ref/_blocked_paths (dirty_finish_ticket scratch). Function locals (not globals): dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out, dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No `local` for cross-function state (entry globals map).
@@ -12,26 +10,9 @@
 
 # record_review_verdict: marker parse + outcome append (globals: rc _outcome_sha _marker_class)
 record_review_verdict() {
-# Outcome-bound review evidence (audit-p0 G1, P0-1/P0-6; S2 marker):
-# after the S1 integrity check above, a review-lane run
-# (lane review|review-fallback, agent plan) must end its captured output
-# with exactly `SABO_RESULT status=approved|rejected head=<40hex>` as the
-# LAST non-empty line, head bound to the dispatch-dir HEAD at completion
-# (captured BEFORE branch restore, which would move HEAD).
-# approved+match+rc0 -> 'ok' row (col value unchanged for pr-gate
-# back-compat); rejected+match+rc0 -> 'rejected' row, dispatch rc stays
-# 0 with a WARN; both carry evidence_class=marker (ADR-016, 8th col).
-# Missing/malformed/not-last marker, head mismatch, SABO_FILES block
-# defects (P2-3 classes below), or rc!=0 ->
-# 'unverified' row with evidence_class in {missing,malformed,mismatch,
-# rc-nonzero,files-missing,files-count,files-mismatch} (rc-nonzero
-# whenever child rc!=0 regardless of marker;
-# unreadable capture folds into missing), FAIL on stderr naming the
-# class (capture content never echoed), rc 0 becomes 1 (nonzero rc
-# preserved). Latest row wins in pr-gate: an unverified row revokes an
-# earlier ok for the same ticket+head (ADR-016).
-# Build/other lanes write nothing here. Append failure only warns: the
-# review already happened, so it must never mask rc.
+# Outcome-bound review evidence (G1/S2+P2-3): review lanes end with `SABO_RESULT status=approved|rejected head=<40hex>` (LAST non-empty, head pre-restore).
+# approved+match+rc0 -> 'ok'; rejected -> 'rejected' (rc0+WARN); both evidence_class=marker. Missing/malformed/mismatch/files-*/rc!=0 -> 'unverified' (FAIL naming class, rc0->1).
+# Latest row wins (ADR-016). Other lanes: nothing. Append failure warns only.
 case "$LANE" in
   review|review-fallback)
     _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
@@ -64,20 +45,11 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    # SABO_FILES structured verdict (P2-3, C3): only after marker
-    # shape+head+rc precedence above resolved clean (rc-nonzero,
-    # malformed, missing, head-mismatch keep precedence). Grammar,
-    # strict: the LAST 'SABO_FILES <n>' header before the marker
-    # (last non-empty capture line); between header and marker only
-    # blank lines and exactly n 'SABO_FILE <path>' lines -- a later
-    # header resets the block; any other non-blank line there is
-    # files-count. Classes: files-missing (no header, incl. legacy
-    # marker-only output), files-count (bad or !=n count, duplicates,
-    # malformed path: absolute, '..' segment, backslash, empty,
-    # leading/trailing space, embedded CR), files-mismatch (parsed
-    # set != diff set vs recorded base, or diff uncomputable).
-    # Rejected+invalid block -> unverified files-* (a rejection whose
-    # declared scope cannot be verified proves nothing).
+    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence resolves clean (others keep precedence).
+    # Strict grammar: LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines between
+    # header and marker (later header resets; other non-blank -> files-count). Classes: files-missing (no header),
+    # files-count (bad/!=n, dupes, malformed path), files-mismatch (set != recorded-base diff, or uncomputable).
+    # Rejected+invalid -> unverified files-*.
     if [ -z "$_marker_class" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
       _fb_paths=(); _fb_lines=()
@@ -190,10 +162,7 @@ case "$LANE" in
         echo "opencode-exec: WARN: review verdict rejected for ticket $TICKET head=$_outcome_sha; recorded rejected outcome in $_outcome_file (dispatch rc 0)" >&2
       fi
     else
-      # ADR-016: failure classes still record durable evidence — an
-      # 'unverified' row (latest-wins revokes any earlier ok for this
-      # ticket+head in pr-gate) instead of no row. Append failure only
-      # warns; rc behavior unchanged.
+      # ADR-016: failure classes record 'unverified' rows (latest-wins revocation); append failure warns only.
       if ! ledger_append_locked "$_outcome_file" \
           "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
           "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "unverified" "$MODEL" "$LANE" "$_marker_class"; then
@@ -209,12 +178,8 @@ return 0
 
 # record_as_run_review: as-run record + delivery receipt (globals: _outcome_sha)
 record_as_run_review() {
-# As-run reviewer model evidence (deerflow-port S3): after the marker
-# outcome block, record which model actually served this review session
-# into $STATE_ROOT/review-model-checks.tsv (latest-wins sidecar; the
-# checker maps every evidence gap to an 'unknown' row and pr-merge
-# stamps ok as-run models, stamps '(unverified)' on unknown, and
-# refuses merge on mismatch). Best-effort: warns only, rc preserved.
+# As-run reviewer evidence (S3): record served model into review-model-checks.tsv
+# (latest-wins; gaps -> 'unknown'; pr-merge stamps ok/plain, unknown '(unverified)', mismatch refuses). Warns only.
 if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   _review_checker="$ROOT/scripts/check-review-model.sh"
   if [ -x "$_review_checker" ]; then
@@ -228,10 +193,7 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   else
     echo "opencode-exec: WARN: check-review-model.sh missing at $_review_checker; as-run review evidence not recorded for ticket $TICKET" >&2
   fi
-  # Delivery receipt (deerflow-port S4): after the as-run record (so
-  # the receipt sees the freshest sidecar), build the zero-token
-  # receipt for this ticket+head into the run dir. Evidence, not a
-  # gate: missing builder or build failure warns only, rc preserved.
+  # Delivery receipt (S4): build zero-token receipt after as-run record; evidence not gate (warns only, rc preserved).
   _receipt_bin="$ROOT/scripts/delivery-receipt.sh"
   if [ -x "$_receipt_bin" ] && [ -n "${_outcome_sha:-}" ]; then
     _receipt_rc=0
@@ -252,25 +214,9 @@ remote_branch_sha() { # <branch>: authoritative remote tip via ls-remote (empty 
 }
 
 # run_scripted_commit: scripted stage/scan/commit/push invocation (globals: rc _scripted_exit _credential_blocked)
-run_scripted_commit() {
-# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes leave changes
-# uncommitted; wrapper stages/scans/commits/pushes via scripted-commit.sh.
-# 0/10 proceed; 21 credential-blocked: no stash (ledger BLOCKED-CREDENTIAL,
-# tree dirty unstaged, wrapper exit 1); 22/23/24 fall through to dirty-finish
-# (23: clean post-commit, restore proceeds). Wrapper exits with helper code
-# for 22/23/24 when exec rc==0 (21 keeps exit-1; nonzero exec rc always wins).
-_credential_blocked=0
-_blocked_ref="BLOCKED-CREDENTIAL"
-_scripted_exit=0
-if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
-  # C2 (v1 step 2): agent self-commits -> reset --soft to pre-spawn HEAD (normal scan path).
-  # non-ancestor HEADs fail closed (never --soft across divergence).
-  _pre_head="$(cat "$STATE/pre-spawn-head" 2>/dev/null || true)"
-  _cur_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
-  _cur_branch="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
-  _c2_fail=0
+_c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail; stranded off-branch commits fail closed, self-commits reset --soft to pre-spawn HEAD (never across divergence)
+  _pre_head="$(cat "$STATE/pre-spawn-head" 2>/dev/null || true)"; _cur_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _cur_branch="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"; _c2_fail=0
   if [ -n "$_pre_head" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ] && [ "$_cur_branch" != "$BRANCH" ]; then
-    # Stranded commits (MUST 3 fix): committed off-branch/detached -> fail closed naming SHA (clean no-commit switches keep restore path).
     echo "opencode-exec: FAIL: ticket $TICKET work stranded: HEAD $_cur_head on '${_cur_branch:-detached HEAD}' != pre-spawn $_pre_head on $BRANCH; preserve it yourself (git -C $REAL_DIR branch <name> $_cur_head) or rerun; refusing silent restore-to-base success" >&2
     _c2_fail=1
   elif [ -n "$_pre_head" ] && [ "$_cur_branch" = "$BRANCH" ] && [ -n "$_cur_head" ] && [ "$_cur_head" != "$_pre_head" ]; then
@@ -286,7 +232,71 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
       _c2_fail=1
     fi
   fi
-  if [ "$_c2_fail" -eq 1 ]; then
+}
+
+run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim, approval never re-consumed); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
+  local _vc="" _slug="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg=""
+  if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
+    _slug="$(conf_slug_of "$(repo_slug_of "$REAL_DIR")")"; [ -n "$_slug" ] && _vc="$(conf_value "$ROOT/scripts/workspace.conf" "VERIFY_CMD_${_slug}")"
+  fi
+  if [ -z "$_vc" ]; then
+    printf 'verify=unverified verify_turns=0\n' | secret_redact_all >>"$STATE/last-run.txt" || true
+    echo "opencode-exec: FAIL: no verify command configured for this repo (VERIFY_CMD_${_slug:-} unset in platform conf); outcome UNVERIFIED -- never done (ticket $TICKET)" >&2
+    return 1
+  fi
+  local _orig_task="$TASK"
+  while [ "$_turn" -le 2 ]; do
+    printf '\n=== verify turn %s (%s) ===\n' "$_turn" "$_vc" >>"$_log" 2>/dev/null || true
+    _vrc=0
+    _vto=(); command -v timeout >/dev/null 2>&1 && _vto=(timeout --signal=TERM --kill-after=30s 900s)
+    (cd "$REAL_DIR" && "${_vto[@]}" bash -c "$_vc") >>"$_log" 2>&1 || _vrc=$?
+    if [ "$_vrc" -eq 0 ]; then
+      printf 'verify=pass verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
+      echo "opencode-exec: verify passed (turn $_turn, log $_log) for ticket $TICKET" >&2
+      TASK="$_orig_task"
+      return 0
+    fi
+    if [ "$_turn" -ge 2 ]; then
+      _gate_msg="verify still failing after $_turn repair turns for ticket $TICKET (log $_log); ticket failed, nothing committed by this path"
+      break
+    fi
+    _c2_precheck
+    if [ "$_c2_fail" -eq 1 ]; then break; fi
+    _tail="$(tail -n 100 "$_log" 2>/dev/null || true)"
+    TASK="[repair turn $((_turn + 1)) for ticket $TICKET] The repo verify command failed. Fix the failures and stop. Original task context is earlier in this session. Verify failure tail (last 100 lines, full log $_log):
+$_tail"
+    # shellcheck disable=SC2034 # consumed by spawn_executor on respawn (cleared: approval already consumed this dispatch)
+    OWNER_CONFIRMATION=""
+    _turn=$((_turn + 1))
+    build_spawn_args
+    spawn_executor || true
+    if [ "$rc" -ne 0 ]; then
+      _gate_msg="repair turn $_turn agent exited rc=$rc for ticket $TICKET; verify gate failed"
+      break
+    fi
+    _c2_precheck
+    if [ "$_c2_fail" -eq 1 ]; then break; fi
+  done
+  printf 'verify=fail verify_turns=%s\n' "$_turn" | secret_redact_all >>"$STATE/last-run.txt" || true
+  [ -n "${_gate_msg:-}" ] && echo "opencode-exec: FAIL: $_gate_msg" >&2
+  TASK="$_orig_task"
+  return 1
+}
+
+run_scripted_commit() {
+# Scripted stage/scan/commit/push (G7): non-plan rc==0 lanes: stages/scans/commits/pushes via scripted-commit.sh.
+# 0/10 proceed; 21 credential-blocked: no stash, tree dirty unstaged, exit 1; 22/23/24 -> dirty-finish fallthrough (23 clean post-commit).
+# Wrapper exits with helper code for 22/23/24 when exec rc==0 (nonzero exec rc always wins).
+_credential_blocked=0
+_blocked_ref="BLOCKED-CREDENTIAL"
+_scripted_exit=0
+if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
+  _c2_precheck
+  _verify_blocked=0
+  if [ "$_c2_fail" -eq 0 ]; then
+    run_verify_gate || _verify_blocked=1
+  fi
+  if [ "$_c2_fail" -eq 1 ] || [ "$_verify_blocked" -eq 1 ]; then
     _scripted_exit=24
   else
   _pre_rc=0
@@ -312,10 +322,7 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
         _vr="$(remote_branch_sha "$BRANCH")"; _lh="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
         if [ -n "$_vr" ] && [ "$_vr" = "$_lh" ]; then
           echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh)" >&2
-        else
-          _scripted_exit=23
-          echo "opencode-exec: FAIL: post-push remote SHA '${_vr:-unknown}' != local HEAD '${_lh:-unknown}' on $BRANCH for ticket $TICKET (push guarantee violated); wrapper exit 23 (exec rc 0)" >&2
-        fi ;;
+        else _scripted_exit=23; echo "opencode-exec: FAIL: post-push remote SHA '${_vr:-unknown}' != local HEAD '${_lh:-unknown}' on $BRANCH for ticket $TICKET (push guarantee violated); wrapper exit 23 (exec rc 0)" >&2; fi ;;
       10) ;;
       21)
         _credential_blocked=1
@@ -350,18 +357,14 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
           fi ;;
         10) ;;
         21)
-          _credential_blocked=1
-          _scripted_exit=1
+          _credential_blocked=1; _scripted_exit=1
           echo "opencode-exec: FAIL: credential range scan blocked push of ahead commits for ticket $TICKET on $BRANCH; local commits stay unpushed (no stash); wrapper exit 1 (exec rc 0)" >&2 ;;
-        22)
-          _scripted_exit=22
-          echo "opencode-exec: FAIL: clean-ahead push wrong-branch (exit 22) for ticket $TICKET; wrapper exit 22 (exec rc 0)" >&2 ;;
+        22|24)
+          _scripted_exit="$_sc_rc"
+          echo "opencode-exec: FAIL: clean-ahead push failed (exit $_sc_rc) for ticket $TICKET; wrapper exit $_sc_rc (exec rc 0)" >&2 ;;
         23)
           _scripted_exit=23
           echo "opencode-exec: FAIL: clean-ahead push failed (exit 23) for ticket $TICKET; local commit ${_sc_out:-unknown} on $BRANCH exists, tree clean, restore proceeds; wrapper exit 23 (exec rc 0)" >&2 ;;
-        24)
-          _scripted_exit=24
-          echo "opencode-exec: FAIL: clean-ahead push failed (exit 24) for ticket $TICKET; wrapper exit 24 (exec rc 0)" >&2 ;;
         *)
           echo "opencode-exec: WARN: clean-ahead push failed (exit $_sc_rc) for ticket $TICKET" >&2 ;;
       esac
@@ -399,12 +402,7 @@ if [ "$_dirty_status_rc" -ne 0 ]; then
   echo "opencode-exec: WARN: git status failed (exit $_dirty_status_rc) in $REAL_DIR after run; treating tree as dirty/unknown" >&2
   _restored_dirty="git-status-failed"
 fi
-# E4 dirty finish: stash the leftovers under the ticket ID, ledger the
-# strand, and file an ACTION ticket, so a half-finished run never blocks
-# the repo silently until a human notices a warning. Executor exit code
-# is preserved exactly in every branch below (ledger/ticket/stash
-# failures warn only). The platform-root ATTENTION/RISK-LOG exemption
-# already ran inside dirty_lines, so exempt-only dirt never stashes.
+# E4 dirty finish: stash leftovers, ledger, ACTION ticket (half-finished runs never silently block the repo). Executor rc preserved exactly (failures warn only); platform exempt dirt already filtered by dirty_lines.
 return 0
 }
 
@@ -467,8 +465,7 @@ if [ -n "$_restored_dirty" ]; then
   # E1 recovery (v1 step 2): junk blocks save a 0600 patch + reset clean (ticket failed); credential blocks NEVER patch.
   _patch_ok=0; _patch_file="$STATE/blocked-commit.patch"; _patch_tmp="$STATE/.blocked-commit.patch.tmp"
   if [ "$_credential_blocked" = "1" ] && [ "${_blocked_ref:-}" = "BLOCKED-JUNK-PATH" ]; then
-    # Scan temp BEFORE any patch artifact exists (SHOULD 3): junk gate
-    # fires before content scanners; any hit/unavailable -> credential block.
+    # Scan temp BEFORE any patch artifact exists (SHOULD 3): any hit/unavailable -> credential block.
     if [ "$REAL_DIR" = "$(cd "$ROOT" && pwd -P)" ]; then
       git -C "$REAL_DIR" add -N -A -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
       git -C "$REAL_DIR" diff HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >"$_patch_tmp" 2>/dev/null || true
@@ -479,15 +476,11 @@ if [ -n "$_restored_dirty" ]; then
     _patch_clean=1
     if [ -f "$ROOT/scripts/check-brief-secrets.sh" ]; then
       bash "$ROOT/scripts/check-brief-secrets.sh" <"$_patch_tmp" >/dev/null 2>&1 || _patch_clean=0
-    else
-      _patch_clean=0
-    fi
+    else _patch_clean=0; fi
     _gl="$(command -v gitleaks 2>/dev/null || true)"
     if [ "$_patch_clean" -eq 1 ]; then
       if [ -n "$_gl" ]; then
-        # Version-defensive --no-git (mirrors scripted-commit.sh): without
-        # it, gitleaks treats a plain patch FILE as a directory source,
-        # errors "Not a directory", scans 0 bytes, exits 0 (no-op scan).
+        # Version-defensive --no-git: without it gitleaks errors "Not a directory" on a plain file and scans 0 bytes.
         _gl_help="$("$_gl" detect --help 2>&1 || true)"; _gl_flags=""
         case "$_gl_help" in *"--no-git"*) _gl_flags="$_gl_flags --no-git" ;; esac
         case "$_gl_help" in *"--redact"*) _gl_flags="$_gl_flags --redact" ;; esac
@@ -520,10 +513,7 @@ if [ -n "$_restored_dirty" ]; then
     fi
     if [ "$_patch_ok" -ne 1 ]; then rm -f "$_patch_file" 2>/dev/null || true; fi
   fi
-  # Platform root (same condition as dirty_lines exemption): exempt
-  # ATTENTION.md/RISK-LOG.md stay in the tree untouched, never swept
-  # into the dirty-finish stash; all other dirt (tracked + untracked)
-  # is stashed as before. Non-root behavior unchanged.
+  # Platform root: exempt ATTENTION/RISK-LOG stay untouched, never swept into the stash; other dirt stashed as before.
   if [ "$_patch_ok" -eq 1 ]; then
     _stash_ref="PATCH:$_patch_file"
     _restored_dirty=""
@@ -572,11 +562,7 @@ if [ -z "$_restored_dirty" ] && [ "$_restored_current" != "$RESTORE_BRANCH" ]; t
   git -C "$REAL_DIR" checkout --quiet "$RESTORE_BRANCH" 2>/dev/null || _restore_rc=$?
   if [ "$_restore_rc" -ne 0 ]; then
     echo "opencode-exec: FAIL: could not restore branch $RESTORE_BRANCH in $REAL_DIR (checkout exit $_restore_rc); checkout left on ${_restored_current:-detached HEAD}" >&2
-    # Preserve a nonzero executor rc (restore failure must not mask it);
-    # rc==0 still surfaces the restore failure, or the G7 scripted
-    # outcome (22/23/24 via _scripted_exit; credential-blocked never
-    # reaches restore because the tree stays dirty). The outcomes row
-    # carries this same final rc.
+    # Preserve nonzero executor rc; rc==0 surfaces restore failure or G7 scripted outcome (22/23/24). Outcomes row carries final rc.
     if [ "$rc" -ne 0 ]; then
       _final_rc="$rc"
     elif [ "$_scripted_exit" -ne 0 ]; then

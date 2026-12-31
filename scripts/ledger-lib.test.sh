@@ -232,7 +232,7 @@ done
 chmod +x "$ROOT/scripts/"*.sh
 cp "$HERE/../routing.json" "$ROOT/routing.json"
 cp "$HERE/../opencode/models/build.json" "$ROOT/opencode/models/build.json"
-printf '# WORKSPACE_SLUG=test-workspace\n' >"$ROOT/scripts/workspace.conf"
+printf '# WORKSPACE_SLUG=test-workspace\n# VERIFY_CMD_LROOT=true\n# VERIFY_CMD_PLATFORM=true\n' >"$ROOT/scripts/workspace.conf"
 git init -q --bare "$TMP/lorigin.git"
 git init -q "$ROOT"
 git -C "$ROOT" config user.email "test@example.com"; git -C "$ROOT" config user.name "test"
