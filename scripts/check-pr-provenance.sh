@@ -29,6 +29,12 @@ ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
 . "$ROOT/dispatch-rules.sh"
 # shellcheck disable=SC1091
 . "$ROOT/ledger-lib.sh"
+# pr-gate.sh (prgate_builder_model, C4) beside this file; guarded for
+# copies without it (family then stays footer-derived, see below).
+if ! declare -F prgate_builder_model >/dev/null 2>&1 && [ -f "$ROOT/pr-gate.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/pr-gate.sh" 2>/dev/null || true
+fi
 ROOT_REPO="$(cd "$ROOT/.." && pwd -P)"
 # Gated env hooks (sonnet-audit-2 P2-1): pull in conf-lib's
 # test_hook_allowed when absent (side-effect free; guarded for copies
@@ -330,6 +336,18 @@ check_one() { # <repo> <pr>: print violations, exit 0 clean / 1 violations / 2 i
     BAD=1
   else
     _bf="$(dr_model_family "${BUILDER##* / }")"
+    if ! builder_is_dsh "$BUILDER" && declare -F prgate_builder_model >/dev/null 2>&1; then
+      # C4 interim asymmetry (audit tool): when the dispatch-log
+      # resolver proves a builder model (log row + outcomes head join)
+      # it governs the family here; on no-row/no-join provenance falls
+      # back to the footer. pr-merge is strict (refuses) in that case --
+      # strictness lives at merge time, not in this historical audit.
+      _cpp_head="$(pr_head_sha_of "$repo" "$pr" 2>/dev/null || true)"
+      _cpp_log_model=""
+      if [ -n "$_cpp_head" ] && _cpp_log_model="$(prgate_builder_model "$(dirname "$LOG")" "$TICKET" "$repo" "$ROLE" "$_cpp_head" 2>/dev/null)"; then
+        _bf="$(dr_model_family "$_cpp_log_model")"
+      fi
+    fi
     _rf="$(dr_model_family "${REVIEWER##* / }")"
     if [ -n "$_bf" ] && [ "$_bf" = "$_rf" ]; then
       printf "VIOLATION %s#%s reviewer-same-family: reviewer family '%s' equals builder family '%s'\n" "$repo" "$pr" "$_rf" "$_bf"
