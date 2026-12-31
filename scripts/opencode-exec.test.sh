@@ -1575,7 +1575,7 @@ git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-scripted-24 >/dev/null 2>&1 || true
 
 # (t) A1 session storage: ticket state dir is 0700 after dispatch (the
-# model data/ trio now lives in the role dir, R3: sessions/svc-a__plan/data
+# model data/ trio now lives in the role dir, R3: sessions/svc-a__plan__t-sweep-ok/data
 # for this plan-lane dispatch) and the post-run sweep redacts a planted registered secret in
 # text transcripts/logs in place; sqlite .db files are excluded.
 # Fixtures also cover: nested .md/.jsonl files (redacted in place), a
@@ -1608,7 +1608,7 @@ SWEEP_OUTSIDE="$TMP/outside-target.md" OPENCODE_BIN="$TMP/stub-sweep-ok.sh" OPEN
     bash "$EXEC" --lane plan --ticket t-sweep-ok --dir "$SVC" --task-class planning -- "sweep ok check" >/dev/null 2>"$TMP/sweep-ok.err" || sweep_ok_rc=$?
 if [ "$sweep_ok_rc" -eq 0 ]; then echo "ok: sweep-ok (exit 0)"; PASS=$((PASS+1)); else echo "NOT OK: sweep-ok rc=$sweep_ok_rc stderr:"; cat "$TMP/sweep-ok.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 _sweep_mode="$(stat -c '%a' "$TMP/state/runs/svc-a__t-sweep-ok" 2>/dev/null || true)"
-_sweep_data_mode="$(stat -c '%a' "$TMP/state/sessions/svc-a__plan/data" 2>/dev/null || true)"
+_sweep_data_mode="$(stat -c '%a' "$TMP/state/sessions/svc-a__plan__t-sweep-ok/data" 2>/dev/null || true)"
 if [ "$_sweep_mode" = "700" ] && [ "$_sweep_data_mode" = "700" ]; then echo "ok: ticket-dir-0700-role-data-0700"; PASS=$((PASS+1)); else echo "NOT OK: ticket/role dir modes ticket=[$_sweep_mode] role-data=[$_sweep_data_mode] (want 700/700)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 if grep -qF "[REDACTED]" "$TMP/state/runs/svc-a__t-sweep-ok/transcript.txt" 2>/dev/null \
     && ! grep -qF "sweep-secret-9999" "$TMP/state/runs/svc-a__t-sweep-ok/transcript.txt" 2>/dev/null; then
@@ -1627,13 +1627,13 @@ if grep -qF "sweep-secret-9999" "$TMP/state/runs/svc-a__t-sweep-ok/session.db" 2
 else
   echo "NOT OK: sweep touched excluded .db file"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-if grep -qF "[REDACTED]" "$TMP/state/sessions/svc-a__plan/data/opencode/log/opencode.log" 2>/dev/null \
-    && ! grep -qF "sweep-secret-9999" "$TMP/state/sessions/svc-a__plan/data/opencode/log/opencode.log" 2>/dev/null; then
+if grep -qF "[REDACTED]" "$TMP/state/sessions/svc-a__plan__t-sweep-ok/data/opencode/log/opencode.log" 2>/dev/null \
+    && ! grep -qF "sweep-secret-9999" "$TMP/state/sessions/svc-a__plan__t-sweep-ok/data/opencode/log/opencode.log" 2>/dev/null; then
   echo "ok: sweep-redacts-role-dir-log-in-place"; PASS=$((PASS+1))
 else
-  echo "NOT OK: sweep role-dir log not redacted:"; cat "$TMP/state/sessions/svc-a__plan/data/opencode/log/opencode.log" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: sweep role-dir log not redacted:"; cat "$TMP/state/sessions/svc-a__plan__t-sweep-ok/data/opencode/log/opencode.log" 2>/dev/null || true; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-if grep -qF "sweep-secret-9999" "$TMP/state/sessions/svc-a__plan/data/opencode/log/session.db" 2>/dev/null; then
+if grep -qF "sweep-secret-9999" "$TMP/state/sessions/svc-a__plan__t-sweep-ok/data/opencode/log/session.db" 2>/dev/null; then
   echo "ok: sweep-role-log-dir-excludes-db-files"; PASS=$((PASS+1))
 else
   echo "NOT OK: sweep touched excluded .db file in role log dir"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -1952,7 +1952,7 @@ OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-proxy1 --dir "$SVC" --task-class build -- "p25 proxy gated check" >/dev/null 2>"$TMP/p25-proxy.err" || _cp_rc=$?
 cp "$TMP/p25-conf.bak" "$TMP/scripts/workspace.conf"
 cp "$TMP/p25-auth.bak" "$TMP/auth.json"
-_cp_auth_file="$TMP/state/sessions/svc-a__build/data/opencode/auth.json"
+_cp_auth_file="$TMP/state/sessions/svc-a__build__t-proxy1/data/opencode/auth.json"
 if [ "$_cp_rc" -eq 0 ] \
     && grep -qE "env_config=.*127\.0\.0\.1:[0-9]+/zen/go/v1" "$STUB_LOG" \
     && [ -f "$_cp_auth_file" ] && [ ! -L "$_cp_auth_file" ] \
@@ -2018,12 +2018,12 @@ fi
 # (p25-fix) Proxy OFF (default): build auth.json remains the real symlink.
 : >"$STUB_LOG"
 run_exec "p25-proxy-off" --lane build --ticket t-proxyoff --dir "$SVC" --task-class build -- "p25 proxy off check"
-if [ -L "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" ] \
+if [ -L "$TMP/state/sessions/svc-a__build__t-proxyoff/data/opencode/auth.json" ] \
     && [ ! -e "$TMP/state/runs/svc-a__t-proxyoff/proxy.pid" ] \
     && ! grep -qE 'env_config=.*baseURL' "$STUB_LOG"; then
   echo "ok: p25-proxy-off-auth-symlink"; PASS=$((PASS+1))
 else
-  echo "NOT OK: p25 proxy-off state wrong:"; ls -la "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: p25 proxy-off state wrong:"; ls -la "$TMP/state/sessions/svc-a__build__t-proxyoff/data/opencode/auth.json" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-proxyoff >/dev/null 2>&1 || true
@@ -2099,8 +2099,29 @@ cp "$TMP/auth.json" "$TMP/p26b-auth.bak"
 printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
 printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
 rm -rf "$TMP/.opencode-exec-sessions"
+# (v1s4 F19) Exact self-probe gate: a real sudo setpriv drop to the
+# invoker must round-trip (stricter than `sudo -n true`). Real-privilege
+# sandbox cases SKIP explicitly when unavailable; the stub-probe cases
+# below keep validation coverage without any privilege at all.
+sb_probe_ok() {
+  [ "$(sudo -n setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs /usr/bin/id -u 2>/dev/null)" = "$(id -u)" ]
+}
+# (v1s4 F19) Exact target-uid probe for cross-uid blocks: a real sudo
+# setpriv drop to sabo-exec must print sabo-exec's uid (not just `sudo -n`).
+sb_target_probe_ok() {
+  local _tuid="" _tgid=""
+  _tuid="$(id -u sabo-exec 2>/dev/null)" || return 1
+  _tgid="$(id -g sabo-exec 2>/dev/null)" || return 1
+  [ "$(sudo -n setpriv --reuid="$_tuid" --regid="$_tgid" --clear-groups --no-new-privs /usr/bin/id -u 2>/dev/null)" = "$_tuid" ]
+}
 # (p26b-fix) Runtime-root access gate: mode 000 root (no traversable/
 # writable access for the invoker) -> die64 naming group activation.
+# F19: at uid 0 root bypasses chmod 000 ([ -x ]/[ -w ] stay true), so the
+# no-access premise is false there -> explicit SKIP (missing-root below
+# still covers the die64 branch itself).
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: p26b-runtime-root-no-access-die64 (uid 0 bypasses chmod 000; stub missing-root case covers die64 branch)"
+elif sb_probe_ok; then
 cp "$TMP/scripts/workspace.conf" "$TMP/p26b2-conf.bak"
 cp "$TMP/auth.json" "$TMP/p26b2-auth.bak"
 printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
@@ -2123,10 +2144,80 @@ if [ "$_sb_rc" -eq 64 ] && grep -qF "sg sabo-exec" "$TMP/p26b-sbxacc.err" && [ !
 else
   echo "NOT OK: p26b runtime-access rc=$_sb_rc (want 64) err:"; cat "$TMP/p26b-sbxacc.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+else
+  echo "SKIP: p26b-runtime-root-no-access-die64 (sudo setpriv self-probe unavailable)"
+fi
+# (v1s4 F19) Stub-probe validation coverage (no real privilege): fake
+# sudo (strip -n, exec through PATH) + fake setpriv (print --reuid, or
+# fail under FAKE_SETPRIV_FAIL=1) drive validate_sandbox_user's probe
+# deterministically in any environment, root or not.
+mkdir -p "$TMP/fakebin-sbprobe"
+printf '#!/usr/bin/env bash\n[ "${1:-}" = "-n" ] && shift\nexec "$@"\n' >"$TMP/fakebin-sbprobe/sudo"
+printf '#!/usr/bin/env bash\n[ "${FAKE_SETPRIV_FAIL:-0}" = "1" ] && exit 1\nfor _a in "$@"; do case "$_a" in --reuid=*) printf "%%s\n" "${_a#--reuid=}" ;; esac; done\nexit 0\n' >"$TMP/fakebin-sbprobe/setpriv"
+chmod +x "$TMP/fakebin-sbprobe/sudo" "$TMP/fakebin-sbprobe/setpriv"
+cp "$TMP/scripts/workspace.conf" "$TMP/v1s4sb-conf.bak"
+cp "$TMP/auth.json" "$TMP/v1s4sb-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
+mkdir -p "$TMP/.opencode-exec-sessions"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbprobefail >/dev/null 2>&1 || true
+: >"$STUB_LOG"; _sb_rc=0
+FAKE_SETPRIV_FAIL=1 env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-sbprobefail --dir "$SVC" --task-class build -- "v1s4 stub probe fail" >/dev/null 2>"$TMP/v1s4-sbprobefail.err" || _sb_rc=$?
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbprobefail >/dev/null 2>&1 || true
+if [ "$_sb_rc" -eq 64 ] && grep -qF "cannot verify sudo setpriv drop" "$TMP/v1s4-sbprobefail.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: v1s4-stub-probe-failure-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 stub probe-fail rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobefail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+printf '# EXEC_RUNTIME_ROOT=%s/no-such-rt\n' "$TMP" >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbprobemiss >/dev/null 2>&1 || true
+: >"$STUB_LOG"; _sb_rc=0
+env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-sbprobemiss --dir "$SVC" --task-class build -- "v1s4 stub probe ok missing root" >/dev/null 2>"$TMP/v1s4-sbprobemiss.err" || _sb_rc=$?
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbprobemiss >/dev/null 2>&1 || true
+if [ "$_sb_rc" -eq 64 ] && grep -qF "does not exist" "$TMP/v1s4-sbprobemiss.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: v1s4-stub-probe-ok-missing-runtime-root-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 stub probe-ok/missing-root rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobemiss.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# F19: uid 0 bypasses chmod 000, so skip the no-access dispatch at root;
+# the missing-root case immediately above already covers this die64 branch.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: v1s4-stub-probe-ok-noaccess-runtime-root-die64 (uid 0 bypasses chmod 000; stub missing-root case above covers die64 branch)"
+  _sb_rc=0
+else
+  mkdir -p "$TMP/rt-noacc"; chmod 000 "$TMP/rt-noacc"
+  printf '# EXEC_RUNTIME_ROOT=%s\n' "$TMP/rt-noacc" >>"$TMP/scripts/workspace.conf"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-sbprobenoacc >/dev/null 2>&1 || true
+  : >"$STUB_LOG"; _sb_rc=0
+  env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+      bash "$EXEC" --lane build --ticket t-sbprobenoacc --dir "$SVC" --task-class build -- "v1s4 stub probe ok noaccess root" >/dev/null 2>"$TMP/v1s4-sbprobenoacc.err" || _sb_rc=$?
+  chmod 700 "$TMP/rt-noacc" 2>/dev/null || true
+fi
+rm -rf "$TMP/rt-noacc" "$TMP/fakebin-sbprobe"
+cp "$TMP/v1s4sb-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/v1s4sb-auth.bak" "$TMP/auth.json"
+rm -f "$TMP/v1s4sb-conf.bak" "$TMP/v1s4sb-auth.bak"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-sbprobenoacc >/dev/null 2>&1 || true
+rm -rf "$TMP/.opencode-exec-sessions"
+if [ "$(id -u)" -eq 0 ]; then
+  : # SKIP line already emitted above (no PASS/FAIL)
+elif [ "$_sb_rc" -eq 64 ] && grep -qF "not traversable" "$TMP/v1s4-sbprobenoacc.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: v1s4-stub-probe-ok-noaccess-runtime-root-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 stub probe-ok/noaccess rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobenoacc.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
 # (p26b-fix) Cross-uid layout (BEST-EFFORT GATED): runs only when the
 # sabo-exec user exists, passwordless sudo works, and sg is available;
 # otherwise an explicit skip line (no PASS/FAIL increment).
-if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/dev/null 2>&1; then
+if id sabo-exec >/dev/null 2>&1 && sb_target_probe_ok && command -v sg >/dev/null 2>&1; then
   _sb_uid="$(id -u sabo-exec)"; _sb_gid="$(id -g sabo-exec)"
   _xrt="$TMP/rt-cross"
   chmod 755 "$TMP" # mktemp dirs are 0700: the dropped uid must traverse to reach the stub
@@ -2147,9 +2238,9 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   if command -v nft >/dev/null 2>&1 && sudo -n nft list table inet sabo_egress >/dev/null 2>&1; then _egress_present=1; fi
   _sb_rc=0
   sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-hostile.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
-  _xlog="$_xrt/sessions/svc-a__build/data/stub-sandbox.log"
-  _xauth="$_xrt/sessions/svc-a__build/data/opencode/auth.json"
-  _xlogdir="$_xrt/sessions/svc-a__build/data/opencode/log"
+  _xlog="$_xrt/sessions/svc-a__build__t-sbxcross/data/stub-sandbox.log"
+  _xauth="$_xrt/sessions/svc-a__build__t-sbxcross/data/opencode/auth.json"
+  _xlogdir="$_xrt/sessions/svc-a__build__t-sbxcross/data/opencode/log"
   _xmode="$(sudo -n stat -c %a "$_xlogdir" 2>/dev/null || true)"
   _xsweep=""
   sg sabo-exec -c "touch $_xlogdir/.sweep-test && rm -f $_xlogdir/.sweep-test" 2>/dev/null && _xsweep="yes"
@@ -2179,12 +2270,12 @@ if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/d
   git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
   sudo -n rm -rf "$_xrt" 2>/dev/null || rm -rf "$_xrt" 2>/dev/null || true
 else
-  echo "SKIP: p26b-cross-uid-layout (id=$(id sabo-exec >/dev/null 2>&1 && echo ok || echo no) sudo=$(sudo -n true 2>/dev/null && echo ok || echo no) sg=$(command -v sg >/dev/null 2>&1 && echo ok || echo no))"
+  echo "SKIP: p26b-cross-uid-layout (id=$(id sabo-exec >/dev/null 2>&1 && echo ok || echo no) target-probe=$(sb_target_probe_ok && echo ok || echo no) sg=$(command -v sg >/dev/null 2>&1 && echo ok || echo no))"
 fi
 # (v1-s3-fix) Proxy restart per repair, same-uid variant (no sabo-exec
 # user needed): sandbox user = invoker, flag unset -> drop prefix is
 # plain setpriv; repair spawn must find a LIVE proxy port (restarted).
-if sudo -n true 2>/dev/null; then
+if sb_probe_ok; then
   cat >"$TMP/stub-proxycheck-su.sh" <<'EOF'
 #!/usr/bin/env bash
 _log="$XDG_DATA_HOME/stub-proxycheck.log"
@@ -2215,7 +2306,7 @@ EOF
   _sb_rc=0
   env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-proxycheck-su.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
       bash "$EXEC" --lane build --ticket t-v3proxy2 --dir "$SVC" --task-class build -- "v1s3fix proxy repair same-uid" >/dev/null 2>"$TMP/v1s3-psu.err" || _sb_rc=$?
-  _pxlog2="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build/data/stub-proxycheck.log" 2>/dev/null || true)"
+  _pxlog2="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v3proxy2/data/stub-proxycheck.log" 2>/dev/null || true)"
   if [ "$_sb_rc" -eq 0 ] && printf '%s' "$_pxlog2" | grep -qF "spawn-repair" \
       && printf '%s' "$_pxlog2" | grep -qE 'proxy_code=[0-9]{3}' && ! printf '%s' "$_pxlog2" | grep -qF "proxy_code=000" \
       && grep -qF "verify=pass verify_turns=1" "$TMP/state/runs/svc-a__t-v3proxy2/last-run.txt"; then
@@ -2229,7 +2320,7 @@ EOF
   git -C "$SVC" branch -D opencode/t-v3proxy2 >/dev/null 2>&1 || true
   rm -rf "$TMP/.opencode-exec-sessions" "$SVC/fixed.txt" "$SVC/work.txt"
 else
-  echo "SKIP: v1s3-proxy-repair-sameuid (passwordless sudo unavailable)"
+  echo "SKIP: v1s3-proxy-repair-sameuid (sudo setpriv self-probe unavailable)"
 fi
 # (p27) Egress validation: =1 without sandbox user -> die64 naming both
 # keys; =1 + sandbox + rule absent (tool stubs rc1) -> die64 naming
@@ -2251,6 +2342,7 @@ fi
 cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
+if sb_probe_ok; then
 mkdir -p "$TMP/fakebin-egress" "$TMP/.opencode-exec-sessions"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/iptables"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/nft"
@@ -2269,9 +2361,13 @@ if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-egr2
 else
   echo "NOT OK: p27 egress-absent rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+else
+  echo "SKIP: p27-egress-rule-absent-die64 (sudo setpriv self-probe unavailable)"
+fi
 # (p27-fix) Split-rule presence must fail closed: uid RETURN/accept line +
 # other-uid DROP/drop line do NOT satisfy same-line presence (both
 # mechanisms; sandbox=self, proxy+egress on, flag unset, stub never runs).
+if sb_probe_ok; then
 mkdir -p "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
 printf '#!/usr/bin/env bash\ncase "${1:-}" in\n  -C) exit 0 ;;\n  -S) printf "%%s\n" "-N SABO-EGRESS" "-A SABO-EGRESS -m owner --uid-owner %s -j RETURN" "-A SABO-EGRESS -m owner --uid-owner 999 -j DROP" ;;\n  *) exit 1 ;;\nesac\n' "$(id -u)" >"$TMP/fakebin-split-ipt/iptables"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-split-ipt/nft"
@@ -2299,6 +2395,10 @@ for _splitbin in fakebin-split-ipt fakebin-split-nft; do
 done
 cp "$TMP/p27s-auth.bak" "$TMP/auth.json"
 rm -rf "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
+else
+  echo "SKIP: p27-split-rule-fakebin-split-ipt-die64 (sudo setpriv self-probe unavailable)"
+  echo "SKIP: p27-split-rule-fakebin-split-nft-die64 (sudo setpriv self-probe unavailable)"
+fi
 svc_clean_ticket() { # <ticket>: back to main, drop local ticket branch
   git -C "$SVC" checkout -q main 2>/dev/null || true
   git -C "$SVC" branch -D "opencode/$1" >/dev/null 2>&1 || true
@@ -2528,8 +2628,15 @@ OPENCODE_BIN="$TMP/stub-commit-pushfail.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" 
     bash "$EXEC" --lane build --ticket t-noglpush --dir "$SVC" --task-class build -- "v1s2fix nogl run1 push fails" >/dev/null 2>"$TMP/v1s2-ngp1.err" || _sb_rc=$?
 _ngp_first="$_sb_rc"
 mv "$TMP/github/org/svc-a.git.away" "$TMP/github/org/svc-a.git" 2>/dev/null || true
+# (v1s4 F19) Curated symlink-only PATH: gitleaks genuinely absent even if
+# /usr/bin carries a real one (scripted-commit.test.sh nogl-bin pattern).
+mkdir -p "$TMP/noglbin"
+for _tool in bash sh env git awk sed grep cat chmod mkdir rm mv cp ln date mktemp sort head tail tr wc cut dirname basename readlink sleep timeout flock python3 sha256sum ls id stat du find xargs gzip openssl curl jq getent nproc which od hexdump nohup tee base64 cmp diff md5sum realpath; do
+  _src="$(command -v "$_tool" 2>/dev/null || true)"
+  [ -n "$_src" ] && ln -sf "$_src" "$TMP/noglbin/$_tool" 2>/dev/null || true
+done
 : >"$STUB_LOG"; _sb_rc=0
-PATH="$TMP/noglbin:/usr/bin:/bin" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+PATH="$TMP/noglbin" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-noglpush --dir "$SVC" --task-class build -- "v1s2fix nogl run2 clean-ahead" >/dev/null 2>"$TMP/v1s2-ngp2.err" || _sb_rc=$?
 _ngp_mid_rc="$_sb_rc"
 _ngp_tip1="$(git --git-dir="$TMP/github/org/svc-a.git" rev-parse --verify -q refs/heads/opencode/t-noglpush 2>/dev/null || true)"
@@ -2699,7 +2806,7 @@ rm -f "$SVC/fixed.txt" "$SVC/work.txt"
 # (v1-s3-fix) Proxy restart per repair turn (cross-uid gated, same gate as
 # p26b-cross-uid): repair stub curls the proxy baseURL from its env config
 # and must get a live HTTP response (proxy restarted after first spawn stop).
-if id sabo-exec >/dev/null 2>&1 && sudo -n true 2>/dev/null && command -v sg >/dev/null 2>&1; then
+if id sabo-exec >/dev/null 2>&1 && sb_target_probe_ok && command -v sg >/dev/null 2>&1; then
   cat >"$TMP/stub-proxycheck.sh" <<'EOF'
 #!/usr/bin/env bash
 _log="$XDG_DATA_HOME/stub-proxycheck.log"
@@ -2733,7 +2840,7 @@ EOF
   git -C "$SVC" branch -D opencode/t-v3proxy >/dev/null 2>&1 || true
   : >"$STUB_LOG"; _sb_rc=0
   sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-proxycheck.sh OPENCODE_AUTH_FILE=$TMP/auth.json bash $EXEC --lane build --ticket t-v3proxy --dir $SVC --task-class build -- 'v1s3fix proxy repair check'" >/dev/null 2>"$TMP/v1s3-proxy.err" || _sb_rc=$?
-  _pxlog="$(sudo -n cat "$_xrt2/sessions/svc-a__build/data/stub-proxycheck.log" 2>/dev/null || true)"
+  _pxlog="$(sudo -n cat "$_xrt2/sessions/svc-a__build__t-v3proxy/data/stub-proxycheck.log" 2>/dev/null || true)"
   if [ "$_sb_rc" -eq 0 ] && printf '%s' "$_pxlog" | grep -qF "spawn-repair" \
       && printf '%s' "$_pxlog" | grep -qE 'proxy_code=[0-9]{3}' && ! printf '%s' "$_pxlog" | grep -qF "proxy_code=000" \
       && grep -qF "verify=pass verify_turns=1" "$TMP/state/runs/svc-a__t-v3proxy/last-run.txt"; then
@@ -2749,8 +2856,237 @@ EOF
   sudo -n rm -rf "$_xrt2" 2>/dev/null || rm -rf "$_xrt2" 2>/dev/null || true
   rm -f "$TMP/stub-proxycheck.sh"
 else
-  echo "SKIP: v1s3-proxy-repair (sabo-exec user / passwordless sudo / sg unavailable)"
+  echo "SKIP: v1s3-proxy-repair (sabo-exec user / target-uid setpriv probe / sg unavailable)"
 fi
+# (v1s4 PF2a) Orphan kill: stub leaves one tagged (ambient SABO_RUN_ID)
+# and one untagged background sleep; finalize must kill only the tagged.
+cat >"$TMP/stub-v4orphan.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'spawn-initial\n' >>"${STUB_LOG:?missing STUB_LOG}"
+sleep 30 >/dev/null 2>&1 &
+printf 'tagged_pid=%s\n' "$!" >>"${STUB_LOG}"
+env -u SABO_RUN_ID sleep 30 >/dev/null 2>&1 &
+printf 'untagged_pid=%s\n' "$!" >>"${STUB_LOG}"
+printf 'run_id=%s\n' "${SABO_RUN_ID:-ABSENT}" >>"${STUB_LOG}"
+printf 'work\n' >work.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-v4orphan.sh"
+svc_clean_ticket t-v4orphan
+rm -f "$SVC/work.txt"
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-v4orphan.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v4orphan --dir "$SVC" --task-class build -- "v1s4 orphan kill check" >/dev/null 2>"$TMP/v1s4-orphan.err" || _sb_rc=$?
+_tagged_pid="$(awk -F= '/^tagged_pid=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+_untagged_pid="$(awk -F= '/^untagged_pid=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+for _try in 1 2 3 4 5 6 7 8 9 10; do [ -n "$_tagged_pid" ] && ! kill -0 "$_tagged_pid" 2>/dev/null && break; sleep 0.2; done
+if [ "$_sb_rc" -eq 0 ] && [ -n "$_tagged_pid" ] && [ -n "$_untagged_pid" ] \
+    && grep -qE '^run_id=t-v4orphan-[0-9]+-[0-9]+$' "$STUB_LOG" \
+    && ! kill -0 "$_tagged_pid" 2>/dev/null && kill -0 "$_untagged_pid" 2>/dev/null; then
+  echo "ok: v1s4-orphan-kill-tagged-only"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 orphan rc=$_sb_rc tagged=$_tagged_pid untagged=$_untagged_pid err:"; cat "$TMP/v1s4-orphan.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+[ -n "$_untagged_pid" ] && kill "$_untagged_pid" 2>/dev/null || true
+rm -f "$TMP/stub-v4orphan.sh"
+svc_clean_ticket t-v4orphan
+rm -f "$SVC/work.txt"
+# (v1s4 PF2a early kill) Primary kill runs right after spawn, before
+# verify/commit: a tagged sleeper due to write a marker 1s after spawn
+# must be dead before the 2s verify gate, so the marker never lands in
+# the worktree nor in the committed branch; dispatch still proceeds.
+cat >"$TMP/stub-v4orphan-early.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'spawn-initial\n' >>"${STUB_LOG:?missing STUB_LOG}"
+python3 -c 'import time; time.sleep(1); open("orphan-marker.txt","w").write("late\n")' >/dev/null 2>&1 &
+printf 'early_pid=%s\n' "$!" >>"${STUB_LOG}"
+printf 'work\n' >work.txt
+exit 0
+EOF
+chmod +x "$TMP/stub-v4orphan-early.sh"
+cp "$TMP/scripts/workspace.conf" "$TMP/v4early-conf.bak"
+printf '# VERIFY_CMD_SVC_A=sh -c "sleep 2; test -f work.txt"\n' >>"$TMP/scripts/workspace.conf"
+svc_clean_ticket t-v4early
+rm -f "$SVC/work.txt" "$SVC/orphan-marker.txt"
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-v4orphan-early.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v4early --dir "$SVC" --task-class build -- "v1s4 orphan early kill check" >/dev/null 2>"$TMP/v1s4-early.err" || _sb_rc=$?
+_early_pid="$(awk -F= '/^early_pid=/{print $2}' "$STUB_LOG" 2>/dev/null | tail -n 1)"
+if [ "$_sb_rc" -eq 0 ] && [ -n "$_early_pid" ] && ! kill -0 "$_early_pid" 2>/dev/null \
+    && [ ! -e "$SVC/orphan-marker.txt" ] \
+    && git --git-dir="$TMP/github/org/svc-a.git" show "opencode/t-v4early:work.txt" 2>/dev/null | grep -qF "work" \
+    && ! git --git-dir="$TMP/github/org/svc-a.git" cat-file -e "opencode/t-v4early:orphan-marker.txt" 2>/dev/null; then
+  echo "ok: v1s4-orphan-kill-early-after-spawn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 early rc=$_sb_rc pid=$_early_pid marker=$([ -e "$SVC/orphan-marker.txt" ] && echo yes || echo no) err:"; cat "$TMP/v1s4-early.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -n "$_early_pid" ]; then kill "$_early_pid" 2>/dev/null || true; fi
+cp "$TMP/v4early-conf.bak" "$TMP/scripts/workspace.conf"; rm -f "$TMP/v4early-conf.bak" "$TMP/stub-v4orphan-early.sh"
+svc_clean_ticket t-v4early
+git -C "$SVC" push -q origin --delete opencode/t-v4early >/dev/null 2>&1 || true
+rm -f "$SVC/work.txt" "$SVC/orphan-marker.txt"
+# (v1s4 PF2a sandbox) SABO_RUN_ID rides the env -i allowlist (same-uid drop).
+if sb_probe_ok; then
+  cat >"$TMP/stub-v4orphan-sbx.sh" <<'EOF'
+#!/usr/bin/env bash
+_log="$XDG_DATA_HOME/stub-v4orphan-sbx.log"
+printf 'run_id=%s\n' "${SABO_RUN_ID:-ABSENT}" >>"$_log"
+sleep 30 >/dev/null 2>&1 &
+printf 'tagged_pid=%s\n' "$!" >>"$_log"
+printf 'work\n' >work.txt
+exit 0
+EOF
+  chmod +x "$TMP/stub-v4orphan-sbx.sh"
+  cp "$TMP/scripts/workspace.conf" "$TMP/v1s4ob-conf.bak"
+  cp "$TMP/auth.json" "$TMP/v1s4ob-auth.bak"
+  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+  mkdir -p "$TMP/.opencode-exec-sessions"
+  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
+  svc_clean_ticket t-v4orphansbx
+  rm -f "$SVC/work.txt"
+  _sb_rc=0
+  env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-v4orphan-sbx.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+      bash "$EXEC" --lane build --ticket t-v4orphansbx --dir "$SVC" --task-class build -- "v1s4 sandbox orphan check" >/dev/null 2>"$TMP/v1s4-ob.err" || _sb_rc=$?
+  _oblog="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4orphansbx/data/stub-v4orphan-sbx.log" 2>/dev/null || true)"
+  _ob_pid="$(printf '%s\n' "$_oblog" | awk -F= '/^tagged_pid=/{print $2}' | tail -n 1)"
+  for _try in 1 2 3 4 5 6 7 8 9 10; do [ -n "$_ob_pid" ] && ! kill -0 "$_ob_pid" 2>/dev/null && break; sleep 0.2; done
+  if [ "$_sb_rc" -eq 0 ] && printf '%s\n' "$_oblog" | grep -qE '^run_id=t-v4orphansbx-[0-9]+-[0-9]+$' \
+      && [ -n "$_ob_pid" ] && ! kill -0 "$_ob_pid" 2>/dev/null; then
+    echo "ok: v1s4-orphan-kill-sandbox-allowlist-tag"; PASS=$((PASS+1))
+  else
+    echo "NOT OK: v1s4 sandbox orphan rc=$_sb_rc log:[$_oblog] err:"; cat "$TMP/v1s4-ob.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  fi
+  [ -n "$_ob_pid" ] && kill "$_ob_pid" 2>/dev/null || true
+  cp "$TMP/v1s4ob-conf.bak" "$TMP/scripts/workspace.conf"
+  cp "$TMP/v1s4ob-auth.bak" "$TMP/auth.json"
+  rm -f "$TMP/stub-v4orphan-sbx.sh" "$TMP/v1s4ob-conf.bak" "$TMP/v1s4ob-auth.bak"
+  git -C "$SVC" checkout -q main 2>/dev/null || true
+  git -C "$SVC" branch -D opencode/t-v4orphansbx >/dev/null 2>&1 || true
+  rm -rf "$TMP/.opencode-exec-sessions" "$SVC/work.txt"
+else
+  echo "SKIP: v1s4-orphan-kill-sandbox-allowlist-tag (sudo setpriv self-probe unavailable)"
+fi
+# (v1s4 PF2a regression) Ancestor+self carrying the tag survive cleanup:
+# unit fixture sources sabo_kill_run_orphans in an inner shell whose
+# parent (ancestor script) and itself both carry SABO_RUN_ID; scan must
+# skip the $$-ancestor chain, kill an unrelated tagged sleeper only.
+cat >"$TMP/v4anc-inner.sh" <<'EOF'
+#!/usr/bin/env bash
+. "$V4_OUTCOME"
+printf 'self_pid=%s\n' "$$" >>"$V4_LOG"
+sabo_kill_run_orphans 2>>"$V4_ERR"
+printf 'self_survived=1\n' >>"$V4_LOG"
+EOF
+cat >"$TMP/v4anc-ancestor.sh" <<'EOF'
+#!/usr/bin/env bash
+export SABO_RUN_ID="v4anc-tag"
+printf 'anc_pid=%s\n' "$$" >>"$V4_LOG"
+bash "$V4_INNER"
+printf 'anc_survived=1\n' >>"$V4_LOG"
+exec sleep 30
+EOF
+SABO_RUN_ID=v4anc-tag sleep 30 >/dev/null 2>&1 & _anc_tagged=$!
+env -u SABO_RUN_ID sleep 30 >/dev/null 2>&1 & _anc_untagged=$!
+: >"$TMP/v4anc.log"; : >"$TMP/v4anc.err"
+V4_OUTCOME="$TMP/scripts/exec-outcome.sh" V4_LOG="$TMP/v4anc.log" V4_ERR="$TMP/v4anc.err" V4_INNER="$TMP/v4anc-inner.sh" \
+  bash "$TMP/v4anc-ancestor.sh" >/dev/null 2>&1 & _anc_bg=$!
+for _try in $(seq 1 25); do grep -qF "anc_survived=1" "$TMP/v4anc.log" 2>/dev/null && break; sleep 0.2; done
+for _try in $(seq 1 10); do ! kill -0 "$_anc_tagged" 2>/dev/null && break; sleep 0.2; done
+_anc_pid="$(awk -F= '/^anc_pid=/{print $2}' "$TMP/v4anc.log" 2>/dev/null | tail -n 1)"
+if grep -qF "anc_survived=1" "$TMP/v4anc.log" && grep -qF "self_survived=1" "$TMP/v4anc.log" \
+    && [ -n "$_anc_pid" ] && kill -0 "$_anc_pid" 2>/dev/null \
+    && ! kill -0 "$_anc_tagged" 2>/dev/null && kill -0 "$_anc_untagged" 2>/dev/null; then
+  echo "ok: v1s4-orphan-kill-ancestor-self-survive"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 ancestor anc=$_anc_pid tagged=$_anc_tagged untagged=$_anc_untagged log:"; cat "$TMP/v4anc.log" "$TMP/v4anc.err" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+if [ -n "${_anc_pid:-}" ]; then kill "$_anc_pid" 2>/dev/null || true; fi
+kill "$_anc_bg" "$_anc_untagged" 2>/dev/null || true
+rm -f "$TMP/v4anc-inner.sh" "$TMP/v4anc-ancestor.sh" "$TMP/v4anc.log" "$TMP/v4anc.err"
+# (v1s4 PF2a regression) Cleanup failure is WARN-only: stubbed kill()
+# fails TERM/KILL delivery (delegates -0); sabo_kill_run_orphans must
+# WARN, return rc0, and leave tagged+untagged sleepers untouched here.
+cat >"$TMP/v4killfail-inner.sh" <<'EOF'
+#!/usr/bin/env bash
+. "$V4_OUTCOME"
+kill() { case "${1:-}" in -TERM|-KILL) return 1 ;; esac; builtin kill "$@"; }
+sabo_kill_run_orphans
+printf 'kill_rc=%s\n' "$?" >>"$V4_LOG"
+EOF
+SABO_RUN_ID=v4killfail-tag sleep 30 >/dev/null 2>&1 & _kf_tagged=$!
+env -u SABO_RUN_ID sleep 30 >/dev/null 2>&1 & _kf_untagged=$!
+: >"$TMP/v4killfail.log"; : >"$TMP/v4killfail.err"; _kf_rc=0
+SABO_RUN_ID=v4killfail-tag V4_OUTCOME="$TMP/scripts/exec-outcome.sh" V4_LOG="$TMP/v4killfail.log" \
+  bash "$TMP/v4killfail-inner.sh" >/dev/null 2>"$TMP/v4killfail.err" || _kf_rc=$?
+if [ "$_kf_rc" -eq 0 ] && grep -qF "kill_rc=0" "$TMP/v4killfail.log" && grep -qF "WARN" "$TMP/v4killfail.err" \
+    && kill -0 "$_kf_tagged" 2>/dev/null && kill -0 "$_kf_untagged" 2>/dev/null; then
+  echo "ok: v1s4-orphan-kill-failure-warn-only"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 killfail rc=$_kf_rc tagged=$_kf_tagged untagged=$_kf_untagged log:"; cat "$TMP/v4killfail.log" 2>/dev/null; echo "err:"; cat "$TMP/v4killfail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+kill "$_kf_tagged" "$_kf_untagged" 2>/dev/null || true
+rm -f "$TMP/v4killfail-inner.sh" "$TMP/v4killfail.log" "$TMP/v4killfail.err"
+# (v1s4 PF2b) Session GC: >7d dirs reaped on finalize (STATE_ROOT +
+# EXEC_RUNTIME_ROOT sessions/review-sessions), fresh + current survive,
+# symlinked dir never followed.
+mkdir -p "$TMP/state/sessions/svc-a__build__t-v4old" "$TMP/state/sessions/svc-a__build__t-v4fresh" \
+  "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" \
+  "$TMP/real-old-target"
+printf 'old\n' >"$TMP/state/sessions/svc-a__build__t-v4old/data-marker"
+printf 'target\n' >"$TMP/real-old-target/keep.txt"
+ln -sfn "$TMP/real-old-target" "$TMP/state/sessions/v4link-old"
+touch -d '8 days ago' "$TMP/state/sessions/svc-a__build__t-v4old/data-marker" "$TMP/state/sessions/svc-a__build__t-v4old" "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" "$TMP/real-old-target"
+svc_clean_ticket t-v4gc
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v4gc --dir "$SVC" --task-class build -- "v1s4 session gc check" >/dev/null 2>"$TMP/v1s4-gc.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] \
+    && [ ! -e "$TMP/state/sessions/svc-a__build__t-v4old" ] \
+    && [ ! -e "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" ] \
+    && [ ! -e "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" ] \
+    && [ -d "$TMP/state/sessions/svc-a__build__t-v4fresh" ] \
+    && [ -d "$TMP/state/sessions/svc-a__build__t-v4gc" ] \
+    && [ -L "$TMP/state/sessions/v4link-old" ] && [ -f "$TMP/real-old-target/keep.txt" ]; then
+  echo "ok: v1s4-session-gc-reaps-old-keeps-fresh-current-symlink"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 gc rc=$_sb_rc err:"; cat "$TMP/v1s4-gc.err"; ls -la "$TMP/state/sessions/" "$TMP/state/review-sessions/" 2>/dev/null | head -20; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$TMP/state/sessions/svc-a__build__t-v4fresh" "$TMP/state/sessions/v4link-old" "$TMP/real-old-target" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt"
+svc_clean_ticket t-v4gc
+# (v1s4 PF2b regression) GC last-use: a dir whose TOP mtime is 8d old but
+# whose nested file is fresh survives GC (newest-inside wins over top);
+# a later dispatch of an unrelated ticket triggers the GC.
+mkdir -p "$TMP/state/sessions/svc-a__build__t-v4nested"
+printf 'fresh\n' >"$TMP/state/sessions/svc-a__build__t-v4nested/data-marker"
+touch -d '8 days ago' "$TMP/state/sessions/svc-a__build__t-v4nested"
+svc_clean_ticket t-v4gcnest
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v4gcnest --dir "$SVC" --task-class build -- "v1s4 gc nested fresh check" >/dev/null 2>"$TMP/v1s4-gcnest.err" || _sb_rc=$?
+if [ "$_sb_rc" -eq 0 ] && [ -f "$TMP/state/sessions/svc-a__build__t-v4nested/data-marker" ]; then
+  echo "ok: v1s4-session-gc-nested-fresh-survives"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 gc-nested rc=$_sb_rc err:"; cat "$TMP/v1s4-gcnest.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$TMP/state/sessions/svc-a__build__t-v4nested"
+svc_clean_ticket t-v4gcnest
+# (v1s4 PF2b regression) Dispatch-refresh: setup_run_state touches the
+# ticket's top session dir, so re-dispatching a ticket whose top mtime
+# was backdated 8d refreshes it (top mtime fresh) and GC spares it.
+mkdir -p "$TMP/state/sessions/svc-a__build__t-v4refresh"
+touch -d '8 days ago' "$TMP/state/sessions/svc-a__build__t-v4refresh"
+svc_clean_ticket t-v4refresh
+: >"$STUB_LOG"; _sb_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-v4refresh --dir "$SVC" --task-class build -- "v1s4 gc dispatch refresh check" >/dev/null 2>"$TMP/v1s4-gcrefresh.err" || _sb_rc=$?
+_refresh_age=$(( $(date +%s) - $(stat -c %Y "$TMP/state/sessions/svc-a__build__t-v4refresh" 2>/dev/null || printf '0') ))
+if [ "$_sb_rc" -eq 0 ] && [ -d "$TMP/state/sessions/svc-a__build__t-v4refresh" ] && [ "$_refresh_age" -lt 3600 ]; then
+  echo "ok: v1s4-session-gc-dispatch-refresh-touch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: v1s4 gc-refresh rc=$_sb_rc age=$_refresh_age err:"; cat "$TMP/v1s4-gcrefresh.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+rm -rf "$TMP/state/sessions/svc-a__build__t-v4refresh"
+svc_clean_ticket t-v4refresh
 # (v1-s3) Verify gate: fail-first-then-pass via same-session repair turn.
 cat >"$TMP/stub-verify-flaky.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -2935,7 +3271,7 @@ rm -f "$SVC/work.txt"
 # fails, initial stub removes scripts/model-proxy.py -> repair restart
 # must fail return-based into gate-blocked rc24 (outcome row rc24,
 # checkout restored to base, no .verify-raw.* left, repair never ran).
-if sudo -n true 2>/dev/null; then
+if sb_probe_ok; then
   cat >"$TMP/stub-v3proxybroken.sh" <<'EOF'
 #!/usr/bin/env bash
 _log="$XDG_DATA_HOME/stub-v3proxybroken.log"
@@ -2966,7 +3302,7 @@ EOF
   env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-v3proxybroken.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
       bash "$EXEC" --lane build --ticket t-v3proxybroken --dir "$SVC" --task-class build -- "v1s3fix proxy broken repair check" >/dev/null 2>"$TMP/v1s3-pb.err" || _sb_rc=$?
   _pb_row_rc="$(awk -F'\t' -v t="t-v3proxybroken" '$3==t {r=$6} END {print r}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
-  _pblog="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build/data/stub-v3proxybroken.log" 2>/dev/null || true)"
+  _pblog="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v3proxybroken/data/stub-v3proxybroken.log" 2>/dev/null || true)"
   if [ "$_sb_rc" -eq 24 ] && [ "$_pb_row_rc" = "24" ] \
       && [ "$(git -C "$SVC" branch --show-current)" = "main" ] \
       && [ -z "$(ls "$TMP/state/runs/svc-a__t-v3proxybroken"/.verify-raw.* 2>/dev/null)" ] \
@@ -2985,7 +3321,7 @@ EOF
   git -C "$SVC" branch -D opencode/t-v3proxybroken >/dev/null 2>&1 || true
   rm -rf "$TMP/.opencode-exec-sessions" "$SVC/fixed.txt" "$SVC/work.txt"
 else
-  echo "SKIP: v1s3-repair-proxy-start-failure-contained-rc24 (passwordless sudo unavailable)"
+  echo "SKIP: v1s3-repair-proxy-start-failure-contained-rc24 (sudo setpriv self-probe unavailable)"
 fi
 # (v1-s2) C2 push guarantee: agent self-commit lands scanned on origin;
 # planted secret in agent commit blocks; push-failure rerun pushes.
@@ -3216,9 +3552,8 @@ svc_clean_ticket t-e1junkgl
 # (v1-s2-fix) MUST 1b: gitleaks absent at patch-scan time -> credential
 # block (no patch, quarantine preserved), never a silent save.
 svc_clean_ticket t-e1junkng
-mkdir -p "$TMP/noglbin"
 : >"$STUB_LOG"; _sb_rc=0
-PATH="$TMP/noglbin:/usr/bin:/bin" OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+PATH="$TMP/noglbin" OPENCODE_BIN="$TMP/stub-junk.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-e1junkng --dir "$SVC" --task-class build -- "v1s2fix junk no gitleaks" >/dev/null 2>"$TMP/v1s2-e1ng.err" || _sb_rc=$?
 _patch4="$TMP/state/runs/svc-a__t-e1junkng/blocked-commit.patch"
 if [ "$_sb_rc" -eq 1 ] && [ ! -e "$_patch4" ] && [ -e "$SVC/node_modules/pkg/index.js" ]; then
@@ -3259,17 +3594,22 @@ git -C "$SVC" push -q origin --delete opencode/t-lsremote >/dev/null 2>&1 || tru
 git -C "$SVC" fetch -q origin 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
+if sb_probe_ok; then
 : >"$STUB_LOG"
 _sb_rc=0
 env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-sbxr --dir "$SVC" --task-class build -- "p26b missing runtime root check" >/dev/null 2>"$TMP/p26b-sbxr.err" || _sb_rc=$?
-if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh" "$TMP/p26b-sbxr.err" && [ ! -s "$STUB_LOG" ]; then
+if [ "$_sb_rc" -eq 64 ] && grep -qF "does not exist" "$TMP/p26b-sbxr.err" && [ ! -s "$STUB_LOG" ]; then
   echo "ok: p26b-missing-runtime-root-die64"; PASS=$((PASS+1))
 else
   echo "NOT OK: p26b missing-runtime rc=$_sb_rc (want 64) err:"; cat "$TMP/p26b-sbxr.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
+else
+  echo "SKIP: p26b-missing-runtime-root-die64 (sudo setpriv self-probe unavailable)"
+fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
+if sb_probe_ok; then
 mkdir -p "$TMP/.opencode-exec-sessions"
 git -C "$SVC" branch -D opencode/t-sbxself >/dev/null 2>&1 || true
 _sb_rc=0
@@ -3279,8 +3619,8 @@ cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
 cp "$TMP/p26b-auth.bak" "$TMP/auth.json"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxself >/dev/null 2>&1 || true
-_sb_log="$TMP/.opencode-exec-sessions/sessions/svc-a__build/data/stub-sandbox.log"
-_sb_auth="$TMP/.opencode-exec-sessions/sessions/svc-a__build/data/opencode/auth.json"
+_sb_log="$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-sbxself/data/stub-sandbox.log"
+_sb_auth="$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-sbxself/data/opencode/auth.json"
 if [ "$_sb_rc" -eq 0 ] \
     && grep -qF "uid=$(id -u) " "$_sb_log" \
     && grep -qF "sentinel=absent" "$_sb_log" \
@@ -3292,6 +3632,9 @@ if [ "$_sb_rc" -eq 0 ] \
   echo "ok: p26b-self-drop-sanitized-runtime-layout"; PASS=$((PASS+1))
 else
   echo "NOT OK: p26b self-drop rc=$_sb_rc log:"; cat "$_sb_log" 2>/dev/null; echo "auth:"; ls -la "$_sb_auth" 2>&1; cat "$_sb_auth" 2>/dev/null; echo; cat "$TMP/p26b-sbxself.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+else
+  echo "SKIP: p26b-self-drop-sanitized-runtime-layout (sudo setpriv self-probe unavailable)"
 fi
 rm -rf "$TMP/.opencode-exec-sessions"
 if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
@@ -3974,31 +4317,48 @@ esac
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s2-build >/dev/null 2>&1 || true
 
-# (r3) Persistent sessions per (repo x role) (local-only-sessions R3,
-# ADR-015): stub records argv + XDG env. svc-a REPO_LOG=svc-a;
-# platform REPO_LOG=platform. Role = lane minus -fallback.
-_r3_svc_data="$TMP/state/sessions/svc-a__build/data"
-rm -rf "$TMP/state/sessions/svc-a__build"
+# (r3 + v1s4 PF1) Persistent sessions per (repo x role x ticket)
+# (ADR-015 Decision 3 as amended): stub records argv + XDG env.
+# svc-a REPO_LOG=svc-a; platform REPO_LOG=platform. Role = lane minus
+# -fallback. Same ticket (incl. fallback lane + retry) reuses its dir.
+_r3a_data="$TMP/state/sessions/svc-a__build__t-r3-a/data"
+_r3b_data="$TMP/state/sessions/svc-a__build__t-r3-b/data"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3-a" "$TMP/state/sessions/svc-a__build__t-r3-b"
 : >"$STUB_LOG"
 run_exec "r3-build-a" --lane build --ticket t-r3-a --dir "$SVC" --task-class build -- "r3 build a"
 cp "$STUB_LOG" "$TMP/state/r3-a.log"
 : >"$STUB_LOG"
 run_exec "r3-build-b" --lane build --ticket t-r3-b --dir "$SVC" --task-class build -- "r3 build b"
 cp "$STUB_LOG" "$TMP/state/r3-b.log"
-if grep -qF -- "--session ses_svc-a_build" "$TMP/state/r3-a.log" && grep -qF -- "--session ses_svc-a_build" "$TMP/state/r3-b.log" \
-    && grep -qF -- "xdg_data=$_r3_svc_data " "$TMP/state/r3-a.log" && grep -qF -- "xdg_data=$_r3_svc_data " "$TMP/state/r3-b.log"; then
-  echo "ok: r3-two-builds-same-session-and-xdg"; PASS=$((PASS+1))
+if grep -qF -- "--session ses_svc-a_build_t-r3-a" "$TMP/state/r3-a.log" && grep -qF -- "--session ses_svc-a_build_t-r3-b" "$TMP/state/r3-b.log" \
+    && grep -qF -- "xdg_data=$_r3a_data " "$TMP/state/r3-a.log" && grep -qF -- "xdg_data=$_r3b_data " "$TMP/state/r3-b.log" \
+    && ! grep -qF -- "--session ses_svc-a_build_t-r3-b" "$TMP/state/r3-a.log" && ! grep -qF -- "--session ses_svc-a_build_t-r3-a" "$TMP/state/r3-b.log"; then
+  echo "ok: v1s4-two-tickets-distinct-per-ticket-sessions"; PASS=$((PASS+1))
 else
   echo "NOT OK: r3 two builds diverge:"; cat "$TMP/state/r3-a.log" "$TMP/state/r3-b.log"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-if grep -qF "session=ses_svc-a_build created" "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; then echo "ok: r3-first-created-note"; PASS=$((PASS+1)); else echo "NOT OK: r3 first last-run missing created note:"; cat "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-if grep -qF "session=ses_svc-a_build continued" "$TMP/state/runs/svc-a__t-r3-b/last-run.txt" 2>/dev/null; then echo "ok: r3-second-continued-note"; PASS=$((PASS+1)); else echo "NOT OK: r3 second last-run missing continued note:"; cat "$TMP/state/runs/svc-a__t-r3-b/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "session=ses_svc-a_build_t-r3-a created" "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; then echo "ok: r3-first-created-note"; PASS=$((PASS+1)); else echo "NOT OK: r3 first last-run missing created note:"; cat "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "session=ses_svc-a_build_t-r3-b created" "$TMP/state/runs/svc-a__t-r3-b/last-run.txt" 2>/dev/null; then echo "ok: v1s4-second-ticket-created-note"; PASS=$((PASS+1)); else echo "NOT OK: r3 second last-run missing created note:"; cat "$TMP/state/runs/svc-a__t-r3-b/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 : >"$STUB_LOG"
-run_exec "r3-build-fallback" --lane build-fallback --ticket t-r3-fb --dir "$SVC" --task-class build -- "r3 fallback"
-if grep -qF -- "--session ses_svc-a_build" "$STUB_LOG" && grep -qF -- "xdg_data=$_r3_svc_data " "$STUB_LOG"; then
-  echo "ok: r3-build-fallback-reuses-build-session"; PASS=$((PASS+1))
+run_exec "r3-build-fallback" --lane build-fallback --ticket t-r3-a --dir "$SVC" --task-class build -- "r3 fallback"
+if grep -qF -- "--session ses_svc-a_build_t-r3-a" "$STUB_LOG" && grep -qF -- "xdg_data=$_r3a_data " "$STUB_LOG"; then
+  echo "ok: r3-build-fallback-same-ticket-reuses-session"; PASS=$((PASS+1))
 else
   echo "NOT OK: r3 build-fallback diverges:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# PF1 prompt-growth bound: ticket B's session dir holds none of ticket
+# A's state; same-ticket retry (t-r3-b again) reuses B's session.
+printf 'A-ONLY-SENTINEL\n' >"$TMP/state/sessions/svc-a__build__t-r3-a/data/opencode/sentinel-a.txt" 2>/dev/null || true
+: >"$STUB_LOG"
+run_exec "v1s4-build-b-retry" --lane build --ticket t-r3-b --dir "$SVC" --task-class build -- "r3 build b retry"
+if grep -qF -- "--session ses_svc-a_build_t-r3-b" "$STUB_LOG" \
+    && grep -qF "session=ses_svc-a_build_t-r3-b continued" "$TMP/state/runs/svc-a__t-r3-b/last-run.txt" 2>/dev/null \
+    && [ -f "$TMP/state/sessions/svc-a__build__t-r3-a/data/opencode/sentinel-a.txt" ] \
+    && [ ! -e "$TMP/state/sessions/svc-a__build__t-r3-b/data/opencode/sentinel-a.txt" ] \
+    && [ -f "$TMP/state/sessions/svc-a__build__t-r3-b/session-created" ]; then
+  echo "ok: v1s4-per-ticket-no-cross-ticket-state-retry-continued"; PASS=$((PASS+1))
+else
+  echo "NOT OK: PF1 isolation/retry wrong:"; cat "$STUB_LOG"; ls -R "$TMP/state/sessions/svc-a__build__t-r3-b/data/opencode" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 : >"$STUB_LOG"
 run_exec "r3-review" --lane review --ticket t-r3-rev --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
@@ -4075,7 +4435,7 @@ git -C "$TMP" checkout -q -- . 2>/dev/null || true
 git -C "$TMP" clean -fdq 2>/dev/null || true
 : >"$STUB_LOG"
 run_exec "r3-platform" --lane build --ticket t-r3-plat --dir "$TMP" --task-class platform -- "r3 platform"
-if grep -qF -- "--session ses_platform_build" "$STUB_LOG" && grep -qF -- "xdg_data=$TMP/state/sessions/platform__build/data " "$STUB_LOG"; then
+if grep -qF -- "--session ses_platform_build_t-r3-plat" "$STUB_LOG" && grep -qF -- "xdg_data=$TMP/state/sessions/platform__build__t-r3-plat/data " "$STUB_LOG"; then
   echo "ok: r3-different-repo-different-session"; PASS=$((PASS+1))
 else
   echo "NOT OK: r3 platform session wrong:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -4099,16 +4459,19 @@ if grep -qF -- "--session ses_explicit123" "$STUB_LOG" && ! grep -qF -- "ses_svc
 else
   echo "NOT OK: r3 explicit session id lost:"; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-# delete role dir -> next build dispatch recreates (created note again,
-# 0700 role dir + auth symlink present in the role data dir).
-rm -rf "$TMP/state/sessions/svc-a__build"
+# delete ticket session dir -> next same-ticket dispatch recreates
+# (created note again, 0700 dir + auth symlink in the ticketed data dir).
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3-c"
+: >"$STUB_LOG"
+run_exec "r3-recreate-first" --lane build --ticket t-r3-c --dir "$SVC" --task-class build -- "r3 recreate first"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3-c"
 : >"$STUB_LOG"
 run_exec "r3-recreate" --lane build --ticket t-r3-c --dir "$SVC" --task-class build -- "r3 recreate"
-if grep -qF "session=ses_svc-a_build created" "$TMP/state/runs/svc-a__t-r3-c/last-run.txt" 2>/dev/null; then echo "ok: r3-delete-role-dir-recreates"; PASS=$((PASS+1)); else echo "NOT OK: r3 recreate missing created note:"; cat "$TMP/state/runs/svc-a__t-r3-c/last-run.txt" 2>/dev/null; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-_r3_role_mode="$(stat -c %a "$TMP/state/sessions/svc-a__build" 2>/dev/null || true)"
-_r3_data_mode="$(stat -c %a "$TMP/state/sessions/svc-a__build/data" 2>/dev/null || true)"
-_r3_auth_link="$(readlink "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" 2>/dev/null || true)"
-if [ "$_r3_role_mode" = "700" ] && [ "$_r3_data_mode" = "700" ] && [ -L "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" ] && [ "$_r3_auth_link" = "$TMP/auth.json" ]; then
+if grep -qF "session=ses_svc-a_build_t-r3-c created" "$TMP/state/runs/svc-a__t-r3-c/last-run.txt" 2>/dev/null; then echo "ok: r3-delete-role-dir-recreates"; PASS=$((PASS+1)); else echo "NOT OK: r3 recreate missing created note:"; cat "$TMP/state/runs/svc-a__t-r3-c/last-run.txt" 2>/dev/null; cat "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+_r3_role_mode="$(stat -c %a "$TMP/state/sessions/svc-a__build__t-r3-c" 2>/dev/null || true)"
+_r3_data_mode="$(stat -c %a "$TMP/state/sessions/svc-a__build__t-r3-c/data" 2>/dev/null || true)"
+_r3_auth_link="$(readlink "$TMP/state/sessions/svc-a__build__t-r3-c/data/opencode/auth.json" 2>/dev/null || true)"
+if [ "$_r3_role_mode" = "700" ] && [ "$_r3_data_mode" = "700" ] && [ -L "$TMP/state/sessions/svc-a__build__t-r3-c/data/opencode/auth.json" ] && [ "$_r3_auth_link" = "$TMP/auth.json" ]; then
   echo "ok: r3-role-dir-0700-auth-symlink"; PASS=$((PASS+1))
 else
   echo "NOT OK: r3 role perms/symlink wrong role=$_r3_role_mode data=$_r3_data_mode auth=$_r3_auth_link (want 700/700 symlink to $TMP/auth.json)"; FAIL_COUNT=$((FAIL_COUNT+1))
@@ -4169,7 +4532,7 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-smoketitle >/dev/null 2>&1 || true
 # Generated-id header (earlier r3 run): effective id, not '-'.
-if head -n 1 "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null | grep -qF "session=ses_svc-a_build "; then echo "ok: r3fix-header-generated-effective-id"; PASS=$((PASS+1)); else echo "NOT OK: r3fix generated header id wrong:"; head -n 1 "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if head -n 1 "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null | grep -qF "session=ses_svc-a_build_t-r3-a "; then echo "ok: r3fix-header-generated-effective-id"; PASS=$((PASS+1)); else echo "NOT OK: r3fix generated header id wrong:"; head -n 1 "$TMP/state/runs/svc-a__t-r3-a/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # Explicit-id semantics changed (was: note claimed created/continued from
 # the role marker): the earlier explicit run now notes 'explicit' only.
 if grep -qF "session=ses_explicit123 explicit" "$TMP/state/runs/svc-a__t-r3-exp/last-run.txt" 2>/dev/null \
@@ -4181,7 +4544,7 @@ fi
 
 # (r3-fix) Explicit --session-id on a FRESH role dir: note claims only
 # 'explicit' (no created/continued), header records the explicit id.
-rm -rf "$TMP/state/sessions/svc-a__build"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3fix-exp1"
 : >"$STUB_LOG"
 run_exec "r3fix-explicit-new" --lane build --ticket t-r3fix-exp1 --dir "$SVC" --task-class build --session-id ses_explicit_new -- "r3fix explicit new"
 if grep -qF "session=ses_explicit_new explicit" "$TMP/state/runs/svc-a__t-r3fix-exp1/last-run.txt" 2>/dev/null \
@@ -4198,18 +4561,18 @@ git -C "$SVC" branch -D opencode/t-r3fix-exp1 >/dev/null 2>&1 || true
 # and must not have written the session-created marker; the next
 # generated-id run therefore still says 'created' (not 'continued') and
 # writes the marker.
-if [ ! -e "$TMP/state/sessions/svc-a__build/session-created" ]; then echo "ok: r3fix-explicit-fresh-no-marker"; PASS=$((PASS+1)); else echo "NOT OK: r3fix explicit run on fresh role dir wrote session-created marker"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if [ ! -e "$TMP/state/sessions/svc-a__build__t-r3fix-exp1/session-created" ]; then echo "ok: r3fix-explicit-fresh-no-marker"; PASS=$((PASS+1)); else echo "NOT OK: r3fix explicit run on fresh ticket dir wrote session-created marker"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 : >"$STUB_LOG"
-run_exec "r3fix-generated-after-explicit" --lane build --ticket t-r3fix-gen1 --dir "$SVC" --task-class build -- "r3fix generated after explicit"
-if grep -qF "session=ses_svc-a_build created" "$TMP/state/runs/svc-a__t-r3fix-gen1/last-run.txt" 2>/dev/null \
-    && ! grep -qF "session=ses_svc-a_build continued" "$TMP/state/runs/svc-a__t-r3fix-gen1/last-run.txt" 2>/dev/null \
-    && [ -f "$TMP/state/sessions/svc-a__build/session-created" ]; then
+run_exec "r3fix-generated-after-explicit" --lane build --ticket t-r3fix-exp1 --dir "$SVC" --task-class build -- "r3fix generated after explicit"
+if grep -qF "session=ses_svc-a_build_t-r3fix-exp1 created" "$TMP/state/runs/svc-a__t-r3fix-exp1/last-run.txt" 2>/dev/null \
+    && ! grep -qF "session=ses_svc-a_build_t-r3fix-exp1 continued" "$TMP/state/runs/svc-a__t-r3fix-exp1/last-run.txt" 2>/dev/null \
+    && [ -f "$TMP/state/sessions/svc-a__build__t-r3fix-exp1/session-created" ]; then
   echo "ok: r3fix-generated-after-explicit-says-created-marker-written"; PASS=$((PASS+1))
 else
-  echo "NOT OK: r3fix generated-after-explicit note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-gen1/last-run.txt" 2>/dev/null; ls -ld "$TMP/state/sessions/svc-a__build/session-created" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: r3fix generated-after-explicit note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-exp1/last-run.txt" 2>/dev/null; ls -ld "$TMP/state/sessions/svc-a__build__t-r3fix-exp1/session-created" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-r3fix-gen1 >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-r3fix-exp1 >/dev/null 2>&1 || true
 # Explicit on an EXISTING role dir (marker present from the run above):
 # still 'explicit', never 'continued'.
 : >"$STUB_LOG"
@@ -4228,7 +4591,7 @@ git -C "$SVC" branch -D opencode/t-r3fix-exp2 >/dev/null 2>&1 || true
 # one-shot git-status shim (2nd status call = plan snapshot fails). The
 # marker write now sits post-spawn (raw spawn rc==0 only), so the
 # failed run writes none and the next good run still says 'created'.
-rm -rf "$TMP/state/sessions/svc-a__plan"
+rm -rf "$TMP/state/sessions/svc-a__plan__t-r3fix-snap"
 rm -f "$TMP/fakebin-snap/counter"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-snap >/dev/null 2>&1 || true
@@ -4237,24 +4600,24 @@ r3fix_snap_rc=0
 PATH="$TMP/fakebin-snap:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane plan --ticket t-r3fix-snap --dir "$SVC" --task-class planning -- "r3fix snapfail check" >/dev/null 2>"$TMP/r3fix-snap.err" || r3fix_snap_rc=$?
 if [ "$r3fix_snap_rc" -eq 64 ] && grep -qF "plan pre-run snapshot failed" "$TMP/r3fix-snap.err" \
-    && [ ! -s "$STUB_LOG" ] && [ ! -e "$TMP/state/sessions/svc-a__plan/session-created" ]; then
+    && [ ! -s "$STUB_LOG" ] && [ ! -e "$TMP/state/sessions/svc-a__plan__t-r3fix-snap/session-created" ]; then
   echo "ok: r3fix-pre-spawn-failure-leaves-no-marker"; PASS=$((PASS+1))
 else
-  echo "NOT OK: r3fix snapfail rc=$r3fix_snap_rc (want 64) marker=[$(ls -ld "$TMP/state/sessions/svc-a__plan/session-created" 2>&1)] stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/r3fix-snap.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: r3fix snapfail rc=$r3fix_snap_rc (want 64) marker=[$(ls -ld "$TMP/state/sessions/svc-a__plan__t-r3fix-snap/session-created" 2>&1)] stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/r3fix-snap.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 rm -f "$TMP/fakebin-snap/counter"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-snap >/dev/null 2>&1 || true
 : >"$STUB_LOG"
-run_exec "r3fix-plan-good-after-snapfail" --lane plan --ticket t-r3fix-plan --dir "$SVC" --task-class planning -- "r3fix plan good"
-if grep -qF "session=ses_svc-a_plan created" "$TMP/state/runs/svc-a__t-r3fix-plan/last-run.txt" 2>/dev/null \
-    && [ -f "$TMP/state/sessions/svc-a__plan/session-created" ]; then
+run_exec "r3fix-plan-good-after-snapfail" --lane plan --ticket t-r3fix-snap --dir "$SVC" --task-class planning -- "r3fix plan good"
+if grep -qF "session=ses_svc-a_plan_t-r3fix-snap created" "$TMP/state/runs/svc-a__t-r3fix-snap/last-run.txt" 2>/dev/null \
+    && [ -f "$TMP/state/sessions/svc-a__plan__t-r3fix-snap/session-created" ]; then
   echo "ok: r3fix-next-good-run-says-created-marker-written"; PASS=$((PASS+1))
 else
-  echo "NOT OK: r3fix next good run note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-plan/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: r3fix next good run note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-snap/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-r3fix-plan >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-r3fix-snap >/dev/null 2>&1 || true
 
 # (final) Spawn failure leaves NO creation marker: marker write is now
 # post-spawn and rc==0-only, so a stub exiting 7 on a fresh role dir
@@ -4265,30 +4628,30 @@ printf '%s\n' "$*" >>"${STUB_LOG:?missing STUB_LOG}"
 exit 7
 EOF
 chmod +x "$TMP/stub-exit7.sh"
-rm -rf "$TMP/state/sessions/svc-a__build"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3fix-spawnfail"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-spawnfail >/dev/null 2>&1 || true
 : >"$STUB_LOG"
 spawnfail_rc=0
 OPENCODE_BIN="$TMP/stub-exit7.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-r3fix-spawnfail --dir "$SVC" --task-class build -- "final spawnfail check" >/dev/null 2>"$TMP/final-spawnfail.err" || spawnfail_rc=$?
-if [ "$spawnfail_rc" -ne 0 ] && [ -s "$STUB_LOG" ] && [ ! -e "$TMP/state/sessions/svc-a__build/session-created" ]; then
+if [ "$spawnfail_rc" -ne 0 ] && [ -s "$STUB_LOG" ] && [ ! -e "$TMP/state/sessions/svc-a__build__t-r3fix-spawnfail/session-created" ]; then
   echo "ok: final-spawn-failure-leaves-no-marker"; PASS=$((PASS+1))
 else
-  echo "NOT OK: final spawnfail rc=$spawnfail_rc (want nonzero) marker=[$(ls -ld "$TMP/state/sessions/svc-a__build/session-created" 2>&1)] stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/final-spawnfail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: final spawnfail rc=$spawnfail_rc (want nonzero) marker=[$(ls -ld "$TMP/state/sessions/svc-a__build__t-r3fix-spawnfail/session-created" 2>&1)] stub_log=[$(cat "$STUB_LOG")] stderr:"; cat "$TMP/final-spawnfail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-r3fix-spawnfail >/dev/null 2>&1 || true
 : >"$STUB_LOG"
-run_exec "final-good-after-spawnfail" --lane build --ticket t-r3fix-spawnfail-good --dir "$SVC" --task-class build -- "final good after spawnfail"
-if grep -qF "session=ses_svc-a_build created" "$TMP/state/runs/svc-a__t-r3fix-spawnfail-good/last-run.txt" 2>/dev/null \
-    && [ -f "$TMP/state/sessions/svc-a__build/session-created" ]; then
+run_exec "final-good-after-spawnfail" --lane build --ticket t-r3fix-spawnfail --dir "$SVC" --task-class build -- "final good after spawnfail"
+if grep -qF "session=ses_svc-a_build_t-r3fix-spawnfail created" "$TMP/state/runs/svc-a__t-r3fix-spawnfail/last-run.txt" 2>/dev/null \
+    && [ -f "$TMP/state/sessions/svc-a__build__t-r3fix-spawnfail/session-created" ]; then
   echo "ok: final-next-run-after-spawnfail-says-created-marker-written"; PASS=$((PASS+1))
 else
-  echo "NOT OK: final next-good-after-spawnfail note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-spawnfail-good/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: final next-good-after-spawnfail note/marker wrong:"; cat "$TMP/state/runs/svc-a__t-r3fix-spawnfail/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-r3fix-spawnfail-good >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-r3fix-spawnfail >/dev/null 2>&1 || true
 
 # (final2) Marker gates on RAW spawn rc, not final rc: a plan-lane stub
 # that edits a tracked file spawns rc=0 but fails post-run integrity
@@ -4300,7 +4663,7 @@ printf 'plan-edit-change\n' >>file.txt
 exit 0
 EOF
 chmod +x "$TMP/stub-plan-edit.sh"
-rm -rf "$TMP/state/sessions/svc-a__plan"
+rm -rf "$TMP/state/sessions/svc-a__plan__t-final2-planedit"
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-final2-planedit >/dev/null 2>&1 || true
 : >"$STUB_LOG"
@@ -4308,41 +4671,41 @@ planedit_rc=0
 OPENCODE_BIN="$TMP/stub-plan-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane plan --ticket t-final2-planedit --dir "$SVC" --task-class planning -- "final2 plan edit check" >/dev/null 2>"$TMP/final2-planedit.err" || planedit_rc=$?
 if [ "$planedit_rc" -eq 1 ] && grep -qF "FAIL: plan lane post-run integrity" "$TMP/final2-planedit.err" \
-    && [ -f "$TMP/state/sessions/svc-a__plan/session-created" ]; then
+    && [ -f "$TMP/state/sessions/svc-a__plan__t-final2-planedit/session-created" ]; then
   echo "ok: final2-plan-integrity-fail-still-writes-marker-on-raw-spawn-rc0"; PASS=$((PASS+1))
 else
-  echo "NOT OK: final2 planedit rc=$planedit_rc (want 1) marker=[$(ls -ld "$TMP/state/sessions/svc-a__plan/session-created" 2>&1)] stderr:"; cat "$TMP/final2-planedit.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: final2 planedit rc=$planedit_rc (want 1) marker=[$(ls -ld "$TMP/state/sessions/svc-a__plan__t-final2-planedit/session-created" 2>&1)] stderr:"; cat "$TMP/final2-planedit.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-final2-planedit >/dev/null 2>&1 || true
 : >"$STUB_LOG"
-run_exec "final2-plan-good-after-edit" --lane plan --ticket t-final2-plan --dir "$SVC" --task-class planning -- "final2 plan good"
-if grep -qF "session=ses_svc-a_plan continued" "$TMP/state/runs/svc-a__t-final2-plan/last-run.txt" 2>/dev/null; then
+run_exec "final2-plan-good-after-edit" --lane plan --ticket t-final2-planedit --dir "$SVC" --task-class planning -- "final2 plan good"
+if grep -qF "session=ses_svc-a_plan_t-final2-planedit continued" "$TMP/state/runs/svc-a__t-final2-planedit/last-run.txt" 2>/dev/null; then
   echo "ok: final2-next-good-run-after-integrity-fail-says-continued"; PASS=$((PASS+1))
 else
-  echo "NOT OK: final2 next good plan run missing continued note:"; cat "$TMP/state/runs/svc-a__t-final2-plan/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: final2 next good plan run missing continued note:"; cat "$TMP/state/runs/svc-a__t-final2-planedit/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-final2-plan >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-final2-planedit >/dev/null 2>&1 || true
 
 # (r3-fix) Marker-write failure: dispatch continues, WARN printed, note
 # still emitted as 'created'. Fixture: session-created pre-created as a
 # DIRECTORY (a chmod-0500 role dir would be undone by the wrapper's
 # idempotent chmod 700 at setup, and root ignores 0500 anyway; the
 # directory durably fails the `: >` write in every environment).
-rm -rf "$TMP/state/sessions/svc-a__build"
-mkdir -p "$TMP/state/sessions/svc-a__build/session-created"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3fix-mfail"
+mkdir -p "$TMP/state/sessions/svc-a__build__t-r3fix-mfail/session-created"
 : >"$STUB_LOG"
 run_exec "r3fix-marker-fail" --lane build --ticket t-r3fix-mfail --dir "$SVC" --task-class build -- "r3fix marker fail"
 if grep -qF "WARN: cannot write session-created marker" "$TMP/r3fix-marker-fail.err" \
-    && grep -qF "session=ses_svc-a_build created" "$TMP/state/runs/svc-a__t-r3fix-mfail/last-run.txt" 2>/dev/null; then
+    && grep -qF "session=ses_svc-a_build_t-r3fix-mfail created" "$TMP/state/runs/svc-a__t-r3fix-mfail/last-run.txt" 2>/dev/null; then
   echo "ok: r3fix-marker-write-failure-warns-created-note"; PASS=$((PASS+1))
 else
   echo "NOT OK: r3fix marker-fail wrong; stderr:"; cat "$TMP/r3fix-marker-fail.err"; echo "last-run:"; cat "$TMP/state/runs/svc-a__t-r3fix-mfail/last-run.txt" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-rm -rf "$TMP/state/sessions/svc-a__build"
+rm -rf "$TMP/state/sessions/svc-a__build__t-r3fix-mfail"
 git -C "$SVC" checkout -q main 2>/dev/null || true
-for _r3fix_t in t-r3fix-title t-r3fix-exp1 t-r3fix-gen1 t-r3fix-exp2 t-r3fix-snap t-r3fix-plan t-r3fix-mfail; do git -C "$SVC" branch -D "opencode/$_r3fix_t" >/dev/null 2>&1 || true; done
+for _r3fix_t in t-r3fix-title t-r3fix-exp1 t-r3fix-exp2 t-r3fix-snap t-r3fix-mfail; do git -C "$SVC" branch -D "opencode/$_r3fix_t" >/dev/null 2>&1 || true; done
 git -C "$SVC" checkout -q main 2>/dev/null || true
 
 # (s2-fence) Hash-fenced quoting + trust preamble (deerflow-port S2):

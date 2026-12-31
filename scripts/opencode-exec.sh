@@ -5,9 +5,9 @@
 # $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/ (ticket id alone collides
 # when the pump runs the same ticket in two repos concurrently); the
 # opencode model DB is split out (local-only-sessions R3, ADR-015):
-# non-review/non-smoke lanes share a persistent per-(repo x role) XDG
-# trio + deterministic id (ses_<queue_slug(repo)>_<role>) under
-# $STATE_ROOT/sessions/<queue_slug(repo)>__<role>/ across tickets;
+# non-review/non-smoke lanes use a persistent per-(repo x role x ticket)
+# XDG trio + deterministic id (ses_<queue_slug(repo)>_<role>_<ticket>)
+# under $STATE_ROOT/sessions/<queue_slug(repo)>__<role>__<ticket>/;
 # smoke ephemeral (--title); review lanes ephemeral per-run since
 # P2-2 (fresh review-sessions/ dir + unique id, --session-id refused).
 # Session storage at rest (audit-p0 A1, IDEA-063/P1-2): both dirs are

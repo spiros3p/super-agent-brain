@@ -105,6 +105,17 @@ remove_parked_file() { # <repo> <ticket>
   rm -f "$(queue_prefix "$1" "$2").parked"
 }
 
+remove_unblocked_file() { # <repo> <ticket>
+  rm -f "$(queue_prefix "$1" "$2").unblocked"
+}
+
+write_unblock_marker() { # <repo> <ticket>: manual-retry timestamp; pump-prepare E3 counting window starts after it
+  local now iso
+  now="$(date +%s)"
+  iso="$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  { printf 'ts_epoch=%s\n' "$now"; printf 'ts_iso=%s\n' "$iso"; } >"$(queue_prefix "$1" "$2").unblocked"
+}
+
 # Row helpers run with the lock held. TSV has no header in data ops.
 row_status() { # <repo> <ticket> -> status or empty
   awk -F'\t' -v r="$1" -v t="$2" 'NR > 1 && $1 == r && $2 == t { print $5; exit 0 }' "$QFILE"
@@ -174,7 +185,7 @@ cmd_enqueue() {
   st="$(row_status "$repo" "$ticket")"
   case "$st" in
     queued|running|blocked) fail "ticket $ticket already $st for repo $repo (finish, block, or requeue first)" ;;
-    done) delete_row "$repo" "$ticket"; remove_blocked_file "$repo" "$ticket"; remove_parked_file "$repo" "$ticket" ;; # re-enqueue replaces finished history
+    done) delete_row "$repo" "$ticket"; remove_blocked_file "$repo" "$ticket"; remove_parked_file "$repo" "$ticket"; remove_unblocked_file "$repo" "$ticket" ;; # re-enqueue replaces finished history
     "") ;;
     *) fail "internal: bad status [$st]" ;;
   esac
@@ -343,6 +354,7 @@ cmd_requeue() {
   esac
   rewrite_status "$repo" "$ticket" "queued" "-"
   remove_blocked_file "$repo" "$ticket"
+  write_unblock_marker "$repo" "$ticket"
   echo "repo-queue: requeued repo=$repo ticket=$ticket"
 }
 
@@ -365,6 +377,7 @@ cmd_unblock() {
   [ "$st" = "blocked" ] || fail "cannot unblock ticket $ticket for repo $repo (status: ${st:-missing}; need blocked)"
   rewrite_status "$repo" "$ticket" "queued" "-"
   remove_blocked_file "$repo" "$ticket"
+  write_unblock_marker "$repo" "$ticket"
   echo "repo-queue: unblocked repo=$repo ticket=$ticket"
 }
 

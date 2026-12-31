@@ -323,6 +323,14 @@ fail_assert() { # <name> <rc> <out>
     echo "NOT OK: $1 rc=$2 out=$3"; FAIL_COUNT=$((FAIL_COUNT+1))
   fi
 }
+# (v1s4 F19) 24a-24d are permission-denial fixtures: uid 0 bypasses mode
+# bits, so they cannot deny anything. Explicit SKIP as root (no counts).
+if [ "$(id -u)" -eq 0 ]; then
+  echo "SKIP: unreadable-ledger-warn-intact (uid 0 bypasses permission fixtures)"
+  echo "SKIP: lock-acquire-fail-warn-intact (uid 0 bypasses permission fixtures)"
+  echo "SKIP: prune-temp-fail-warn-intact (uid 0 bypasses permission fixtures)"
+  echo "SKIP: append-fail-warn-intact (uid 0 bypasses permission fixtures)"
+else
 # 24a. Unreadable ledger (chmod 000): the prune header read fails.
 fail_setup with-row
 chmod 000 "$FAIL_FILE"
@@ -351,6 +359,7 @@ out="$( (umask 0777; ORCHESTRATOR_JOBS_FILE="$FAIL_FILE" bash "$JOBS" record --j
 chmod 644 "$FAIL_FILE" 2>/dev/null || true
 fail_assert "append-fail-warn-intact" "$rc" "$out"
 rm -rf "$FAIL_DIR"
+fi
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

@@ -219,9 +219,10 @@ fi
 # REPO_LOG + STATE were derived before the gh block above (single source);
 # the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
 mkdir -p "$STATE"
-# MODEL_STATE split (R3, ADR-015; P2-2 carve-out below): smoke keeps
-# the ephemeral per-run XDG trio; every other lane uses the persistent
-# role dir (role = lane minus -fallback suffix) EXCEPT review lanes,
+# MODEL_STATE split (R3, ADR-015 as amended v1 step 4; P2-2 carve-out
+# below): smoke keeps the ephemeral per-run XDG trio; every other lane
+# uses the persistent per-(repo x role x ticket) dir (role = lane minus
+# -fallback suffix; repair/retry of the same ticket reuses it) EXCEPT review lanes,
 # which are ephemeral per-run since sonnet-audit-2 P2-2 (C2 acceptance:
 # two review tickets/commits never share a session). AUTH_FILE was
 # resolved at the top, before this XDG override — only the trio
@@ -252,13 +253,13 @@ elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   MODEL_STATE="$_state_base/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
 else
   ROLE="${LANE%-fallback}"
-  ROLE_DIR="$_state_base/sessions/$(queue_slug "$REPO_LOG")__$ROLE"
-  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_$ROLE"
+  ROLE_DIR="$_state_base/sessions/$(queue_slug "$REPO_LOG")__${ROLE}__${TICKET}"
+  ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_${ROLE}_${TICKET}"
   MODEL_STATE="$ROLE_DIR"
 fi
 # Effective session id (single source for the last-run header, the spawn
 # --session arg, and the post-run NOTE): explicit --session-id wins, else
-# the generated id (per-(repo x role) persistent, or the unique
+# the generated id (per-(repo x role x ticket) persistent, or the unique
 # ephemeral review id above); empty only for smoke without an explicit
 # id (header records '-', spawn uses --title).
 if [ -n "$SESSION_ID" ]; then
@@ -266,6 +267,10 @@ if [ -n "$SESSION_ID" ]; then
 elif [ "$LANE" != "smoke" ]; then
   EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
 fi
+# PF2a run tag: unique per dispatch; spawn children inherit it (ambient, or
+# via the env -i allowlist below in sandbox mode) so finalize can kill
+# tagged background orphans by /proc environ scan (exec-outcome.sh).
+SABO_RUN_ID="${TICKET}-$(date +%s 2>/dev/null || printf '0')-$$"; export SABO_RUN_ID
 mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # 0700 session storage at rest (audit-p0 A1): tighten the per-run dir,
 # the model-state dir (role dir, or per-run dir for smoke), and the
@@ -290,6 +295,10 @@ if [ "$_sandbox_on" -eq 1 ]; then
 else
   chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 fi
+# GC last-use (v1-s4 fix): refresh top-dir mtime every dispatch (mkdir/chmod
+# do not), so GC's 7d age is last-use, not creation; ROLE_DIR when distinct.
+touch "$MODEL_STATE" 2>/dev/null || true
+if [ -n "${ROLE_DIR:-}" ] && [ "$ROLE_DIR" != "$MODEL_STATE" ]; then touch "$ROLE_DIR" 2>/dev/null || true; fi
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # Model proxy (P2-5, gated EXEC_MODEL_PROXY=1, default OFF = zero change):
 # owner-side key-injecting proxy on 127.0.0.1 (scripts/model-proxy.py);
@@ -546,7 +555,7 @@ if [ "${_sandbox_on:-0}" = "1" ]; then
   else
     _drop_prefix=(setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --keep-groups --no-new-privs)
   fi
-  _env_prefix=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$MODEL_STATE" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_STATE_HOME="$XDG_STATE_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_LANE="$LANE" OPENCODE_ROLE="$OPENCODE_ROLE" OPENCODE_AGENT="$AGENT" OPENCODE_MODEL="$MODEL" OPENCODE_VARIANT="$OPENCODE_VARIANT" OPENCODE_TICKET="$TICKET" OPENCODE_ORCHESTRATOR_MODEL="$OPENCODE_ORCHESTRATOR_MODEL" OPENCODE_ORCHESTRATOR_VARIANT="$OPENCODE_ORCHESTRATOR_VARIANT")
+  _env_prefix=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$MODEL_STATE" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_STATE_HOME="$XDG_STATE_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_LANE="$LANE" OPENCODE_ROLE="$OPENCODE_ROLE" OPENCODE_AGENT="$AGENT" OPENCODE_MODEL="$MODEL" OPENCODE_VARIANT="$OPENCODE_VARIANT" OPENCODE_TICKET="$TICKET" SABO_RUN_ID="$SABO_RUN_ID" OPENCODE_ORCHESTRATOR_MODEL="$OPENCODE_ORCHESTRATOR_MODEL" OPENCODE_ORCHESTRATOR_VARIANT="$OPENCODE_ORCHESTRATOR_VARIANT")
   [ -n "$_plan_cfg" ] && _env_prefix+=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
   [ -n "${LANG:-}" ] && _env_prefix+=(LANG="$LANG")
   [ -n "${LC_ALL:-}" ] && _env_prefix+=(LC_ALL="$LC_ALL")
@@ -576,5 +585,6 @@ fi
 # Proxy stop (P2-5): child has exited; kill the proxy before the entry's
 # post-run outcome recording. Warn-only (watchdog covers missed stops).
 stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
+sabo_kill_run_orphans || true # PF2a primary: kill tagged leftovers NOW (before verify/commit/restore can be mutated); final sweep in write_dispatch_outcome stays as safety net
 return 0
 }

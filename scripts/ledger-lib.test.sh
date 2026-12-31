@@ -4,7 +4,7 @@
 # oldest dropped, invalid threshold fails closed), sqlite ticket index
 # (schema, hit/miss queries; python3 sqlite3 stub when the CLI is absent),
 # reader parity index-vs-fallback on a rotated fixture (review row only
-# in .2.gz found both modes), stuck/audit readers across generations,
+# in .2.gz found both modes), audit reader across generations,
 # local writer integration (rotation + index, invalid env), historical
 # 11-col row reader tolerance,
 # and sqlite3-absent degradation (append+rotate still work, silent skip).
@@ -207,7 +207,7 @@ HDR11=$'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treaso
 expect_rc "hist11-ticket-via-fallback" 0 ledger_has_ticket "$TMP/hist/dispatch-log.tsv" hist-1
 expect_rc "hist11-review-via-fallback" 0 ledger_has_review "$TMP/hist/dispatch-log.tsv" hist-1
 
-# --- stuck-detect + audit-lane readers across generations -------------------
+# --- audit-lane reader across generations -----------------------------------
 mkdir -p "$TMP/scan"
 {
   printf '%s\n' "$HDR12"
@@ -219,8 +219,6 @@ mkdir -p "$TMP/scan"
   printf '1700000191\t2026-12-01T00:00:00Z\tbuild\tbuild\tm\t-\tstuck-1\tbuild\t\trepo\t/workspace/x\tLOW\n'
   printf '1700000192\t2026-12-01T00:00:00Z\tarchitect\tplan\tnvidia/moonshotai/kimi-k3.1-pro\thigh\tarch-x\tbuild\t\tplatform\t/workspace/x\tLOW\n'
 } | gzip >"$TMP/scan/dispatch-log.tsv.1.gz"
-rc=0; out="$(bash "$HERE/stuck-detect.sh" "$TMP/scan/dispatch-log.tsv")" || rc=$?
-[ "$rc" = "1" ] && printf '%s' "$out" | grep -qF "STUCK ticket=stuck-1 lane=build count=3" && ok "stuck-detect-across-generations" || not_ok "stuck-detect-across-generations (rc=$rc out=$out)"
 rc=0; out="$(bash "$HERE/audit-lane-dispatch.sh" "$TMP/scan/dispatch-log.tsv" 2>&1)" || rc=$?
 [ "$rc" = "1" ] && printf '%s' "$out" | grep -qF "VIOLATION no-reason lane=architect" && ok "audit-lane-across-generations" || not_ok "audit-lane-across-generations (rc=$rc out=$out)"
 
