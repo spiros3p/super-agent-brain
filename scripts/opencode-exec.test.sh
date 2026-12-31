@@ -1924,6 +1924,69 @@ else
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-proxy1 >/dev/null 2>&1 || true
+# (p25-fix) Review lane + proxy: injected config carries BOTH the
+# provider baseURL override and the review web-deny rules.
+cp "$TMP/scripts/workspace.conf" "$TMP/p25r-conf.bak"
+cp "$TMP/auth.json" "$TMP/p25r-auth.bak"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy-rev >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_cp_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-proxy-rev --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+p25 proxy review check" >/dev/null 2>"$TMP/p25r-proxy.err" || _cp_rc=$?
+cp "$TMP/p25r-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/p25r-auth.bak" "$TMP/auth.json"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy-rev >/dev/null 2>&1 || true
+if [ "$_cp_rc" -eq 0 ] \
+    && grep -qE "env_config=.*127\.0\.0\.1:[0-9]+/zen/go/v1" "$STUB_LOG" \
+    && grep -qF '"webfetch":"deny"' "$STUB_LOG" && grep -qF '"websearch":"deny"' "$STUB_LOG" \
+    && [ ! -e "$TMP/state/runs/svc-a__t-proxy-rev/proxy.pid" ]; then
+  echo "ok: p25-proxy-review-lane-merges-webdeny"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p25 proxy review rc=$_cp_rc env_config=[$(grep '^env_config=' "$STUB_LOG" || true)]"; cat "$TMP/p25r-proxy.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# (p25-fix) Unknown provider with proxy on -> die64 naming the provider.
+cp "$TMP/opencode/models/build.json" "$TMP/p25-build-model.bak"
+cp "$TMP/scripts/workspace.conf" "$TMP/p25u-conf.bak"
+cp "$TMP/auth.json" "$TMP/p25u-auth.bak"
+printf '{"agent": "build", "model": "unknownprov/x-1"}' >"$TMP/opencode/models/build.json"
+printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
+printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy-unk >/dev/null 2>&1 || true
+: >"$STUB_LOG"
+_cp_rc=0
+OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-proxy-unk --dir "$SVC" --task-class build -- "p25 proxy unknown provider check" >/dev/null 2>"$TMP/p25u-proxy.err" || _cp_rc=$?
+cp "$TMP/p25-build-model.bak" "$TMP/opencode/models/build.json"
+cp "$TMP/p25u-conf.bak" "$TMP/scripts/workspace.conf"
+cp "$TMP/p25u-auth.bak" "$TMP/auth.json"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxy-unk >/dev/null 2>&1 || true
+# Either guard may fire first: the entry provider allowlist
+# ("unsupported model provider") or the proxy upstream map
+# ("no upstream base mapped") -- both die64 fail-closed pre-spawn.
+if [ "$_cp_rc" -eq 64 ] && grep -qE "no upstream base mapped|unsupported model provider" "$TMP/p25u-proxy.err" && [ ! -s "$STUB_LOG" ]; then
+  echo "ok: p25-proxy-unknown-provider-die64"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p25 unknown provider rc=$_cp_rc (want 64) stub_log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/p25u-proxy.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+# (p25-fix) Proxy OFF (default): build auth.json remains the real symlink.
+: >"$STUB_LOG"
+run_exec "p25-proxy-off" --lane build --ticket t-proxyoff --dir "$SVC" --task-class build -- "p25 proxy off check"
+if [ -L "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" ] \
+    && [ ! -e "$TMP/state/runs/svc-a__t-proxyoff/proxy.pid" ] \
+    && ! grep -qE 'env_config=.*baseURL' "$STUB_LOG"; then
+  echo "ok: p25-proxy-off-auth-symlink"; PASS=$((PASS+1))
+else
+  echo "NOT OK: p25 proxy-off state wrong:"; ls -la "$TMP/state/sessions/svc-a__build/data/opencode/auth.json" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-proxyoff >/dev/null 2>&1 || true
 if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-plan-env >/dev/null 2>&1 || true

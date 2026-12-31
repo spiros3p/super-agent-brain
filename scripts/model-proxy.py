@@ -27,9 +27,15 @@ import signal
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+import re
 
 MAX_DEFAULT = 10 * 1024 * 1024
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "transfer-encoding", "upgrade", "content-length",
+    "server", "date",
+}
 
 
 def load_key(auth_file, provider):
@@ -88,7 +94,7 @@ def make_handler(proxy):
 
         def _send_json(self, status, obj):
             payload = json.dumps(obj).encode()
-            self.send_response(status)
+            self.send_response_only(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -97,27 +103,40 @@ def make_handler(proxy):
             self._log(status)
 
         def _handle(self):
-            # Path allowlist: only paths under the upstream base path.
+            # Path allowlist (hardened, P2-5 fix): reject absolute-form
+            # (any scheme://, case-insensitive), percent-decode once and
+            # validate the DECODED path: must stay under the upstream
+            # base-path prefix, no '..' segment, no backslash, and no
+            # residual %2e/%2f encodings after the single decode pass
+            # (double-encoding defense). Forwarding uses the raw path.
             path_only = urlsplit(self.path).path
-            segments = path_only.split("/")
+            decoded = unquote(path_only)
+            segments = decoded.split("/")
             if (
-                self.path.startswith(("http://", "https://"))
+                re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", self.path)
                 or ".." in segments
-                or not (path_only == proxy.base_path or path_only.startswith(proxy.base_path + "/"))
-                or path_only == proxy.base_path
+                or "\\" in decoded
+                or re.search(r"%(2e|2f)", decoded, re.IGNORECASE)
+                or not decoded.startswith(proxy.base_path + "/")
             ):
                 self._send_json(404, {"error": "not found"})
                 return
             if not proxy.token_ok(self.headers):
                 self._send_json(401, {"error": "unauthorized"})
                 return
+            # Body gates (fail-closed): Transfer-Encoding is never
+            # forwarded (chunked requests rejected; clients measured
+            # send Content-Length, and we re-frame upstream with the
+            # actual length). Content-Length must be ^[0-9]+$.
+            if self.headers.get("Transfer-Encoding") is not None:
+                self._send_json(400, {"error": "transfer-encoding not accepted"})
+                return
             length = 0
             if self.headers.get("Content-Length") is not None:
-                try:
-                    length = int(self.headers["Content-Length"])
-                except ValueError:
+                if not re.fullmatch(r"[0-9]+", self.headers["Content-Length"]):
                     self._send_json(400, {"error": "bad content-length"})
                     return
+                length = int(self.headers["Content-Length"])
             if length > proxy.max_bytes:
                 self._send_json(413, {"error": "request too large"})
                 return
@@ -142,10 +161,21 @@ def make_handler(proxy):
             except Exception:
                 self._send_json(502, {"error": "upstream unavailable"})
                 return
+            if resp.status < 200 or resp.status >= 300:
+                # Generic upstream errors (P2-5 fix): never forward an
+                # error body or headers -- they may carry key material
+                # or server fingerprints. Drain-free close + generic 502.
+                try:
+                    resp.read()
+                except Exception:
+                    pass
+                conn.close()
+                self._send_json(502, {"error": "upstream unavailable"})
+                return
             try:
-                self.send_response(resp.status, resp.reason)
+                self.send_response_only(resp.status, resp.reason)
                 for k, v in resp.getheaders():
-                    if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                    if k.lower() in HOP_BY_HOP:
                         continue
                     self.send_header(k, v)
                 self.send_header("Transfer-Encoding", "chunked")
@@ -197,6 +227,9 @@ def main():
     signal.signal(signal.SIGTERM, _term)
     signal.signal(signal.SIGINT, _term)
 
+    write_file_0600(args.token_file, token)
+    write_file_0600(args.port_file, str(server.server_address[1]))
+
     if args.parent_pid and args.parent_pid > 1:
         def _watchdog():
             while True:
@@ -209,8 +242,6 @@ def main():
 
         threading.Thread(target=_watchdog, daemon=True).start()
 
-    write_file_0600(args.token_file, token)
-    write_file_0600(args.port_file, str(server.server_address[1]))
     sys.stderr.write("model-proxy: listening\n")
     sys.stderr.flush()
     try:

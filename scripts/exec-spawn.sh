@@ -46,13 +46,24 @@
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
 
-stop_model_proxy() { # TERM the pidfile proxy, reap it, remove runtime files; warn-only
+stop_model_proxy() { # TERM pidfile proxy, short reap wait, KILL fallback, rm runtime files; safe when absent/stale, warn-only
   [ -n "${STATE:-}" ] && [ -f "$STATE/proxy.pid" ] || return 0
-  local _pid=""
+  local _pid="" _n=0 _st=""
   _pid="$(cat "$STATE/proxy.pid" 2>/dev/null || true)"
   case "$_pid" in
     ''|*[!0-9]*) ;;
-    *) kill "$_pid" 2>/dev/null || true; wait "$_pid" 2>/dev/null || true ;;
+    *)
+      kill "$_pid" 2>/dev/null || true
+      while [ "$_n" -lt 20 ]; do
+        kill -0 "$_pid" 2>/dev/null || break
+        _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
+        [ "$_st" = "Z" ] && break
+        sleep 0.1; _n=$((_n + 1))
+      done
+      kill -0 "$_pid" 2>/dev/null || true
+      _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
+      if [ -n "$_st" ] && [ "$_st" != "Z" ]; then kill -9 "$_pid" 2>/dev/null || true; fi
+      wait "$_pid" 2>/dev/null || true ;;
   esac
   rm -f "$STATE/proxy.pid" "$STATE/proxy.port" "$STATE/proxy.token"
 }
@@ -132,6 +143,13 @@ ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
 # provider baseURL points at the proxy via _proxy_cfg (merged into the
 # spawn config in spawn_executor). Stopped post-spawn by stop_model_proxy;
 # the proxy's --parent-pid watchdog reaps orphans on early dies.
+# SCOPE NOTE (P2-5): this proves the wiring only -- the child still runs
+# as the same uid until the P2-6 drop step, so it can still read the
+# real auth file; the proxy bounds key use, it does not yet bound key
+# READ. Upstream map: nvidia base is verbatim in the opencode binary;
+# opencode-go's https://opencode.ai/zen/go/v1 is INFERRED from the
+# binary's '/zen/go/v1/usage' string -- verify live before enabling
+# EXEC_MODEL_PROXY in production (gated OFF by default contains it).
 _proxy_cfg=""; _proxy_pid=""
 if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
   _proxy_provider="${MODEL%%/*}"
@@ -143,11 +161,15 @@ if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
   [ -f "$ROOT/scripts/model-proxy.py" ] || die "EXEC_MODEL_PROXY=1 but $ROOT/scripts/model-proxy.py is missing; refusing fail-closed"
   command -v python3 >/dev/null 2>&1 || die "EXEC_MODEL_PROXY=1 but python3 not found on PATH (model proxy requires it); refusing fail-closed"
   _proxy_port_file="$STATE/proxy.port"; _proxy_token_file="$STATE/proxy.token"
+  stop_model_proxy || true # stale-clear any previous attempt's runtime files
   nohup python3 "$ROOT/scripts/model-proxy.py" --port-file "$_proxy_port_file" --token-file "$_proxy_token_file" --upstream-base "$_proxy_upstream" --auth-file "$AUTH_FILE" --provider "$_proxy_provider" --parent-pid $$ >/dev/null 2>"$STATE/proxy.log" &
   _proxy_pid=$!
   printf '%s\n' "$_proxy_pid" >"$STATE/proxy.pid"
   _proxy_wait=0
   while [ ! -s "$_proxy_port_file" ] || [ ! -s "$_proxy_token_file" ]; do
+    if ! kill -0 "$_proxy_pid" 2>/dev/null || [ "$(awk '{print $3}' "/proc/$_proxy_pid/stat" 2>/dev/null || true)" = "Z" ]; then
+      die "model proxy died during startup (pid $_proxy_pid, see $STATE/proxy.log); refusing fail-closed"
+    fi
     _proxy_wait=$((_proxy_wait + 1))
     if [ "$_proxy_wait" -gt 50 ]; then
       echo "opencode-exec: FAIL: model proxy did not come up within ~5s (see $STATE/proxy.log); refusing fail-closed" >&2
