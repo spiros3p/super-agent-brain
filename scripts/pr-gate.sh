@@ -145,6 +145,114 @@ raise SystemExit(0)
 PY
 }
 
+prgate_normalize_remote() { # <remote-url>: print owner/repo normalized (strip scheme/host/.git/trailing /)
+  local _r="${1:-}"
+  _r="$(printf '%s' "$_r" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  _r="${_r%/}"
+  _r="${_r%.git}"
+  case "$_r" in
+    *://*) _r="${_r#*://*/}" ;;
+    *@*:*) _r="${_r##*:}" ;;
+  esac
+  case "$_r" in
+    github.com/*) _r="${_r#github.com/}" ;;
+  esac
+  printf '%s' "$_r"
+}
+
+prgate_builder_repo_keys() { # <owner/repo>: print candidate dispatch-log repo keys, one per line as "col10<TAB>col11abs"; rc1 when none derivable
+  # Candidates (C4): the 'platform' special case (this repo root's own
+  # origin remote normalizes to <owner/repo>) plus every workspace.conf
+  # service row '<dir>|<remote>' whose normalized remote matches
+  # (col10 = dir as written, col11 = $ROOT/<dir>). Conf path honors the
+  # PR_GATE_WORKSPACE_CONF override (same seam prgate_required_checks uses).
+  local _want="${1:-}" _conf="" _root="" _line="" _dir="" _remote="" _norm="" _origin="" _hit=0
+  [ -n "$_want" ] || return 1
+  _conf="${PR_GATE_WORKSPACE_CONF:-$_PRGATE_DIR/workspace.conf}"
+  _root="$(cd "$_PRGATE_DIR/.." && pwd -P)"
+  _origin="$(git -C "$_root" remote get-url origin 2>/dev/null || true)"
+  if [ -n "$_origin" ] && [ "$(prgate_normalize_remote "$_origin")" = "$_want" ]; then
+    printf 'platform\t%s\n' "$_root"
+    _hit=1
+  fi
+  if [ -r "$_conf" ]; then
+    while IFS= read -r _line || [ -n "$_line" ]; do
+      case "$_line" in ''|'#'*) continue ;; esac
+      case "$_line" in *'|'*) ;; *) continue ;; esac
+      _dir="$(printf '%s' "${_line%%|*}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      _remote="$(printf '%s' "${_line#*|}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      [ -n "$_dir" ] && [ -n "$_remote" ] || continue
+      _norm="$(prgate_normalize_remote "$_remote")"
+      if [ -n "$_norm" ] && [ "$_norm" = "$_want" ]; then
+        printf '%s\t%s/%s\n' "$_dir" "$_root" "$_dir"
+        _hit=1
+      fi
+    done < "$_conf"
+  fi
+  [ "$_hit" -eq 1 ]
+}
+
+prgate_builder_model() { # <state-dir> <ticket> <owner/repo> <role> <pr-head-sha>: print dispatch-log builder model, rc1 unproven
+  # C4 interim trust (sonnet-audit-2 P2-4): the builder model is read
+  # from the wrapper's own dispatch-log run record (latest row for
+  # ticket + resolved repo key + role lane incl. -fallback), joined to
+  # dispatch-outcomes.tsv by ticket + repo key + lane + rc=0 + head ==
+  # PR head + outcome ts >= log row ts. Any gap -> rc1 (caller refuses;
+  # no footer fallback at merge time). Ledger rows stream across
+  # rotations via ledger_rows when available (guarded pull-in beside
+  # this file, conf-lib pattern), else plain cat of the current file.
+  local _state="${1:-}" _ticket="${2:-}" _repo="${3:-}" _role="${4:-}" _head="${5:-}"
+  local _keys="" _log="" _outcomes="" _k10="" _k11="" _sel="" _sel_ts="" _sel_model=""
+  [ -n "$_state" ] && [ -n "$_ticket" ] && [ -n "$_repo" ] && [ -n "$_role" ] && [ -n "$_head" ] || return 1
+  _keys="$(prgate_builder_repo_keys "$_repo")" || return 1
+  _k10="$(printf '%s\n' "$_keys" | cut -f1 | paste -sd "$(printf '\037')" -)"
+  _k11="$(printf '%s\n' "$_keys" | cut -f2 | paste -sd "$(printf '\037')" -)"
+  _log="$_state/dispatch-log.tsv"
+  _outcomes="$_state/dispatch-outcomes.tsv"
+  [ -r "$_log" ] || return 1
+  if ! declare -F ledger_rows >/dev/null 2>&1 && [ -f "$_PRGATE_DIR/ledger-lib.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$_PRGATE_DIR/ledger-lib.sh" 2>/dev/null || true
+  fi
+  _sel=""
+  if declare -F ledger_rows >/dev/null 2>&1; then
+    _sel="$(ledger_rows "$_log" 2>/dev/null | awk -F'\t' -v t="$_ticket" -v r="$_role" -v keys="$_k10" -v abss="$_k11" '
+      BEGIN { n = split(keys, K, "\037"); m = split(abss, A, "\037") }
+      $7 == t && ($3 == r || $3 == r "-fallback") && $5 != "" {
+        ok = 0
+        for (i = 1; i <= n; i++) if (K[i] != "" && $10 == K[i]) ok = 1
+        for (i = 1; i <= m; i++) if (A[i] != "" && $11 == A[i]) ok = 1
+        if (ok) { ts = $1; model = $5 }
+      }
+      END { if (model != "") { print ts; print model } }')" || _sel=""
+  fi
+  if [ -z "$_sel" ]; then
+    _sel="$(cat "$_log" 2>/dev/null | awk -F'\t' -v t="$_ticket" -v r="$_role" -v keys="$_k10" -v abss="$_k11" '
+      BEGIN { n = split(keys, K, "\037"); m = split(abss, A, "\037") }
+      $7 == t && ($3 == r || $3 == r "-fallback") && $5 != "" {
+        ok = 0
+        for (i = 1; i <= n; i++) if (K[i] != "" && $10 == K[i]) ok = 1
+        for (i = 1; i <= m; i++) if (A[i] != "" && $11 == A[i]) ok = 1
+        if (ok) { ts = $1; model = $5 }
+      }
+      END { if (model != "") { print ts; print model } }')" || return 1
+  fi
+  [ -n "$_sel" ] || return 1
+  _sel_ts="$(printf '%s\n' "$_sel" | head -n 1)"
+  _sel_model="$(printf '%s\n' "$_sel" | tail -n 1)"
+  [ -n "$_sel_ts" ] && [ -n "$_sel_model" ] || return 1
+  [ -r "$_outcomes" ] || return 1
+  awk -F'\t' -v t="$_ticket" -v r="$_role" -v keys="$_k10" -v ts0="$_sel_ts" -v head="$_head" '
+    BEGIN { n = split(keys, K, "\037") }
+    $3 == t && ($4 == r || $4 == r "-fallback") && $6 == 0 && $1 >= ts0 && $7 == head {
+      ok = 0
+      for (i = 1; i <= n; i++) if (K[i] != "" && $5 == K[i]) ok = 1
+      if (ok) found = 1
+    }
+    END { exit(found ? 0 : 1) }' "$_outcomes" || return 1
+  printf '%s\n' "$_sel_model"
+}
+
 prgate_review_model() { # <state-dir> <ticket> <head-sha>: print "<verdict> <as_run>" of latest matching sidecar row
   # As-run evidence (deerflow-port S3): reads <state-dir>/review-model-checks.tsv
   # (ts_epoch ticket repo head_sha configured as_run verdict) with the

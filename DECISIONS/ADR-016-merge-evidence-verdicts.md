@@ -13,4 +13,3 @@
 ## Addendum 2026-12-31 (sonnet-audit-2 P2-3)
 
 Decision (1)'s `evidence_class` vocabulary extends with three values — `files-missing`, `files-count`, `files-mismatch` — for the SABO_FILES structured verdict (count-header grammar: `SABO_FILES <n>` + exactly n `SABO_FILE <path>` lines immediately before the `SABO_RESULT` marker, validated at outcome-write in `record_review_verdict` by exact set equality against `git diff --name-status -z --find-renames <merge-base(recorded base, head)> <head>`, R/C destination, deletions included). No ledger schema change (same 8 columns); outcome vocabulary unchanged (`{ok, rejected, unverified}` — new classes ride `unverified`, latest-row-wins revocation applies). Precedence: marker shape/head/rc classes resolve first (`rc-nonzero` override intact); files validation applies only when the marker is approved/rejected-shaped, head matches, and rc==0; a rejected verdict with an invalid block records `unverified`, not `rejected`.
-
