@@ -1,6 +1,6 @@
 # ADR-019 - Executor isolation spike: options for hostile-agent-resistant evidence
 
-**Status**: accepted (option A implemented in sonnet-audit-2 — P2-5 proxy, P2-6a provisioning/validation, P2-6b drop seam, P2-7 egress; option C deferred per phase-2 adjudication)
+**Status**: superseded by v1 posture (step 8b: sandbox/proxy/egress extras deleted; option A was implemented in sonnet-audit-2 — P2-5 proxy, P2-6a provisioning/validation, P2-6b drop seam, P2-7 egress; option C deferred per phase-2 adjudication). Rationale: group-sharing exposed `.git/hooks` + `scripts/` to the dropped uid (F22, owner git runs hooks unneutralised), egress was stub-validated only (no live iptables/nft), and the whole stack shipped off by default; the agent in-container can read keys, accepted with compensating controls kept. Revisit only for untrusted repos; code recoverable from the v0.9.0 tag.
 **Date**: 2026-12-30
 **Related**: ADR-005, ADR-009, ADR-015, ADR-016, ADR-017, audit `IDEAS/raw/2026-12-30-sonnet5.6-sabo-audit-v0.7.0.md §Security and safety S1` + Appendix A4/A6, `epics/sonnet-audit/PLAN.md` Spike S1
 

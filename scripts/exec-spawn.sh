@@ -12,9 +12,7 @@
 #     EFFECTIVE_SESSION_ID, SESSION_ID, ROLE, REAL_DIR, AUTH_FILE, BRANCH,
 #     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
 #     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, OPENCODE_BIN,
-#     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off),
-#     EXEC_MODEL_PROXY (entry init, P2-5 gated proxy; 0=off default),
-#     EXEC_SANDBOX_USER/UID/GID + EXEC_RUNTIME_ROOT (entry init, P2-6).
+#     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off).
 #     REPO_LOCK_FD inherited at call time.
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
 #     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
@@ -42,153 +40,6 @@
 #     ledger_close_lock_fds (ledger-lib.sh).
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
 #     plan_snapshot_digest (exec-sync.sh), not directly here.
-
-egress_rule_present() { # rc0 iff the per-user egress rule for EXEC_SANDBOX_USER is provisioned (iptables jump+owner DROP, or nft table); fail-closed false on any gap
-  local _uid="${EXEC_SANDBOX_UID:-}" _lst=""
-  [ -n "$_uid" ] || _uid="$(id -u "${EXEC_SANDBOX_USER:-}" 2>/dev/null || true)"
-  [ -n "$_uid" ] || return 1
-  if command -v iptables >/dev/null 2>&1; then
-    iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1 || return 1
-    _lst="$(iptables -S SABO-EGRESS 2>/dev/null || sudo -n iptables -S SABO-EGRESS 2>/dev/null || true)"
-    [ -n "$_lst" ] || return 1
-    # Same-line rule required (P2-7 fix): ONE -S line must carry both
-    # the bounded --uid-owner <uid> and -j DROP (split RETURN/DROP
-    # rules for other uids must not pass).
-    printf '%s\n' "$_lst" | grep -qE -- "--uid-owner ${_uid}([[:space:]]|$).*-j DROP" || return 1
-    return 0
-  fi
-  if command -v nft >/dev/null 2>&1; then
-    _lst="$(nft list table inet sabo_egress 2>/dev/null || sudo -n nft list table inet sabo_egress 2>/dev/null || true)"
-    [ -n "$_lst" ] || return 1
-    printf '%s\n' "$_lst" | grep -qE -- "skuid ${_uid}([[:space:]]|,|\\)|$).*drop" || return 1
-    return 0
-  fi
-  return 1
-}
-
-validate_egress() { # P2-7: EXEC_EGRESS_FIREWALL=1 requires EXEC_SANDBOX_USER; presence required when sandbox active (test flag off)
-  [ "${EXEC_EGRESS_FIREWALL:-0}" = "1" ] || return 0
-  if [ -z "${EXEC_SANDBOX_USER:-}" ]; then
-    echo "opencode-exec: FAIL: EXEC_EGRESS_FIREWALL=1 requires EXEC_SANDBOX_USER set (egress rules are per-user); set EXEC_SANDBOX_USER (see scripts/exec-user-setup.sh) or unset EXEC_EGRESS_FIREWALL; refusing fail-closed" >&2
-    exit 64
-  fi
-  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
-    return 0 # fixture seam: presence skipped under ROLE_SCOPE_ALLOW_TESTS=1 (same class as the drop)
-  fi
-  if ! egress_rule_present; then
-    echo "opencode-exec: FAIL: egress firewall rule for $EXEC_SANDBOX_USER not present (EXEC_EGRESS_FIREWALL=1); run scripts/exec-user-setup.sh --egress to provision it; refusing fail-closed" >&2
-    exit 64
-  fi
-}
-
-validate_sandbox_user() { # P2-6a entry validation: EXEC_SANDBOX_USER nonempty requires EXEC_MODEL_PROXY=1 + (unless test-hook flag) resolvable user + sudo setpriv drop probe; stores EXEC_SANDBOX_UID/GID for P2-6b; dies 64 fail-closed
-  EXEC_SANDBOX_UID=""; EXEC_SANDBOX_GID=""
-  [ -n "${EXEC_SANDBOX_USER:-}" ] || return 0
-  if [ "${EXEC_MODEL_PROXY:-0}" != "1" ]; then
-    echo "opencode-exec: FAIL: EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER requires EXEC_MODEL_PROXY=1 (sandboxed children must not see real provider keys); set EXEC_MODEL_PROXY=1 in $ROOT/scripts/workspace.conf or unset EXEC_SANDBOX_USER; refusing fail-closed" >&2
-    exit 64
-  fi
-  if declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; then
-    return 0 # fixture seam: existence/probe skipped under ROLE_SCOPE_ALLOW_TESTS=1 (drop disabled there too, P2-6b)
-  fi
-  EXEC_SANDBOX_UID="$(id -u "$EXEC_SANDBOX_USER" 2>/dev/null)" || {
-    echo "opencode-exec: FAIL: EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER does not exist; run scripts/exec-user-setup.sh to provision it; refusing fail-closed" >&2
-    exit 64
-  }
-  EXEC_SANDBOX_GID="$(id -g "$EXEC_SANDBOX_USER" 2>/dev/null)" || {
-    echo "opencode-exec: FAIL: cannot resolve gid for EXEC_SANDBOX_USER=$EXEC_SANDBOX_USER; run scripts/exec-user-setup.sh; refusing fail-closed" >&2
-    exit 64
-  }
-  local _sb_id_bin="/usr/bin/id" _sb_probe=""
-  [ -x "$_sb_id_bin" ] || _sb_id_bin="$(command -v id || true)"
-  if command -v timeout >/dev/null 2>&1; then
-    _sb_probe="$(timeout 10 sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null)" || _sb_probe=""
-  else
-    _sb_probe="$(sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs "$_sb_id_bin" -u 2>/dev/null)" || _sb_probe=""
-  fi
-  if [ "$_sb_probe" != "$EXEC_SANDBOX_UID" ]; then
-    echo "opencode-exec: FAIL: cannot verify sudo setpriv drop to $EXEC_SANDBOX_USER (uid $EXEC_SANDBOX_UID, probe output '$_sb_probe'); run scripts/exec-user-setup.sh and grant passwordless sudo for setpriv; refusing fail-closed" >&2
-    exit 64
-  fi
-  if [ ! -d "${EXEC_RUNTIME_ROOT:-}" ]; then
-    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '${EXEC_RUNTIME_ROOT:-}' does not exist; run scripts/exec-user-setup.sh to create it; refusing fail-closed" >&2
-    exit 64
-  fi
-  if [ ! -x "$EXEC_RUNTIME_ROOT" ] || [ ! -w "$EXEC_RUNTIME_ROOT" ]; then
-    echo "opencode-exec: FAIL: EXEC_RUNTIME_ROOT '$EXEC_RUNTIME_ROOT' is not traversable/writable by the invoker (sabo-exec supplementary group not active in this shell?); activate with 'sg sabo-exec' or re-login after scripts/exec-user-setup.sh; refusing fail-closed" >&2
-    exit 64
-  fi
-}
-
-stop_model_proxy() { # TERM pidfile proxy, short reap wait, KILL fallback, rm runtime files; safe when absent/stale, warn-only
-  if [ -z "${STATE:-}" ] || [ ! -f "$STATE/proxy.pid" ]; then
-    [ -n "${STATE:-}" ] && rm -f "$STATE/proxy.port" "$STATE/proxy.token"
-    return 0
-  fi
-  local _pid="" _n=0 _st=""
-  _pid="$(cat "$STATE/proxy.pid" 2>/dev/null || true)"
-  case "$_pid" in
-    ''|*[!0-9]*) ;;
-    *)
-      # Recycled-pid guard: never signal a pid whose cmdline is not our proxy.
-      if ! tr '\0' ' ' <"/proc/$_pid/cmdline" 2>/dev/null | grep -qF 'model-proxy.py'; then
-        echo "opencode-exec: WARN: pidfile pid $_pid does not look like model-proxy.py; skipping signal, removing runtime files" >&2
-        rm -f "$STATE/proxy.pid" "$STATE/proxy.port" "$STATE/proxy.token"
-        return 0
-      fi
-      kill "$_pid" 2>/dev/null || true
-      while [ "$_n" -lt 20 ]; do
-        kill -0 "$_pid" 2>/dev/null || break
-        _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
-        [ "$_st" = "Z" ] && break
-        sleep 0.1; _n=$((_n + 1))
-      done
-      kill -0 "$_pid" 2>/dev/null || true
-      _st="$(awk '{print $3}' "/proc/$_pid/stat" 2>/dev/null || true)"
-      if [ -n "$_st" ] && [ "$_st" != "Z" ]; then kill -9 "$_pid" 2>/dev/null || true; fi
-      wait "$_pid" 2>/dev/null || true ;;
-  esac
-  rm -f "$STATE/proxy.pid" "$STATE/proxy.port" "$STATE/proxy.token"
-}
-
-start_model_proxy() { # (re)start the key-injecting proxy + dummy auth + _proxy_cfg (P2-5; called at setup and before each verify-repair respawn, v1 step 3 fix)
-  [ "${EXEC_MODEL_PROXY:-0}" = "1" ] || return 0
-_proxy_cfg=""; _proxy_pid=""
-if [ "${EXEC_MODEL_PROXY:-0}" = "1" ]; then
-  _proxy_provider="${MODEL%%/*}"
-  case "$_proxy_provider" in
-    opencode-go) _proxy_upstream="https://opencode.ai/zen/go/v1" ;;
-    nvidia) _proxy_upstream="https://integrate.api.nvidia.com/v1" ;;
-    *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but no upstream base mapped for model provider '$_proxy_provider' (MODEL=$MODEL); refusing fail-closed" >&2; return 1 ;;
-  esac
-  [ -f "$ROOT/scripts/model-proxy.py" ] || { echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but $ROOT/scripts/model-proxy.py is missing; refusing fail-closed" >&2; return 1; }
-  command -v python3 >/dev/null 2>&1 || { echo "opencode-exec: FAIL: EXEC_MODEL_PROXY=1 but python3 not found on PATH (model proxy requires it); refusing fail-closed" >&2; return 1; }
-  _proxy_port_file="$STATE/proxy.port"; _proxy_token_file="$STATE/proxy.token"
-  stop_model_proxy || true # stale-clear any previous attempt's runtime files
-  nohup python3 "$ROOT/scripts/model-proxy.py" --port-file "$_proxy_port_file" --token-file "$_proxy_token_file" --upstream-base "$_proxy_upstream" --auth-file "$AUTH_FILE" --provider "$_proxy_provider" --parent-pid $$ >/dev/null 2>"$STATE/proxy.log" &
-  _proxy_pid=$!
-  printf '%s\n' "$_proxy_pid" >"$STATE/proxy.pid"
-  _proxy_wait=0
-  while [ ! -s "$_proxy_port_file" ] || [ ! -s "$_proxy_token_file" ]; do
-    if ! kill -0 "$_proxy_pid" 2>/dev/null || [ "$(awk '{print $3}' "/proc/$_proxy_pid/stat" 2>/dev/null || true)" = "Z" ]; then
-      echo "opencode-exec: FAIL: model proxy died during startup (pid $_proxy_pid, see $STATE/proxy.log); refusing fail-closed" >&2; return 1
-    fi
-    _proxy_wait=$((_proxy_wait + 1))
-    if [ "$_proxy_wait" -gt 50 ]; then
-      kill "$_proxy_pid" 2>/dev/null || true
-      echo "opencode-exec: FAIL: model proxy did not come up within ~5s (see $STATE/proxy.log); refusing fail-closed" >&2; return 1
-    fi
-    sleep 0.1
-  done
-  _proxy_port="$(cat "$_proxy_port_file")"; _proxy_token="$(cat "$_proxy_token_file")"
-  case "$_proxy_port" in ''|*[!0-9]*) echo "opencode-exec: FAIL: model proxy wrote an invalid port file; refusing fail-closed" >&2; return 1 ;; esac
-  case "$_proxy_token" in ''|*[!0-9a-f]*) echo "opencode-exec: FAIL: model proxy wrote an invalid token file; refusing fail-closed" >&2; return 1 ;; esac
-  rm -f "$MODEL_STATE/data/opencode/auth.json"
-  printf '{"%s":{"type":"api","key":"%s"}}' "$_proxy_provider" "$_proxy_token" >"$MODEL_STATE/data/opencode/auth.json"
-  if [ "$_sandbox_on" -eq 1 ]; then chmod 644 "$MODEL_STATE/data/opencode/auth.json"; else chmod 600 "$MODEL_STATE/data/opencode/auth.json"; fi
-  _proxy_cfg="{\"provider\":{\"$_proxy_provider\":{\"options\":{\"baseURL\":\"http://127.0.0.1:$_proxy_port/${_proxy_upstream#*://*/}\",\"apiKey\":\"$_proxy_token\"}}}}"
-fi
-}
 
 # setup_run_state: task assembly + run state + dispatch log row (globals: TASK STATE MODEL_STATE ROLE_DIR EFFECTIVE_SESSION_ID LOG_FILE)
 setup_run_state() {
@@ -255,19 +106,8 @@ fi
 # two review tickets/commits never share a session). AUTH_FILE was
 # resolved at the top, before this XDG override — only the trio
 # target changes.
-# Sandbox layout (P2-6b): when the drop is active (sandbox user set and
-# test-hook flag off), model-state dirs live under EXEC_RUNTIME_ROOT
-# (group-writable runtime tree) instead of the ledger STATE_ROOT tree.
-_sandbox_on=0; _state_base="$STATE_ROOT"
-if [ -n "${EXEC_SANDBOX_USER:-}" ] && ! { declare -F test_hook_allowed >/dev/null 2>&1 && test_hook_allowed; }; then
-  _sandbox_on=1; _state_base="$EXEC_RUNTIME_ROOT"
-fi
 if [ "$LANE" = "smoke" ]; then
-  if [ "$_sandbox_on" -eq 1 ]; then
-    MODEL_STATE="$EXEC_RUNTIME_ROOT/smoke/${TICKET}-$$"
-  else
-    MODEL_STATE="$STATE"
-  fi
+  MODEL_STATE="$STATE"
 elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   # Ephemeral review session (P2-2): fresh dir + fresh session id per
   # dispatch (epoch+pid suffix; ticket is kebab-validated in the entry
@@ -278,10 +118,10 @@ elif [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   ROLE=""
   ROLE_DIR=""
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_review_${TICKET}_${_eph_epoch}$$"
-  MODEL_STATE="$_state_base/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
+  MODEL_STATE="$STATE_ROOT/review-sessions/$(queue_slug "$REPO_LOG")__${TICKET}-${_eph_epoch}-$$"
 else
   ROLE="${LANE%-fallback}"
-  ROLE_DIR="$_state_base/sessions/$(queue_slug "$REPO_LOG")__${ROLE}__${TICKET}"
+  ROLE_DIR="$STATE_ROOT/sessions/$(queue_slug "$REPO_LOG")__${ROLE}__${TICKET}"
   ROLE_SESSION_ID="ses_$(queue_slug "$REPO_LOG")_${ROLE}_${TICKET}"
   MODEL_STATE="$ROLE_DIR"
 fi
@@ -296,7 +136,7 @@ elif [ "$LANE" != "smoke" ]; then
   EFFECTIVE_SESSION_ID="$ROLE_SESSION_ID"
 fi
 # PF2a run tag: unique per dispatch; spawn children inherit it (ambient, or
-# via the env -i allowlist below in sandbox mode) so finalize can kill
+# via ambient export) so finalize can kill
 # tagged background orphans by /proc environ scan (exec-outcome.sh).
 SABO_RUN_ID="${TICKET}-$(date +%s 2>/dev/null || printf '0')-$$"; export SABO_RUN_ID
 mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
@@ -305,43 +145,12 @@ mkdir -p "$MODEL_STATE/data/opencode" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # data/state/cache trio (XDG_* below; data/ holds the opencode session
 # DB) on every dispatch — idempotent for existing dirs created loose by
 # older runs. (gh dir above is already chmod 700.)
-if [ "$_sandbox_on" -eq 1 ]; then
-  chmod 700 "$STATE"
-  # data/opencode + its log subdir pre-created group-writable BEFORE the
-  # chown below: invoker-side auth symlink/dummy writes into
-  # data/opencode and child log writes + invoker sweep mktemp/mv in log/
-  # must both work cross-uid (P2-6b fix; mkdir above made them 0755).
-  mkdir -p "$MODEL_STATE/data/opencode/log"
-  chmod 2770 "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache" "$MODEL_STATE/data/opencode" "$MODEL_STATE/data/opencode/log"
-  # Hand the fresh trio to the sandbox user (still symlink-free: real
-  # auth symlink/dummy is created below, after the chown, so chown -R
-  # can never follow it to the real auth file).
-  if [ "$EXEC_SANDBOX_UID" != "$(id -u)" ]; then
-    sudo -n chown -R "$EXEC_SANDBOX_UID:$EXEC_SANDBOX_GID" "$MODEL_STATE" \
-      || die "sandbox chown of $MODEL_STATE to $EXEC_SANDBOX_USER failed; run scripts/exec-user-setup.sh and grant passwordless sudo for chown; refusing fail-closed"
-  fi
-else
-  chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
-fi
+chmod 700 "$STATE" "$MODEL_STATE" "$MODEL_STATE/data" "$MODEL_STATE/state" "$MODEL_STATE/cache"
 # GC last-use (v1-s4 fix): refresh top-dir mtime every dispatch (mkdir/chmod
 # do not), so GC's 7d age is last-use, not creation; ROLE_DIR when distinct.
 touch "$MODEL_STATE" 2>/dev/null || true
 if [ -n "${ROLE_DIR:-}" ] && [ "$ROLE_DIR" != "$MODEL_STATE" ]; then touch "$ROLE_DIR" 2>/dev/null || true; fi
 ln -sfn "$AUTH_FILE" "$MODEL_STATE/data/opencode/auth.json"
-# Model proxy (P2-5, gated EXEC_MODEL_PROXY=1, default OFF = zero change):
-# owner-side key-injecting proxy on 127.0.0.1 (scripts/model-proxy.py);
-# child auth becomes a dummy token file (real-auth symlink replaced) and
-# provider baseURL points at the proxy via _proxy_cfg (merged into the
-# spawn config in spawn_executor). Stopped post-spawn by stop_model_proxy;
-# the proxy's --parent-pid watchdog reaps orphans on early dies.
-# SCOPE NOTE (P2-5): this proves the wiring only -- the child still runs
-# as the same uid until the P2-6 drop step, so it can still read the
-# real auth file; the proxy bounds key use, it does not yet bound key
-# READ. Upstream map: nvidia base is verbatim in the opencode binary;
-# opencode-go's https://opencode.ai/zen/go/v1 is INFERRED from the
-# binary's '/zen/go/v1/usage' string -- verify live before enabling
-# EXEC_MODEL_PROXY in production (gated OFF by default contains it).
-start_model_proxy || die "model proxy startup failed; refusing dispatch (EXEC_MODEL_PROXY=1)"
 # Session-creation marker (R3; skipped entirely for review lanes,
 # P2-2 ephemeral: no persistent role dir to mark): read pre-spawn, written post-spawn
 # only on the generated-id path (SESSION_ID empty) and only when the
@@ -514,60 +323,27 @@ _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env
 if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   _plan_cfg='{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow","question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}'
 fi
-# Proxy config (P2-5): non-plan lanes strip OPENCODE_CONFIG_CONTENT by
-# default (_cfg_env); with the proxy on they carry the provider override
-# instead, and plan lanes merge it with _plan_cfg (python3 json merge,
-# disjoint top-level keys agent/provider).
 _cfg_env=(-u OPENCODE_CONFIG_CONTENT)
-if [ -n "${_proxy_cfg:-}" ]; then
-  if [ "$AGENT" = "plan" ]; then
-    _plan_cfg="$(printf '%s' "$_plan_cfg" | python3 -c 'import json,sys; a=json.load(sys.stdin); a.update(json.loads(sys.argv[1])); sys.stdout.write(json.dumps(a,separators=(",",":")))' "$_proxy_cfg")" \
-      || die "EXEC_MODEL_PROXY=1 but merging the provider override into the plan config failed (python3); refusing fail-closed"
-  else
-    _plan_cfg="$_proxy_cfg"
-  fi
-  _cfg_env=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
-fi
-# Sandbox drop prefix (P2-6b, built once before the arms): privileged
-# sudo setpriv when the target uid differs from the invoker, plain
-# setpriv --keep-groups when same-uid (--clear-groups is EPERM
-# unprivileged; Step-0 probe). env -i allowlist replaces the ambient
-# environment (secrets never reach the child). No setsid: Step-0 proved
-# TERM forwarding through timeout->sudo/setpriv->env->binary in both
-# uid forms (setsid only adds fork risk). Empty when sandbox off.
-_drop_prefix=(); _env_prefix=()
-if [ "${_sandbox_on:-0}" = "1" ]; then
-  if [ "$EXEC_SANDBOX_UID" != "$(id -u)" ]; then
-    _drop_prefix=(sudo -n setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --clear-groups --no-new-privs)
-  else
-    _drop_prefix=(setpriv --reuid="$EXEC_SANDBOX_UID" --regid="$EXEC_SANDBOX_GID" --keep-groups --no-new-privs)
-  fi
-  _env_prefix=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$MODEL_STATE" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_STATE_HOME="$XDG_STATE_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_LANE="$LANE" OPENCODE_ROLE="$OPENCODE_ROLE" OPENCODE_AGENT="$AGENT" OPENCODE_MODEL="$MODEL" OPENCODE_VARIANT="$OPENCODE_VARIANT" OPENCODE_TICKET="$TICKET" SABO_RUN_ID="$SABO_RUN_ID" OPENCODE_ORCHESTRATOR_MODEL="$OPENCODE_ORCHESTRATOR_MODEL" OPENCODE_ORCHESTRATOR_VARIANT="$OPENCODE_ORCHESTRATOR_VARIANT")
-  [ -n "$_plan_cfg" ] && _env_prefix+=(OPENCODE_CONFIG_CONTENT="$_plan_cfg")
-  [ -n "${LANG:-}" ] && _env_prefix+=(LANG="$LANG")
-  [ -n "${LC_ALL:-}" ] && _env_prefix+=(LC_ALL="$LC_ALL")
-  [ -n "${TERM:-}" ] && _env_prefix+=(TERM="$TERM")
-fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ] && [ -n "$SPAWN_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   elif [ -n "$SPAWN_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 elif [ -n "$SPAWN_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
-  env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
+  env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
 if [ -f "$_spawn_errtmp" ]; then # replay stderr (deterministic tmp file, no procsub race); WARN-only, spawn rc preserved
   if [ -n "$SPAWN_ERR_FILE" ]; then cat "$_spawn_errtmp" | tee "$SPAWN_ERR_FILE" >&2 {REPO_LOCK_FD}>&- || echo "opencode-exec: WARN: spawn stderr replay failed; spawn rc preserved" >&2; else cat "$_spawn_errtmp" >&2 || echo "opencode-exec: WARN: spawn stderr replay failed; spawn rc preserved" >&2; fi
@@ -578,8 +354,6 @@ if [ -f "$_spawn_errtmp" ]; then # replay stderr (deterministic tmp file, no pro
   rm -f "$_spawn_errtmp"
 fi
 spawn_rc=$rc # raw spawn rc, before plan-integrity rewrite (gates session-created marker)
-# Proxy stop (P2-5): kill before post-run recording; warn-only (watchdog covers missed stops).
-stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
 sabo_kill_run_orphans || true # PF2a primary: kill tagged leftovers NOW (before verify/commit/restore can be mutated); final sweep in write_dispatch_outcome stays as safety net
 return 0
 }

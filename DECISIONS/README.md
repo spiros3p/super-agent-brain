@@ -21,4 +21,4 @@
 | ADR-015 | Local-only execution: remote deletion, uncapped per-repo parallelism, persistent per-ticket sessions | accepted |
 | ADR-016 | Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation (+ 8a C5/E7 amendment) | accepted (amended) |
 | ADR-017 | Approval protocol: head-bound phrase, comment-key consumption ledger, replay refusal | superseded (step 8a) |
-| ADR-019 | Executor isolation: hostile-agent-resistant evidence (option A implemented sonnet-audit-2) | accepted |
+| ADR-019 | Executor isolation: hostile-agent-resistant evidence (option A implemented sonnet-audit-2) | superseded (v1 step 8b) |

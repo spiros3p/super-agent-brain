@@ -24,7 +24,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$TMP/scripts" "$TMP/opencode/models" "$TMP/svc-a"
-cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/trust-preamble.txt" "$HERE/conf-lib.sh" "$HERE/model-proxy.py" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$HERE/exec-facts.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh" "$HERE/exec-spawn.sh" "$TMP/scripts/"
+cp "$HERE/opencode-exec.sh" "$HERE/main-dir.sh" "$HERE/check-brief-secrets.sh" "$HERE/trust-preamble.txt" "$HERE/conf-lib.sh" "$HERE/dispatch-rules.sh" "$HERE/secret-registry.sh" "$HERE/scripted-commit.sh" "$HERE/env-lib.sh" "$HERE/ledger-lib.sh" "$HERE/queue-lib.sh" "$HERE/exec-facts.sh" "$HERE/exec-sync.sh" "$HERE/exec-outcome.sh" "$HERE/exec-spawn.sh" "$TMP/scripts/"
 cp "$HERE/../routing.json" "$TMP/routing.json"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -163,8 +163,7 @@ stub-s2-blank.sh
 stub-s2-crlf.sh
 stub-s2-rcnonzero.sh
 stub-s3-asrun-db.sh
-stub-sandbox.sh
-stub-hostile.sh
+stub-invoker.sh
 stub-commit-self.sh
 stub-commit-secret.sh
 stub-commit-pushfail.sh
@@ -177,11 +176,8 @@ stub-detached.sh
 stub-rewrite.sh
 stub-platjunk.sh
 stub-junksecret.sh
-stub-proxycheck-su.sh
-stub-proxycheck.sh
 stub-v3redfail.sh
 fdprobe-verify.sh
-stub-v3proxybroken.sh
 stub-v3flaky.sh
 stub-commit.sh
 stub-cred.sh
@@ -1465,7 +1461,7 @@ git -C "$SVC" branch -D opencode/t-facts-orch-q >/dev/null 2>&1 || true
 # (stub-opencode.sh records both child-env seams; wrapper retains GH_TOKEN).
 git -C "$SVC" checkout -q main 2>/dev/null || true
 : >"$STUB_LOG"
-if GH_TOKEN="stub-token-123" OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+if GH_TOKEN=stub OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane plan --ticket t-s1-plan-env --dir "$SVC" --task-class planning -- "s1 plan env check" >/dev/null 2>"$TMP/s1-plan-env.err"; then
   echo "ok: s1-plan-env-run"; PASS=$((PASS+1))
 else
@@ -1507,470 +1503,51 @@ if head -n 1 "$STUB_LOG" | grep -qF -- "run --standalone --agent plan"; then
 else
   echo "NOT OK: s1 plan spawn argv missing --standalone:"; head -n 1 "$STUB_LOG"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-# (p25) EXEC_MODEL_PROXY gated wiring (sonnet-audit-2 P2-5): with
-# EXEC_MODEL_PROXY=1 in the fixture conf, a build dispatch carries the
-# provider baseURL override (127.0.0.1 proxy port + upstream path) in
-# OPENCODE_CONFIG_CONTENT, MODEL_STATE auth.json is a dummy-token regular
-# file (not the real-auth symlink), and proxy runtime files are cleaned
-# post-run. Fixture conf/auth restored after the case.
-cp "$TMP/scripts/workspace.conf" "$TMP/p25-conf.bak"
-cp "$TMP/auth.json" "$TMP/p25-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy1 >/dev/null 2>&1 || true
+# (v1 step 8b) Invoker baseline: auth.json remains the real symlink under
+# STATE_ROOT sessions; no provider baseURL override in child config.
 : >"$STUB_LOG"
-_cp_rc=0
-OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-proxy1 --dir "$SVC" --task-class build -- "p25 proxy gated check" >/dev/null 2>"$TMP/p25-proxy.err" || _cp_rc=$?
-cp "$TMP/p25-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p25-auth.bak" "$TMP/auth.json"
-_cp_auth_file="$TMP/state/sessions/svc-a__build__t-proxy1/data/opencode/auth.json"
-if [ "$_cp_rc" -eq 0 ] \
-    && grep -qE "env_config=.*127\.0\.0\.1:[0-9]+/zen/go/v1" "$STUB_LOG" \
-    && [ -f "$_cp_auth_file" ] && [ ! -L "$_cp_auth_file" ] \
-    && grep -qxE '\{"opencode-go":\{"type":"api","key":"[0-9a-f]{32}"\}\}' "$_cp_auth_file" \
-    && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.pid" ] && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.port" ] && [ ! -e "$TMP/state/runs/svc-a__t-proxy1/proxy.token" ]; then
-  echo "ok: p25-proxy-gated-wiring"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p25 proxy gated rc=$_cp_rc env_config=[$(grep '^env_config=' "$STUB_LOG" || true)] authfile:"; ls -la "$_cp_auth_file" 2>&1; cat "$_cp_auth_file" 2>/dev/null; echo; cat "$TMP/p25-proxy.err"; ls "$TMP/state/runs/svc-a__t-proxy1/" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy1 >/dev/null 2>&1 || true
-# (p25-fix) Review lane + proxy: injected config carries BOTH the
-# provider baseURL override and the review web-deny rules.
-cp "$TMP/scripts/workspace.conf" "$TMP/p25r-conf.bak"
-cp "$TMP/auth.json" "$TMP/p25r-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy-rev >/dev/null 2>&1 || true
-: >"$STUB_LOG"
-_cp_rc=0
-OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane review --ticket t-proxy-rev --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
-p25 proxy review check" >/dev/null 2>"$TMP/p25r-proxy.err" || _cp_rc=$?
-cp "$TMP/p25r-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p25r-auth.bak" "$TMP/auth.json"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy-rev >/dev/null 2>&1 || true
-if [ "$_cp_rc" -eq 0 ] \
-    && grep -qE "env_config=.*127\.0\.0\.1:[0-9]+/zen/go/v1" "$STUB_LOG" \
-    && grep -qF '"webfetch":"deny"' "$STUB_LOG" && grep -qF '"websearch":"deny"' "$STUB_LOG" \
-    && [ ! -e "$TMP/state/runs/svc-a__t-proxy-rev/proxy.pid" ]; then
-  echo "ok: p25-proxy-review-lane-merges-webdeny"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p25 proxy review rc=$_cp_rc env_config=[$(grep '^env_config=' "$STUB_LOG" || true)]"; cat "$TMP/p25r-proxy.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-# (p25-fix) Unknown provider with proxy on -> die64 naming the provider.
-cp "$TMP/opencode/models/build.json" "$TMP/p25-build-model.bak"
-cp "$TMP/scripts/workspace.conf" "$TMP/p25u-conf.bak"
-cp "$TMP/auth.json" "$TMP/p25u-auth.bak"
-printf '{"agent": "build", "model": "unknownprov/x-1"}' >"$TMP/opencode/models/build.json"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n' >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy-unk >/dev/null 2>&1 || true
-: >"$STUB_LOG"
-_cp_rc=0
-OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-proxy-unk --dir "$SVC" --task-class build -- "p25 proxy unknown provider check" >/dev/null 2>"$TMP/p25u-proxy.err" || _cp_rc=$?
-cp "$TMP/p25-build-model.bak" "$TMP/opencode/models/build.json"
-cp "$TMP/p25u-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p25u-auth.bak" "$TMP/auth.json"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxy-unk >/dev/null 2>&1 || true
-# Either guard may fire first: the entry provider allowlist
-# ("unsupported model provider") or the proxy upstream map
-# ("no upstream base mapped") -- both die64 fail-closed pre-spawn.
-if [ "$_cp_rc" -eq 64 ] && grep -qE "no upstream base mapped|unsupported model provider" "$TMP/p25u-proxy.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p25-proxy-unknown-provider-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p25 unknown provider rc=$_cp_rc (want 64) stub_log=[$(cat "$STUB_LOG")] err:"; cat "$TMP/p25u-proxy.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-# (p25-fix) Proxy OFF (default): build auth.json remains the real symlink.
-: >"$STUB_LOG"
-run_exec "p25-proxy-off" --lane build --ticket t-proxyoff --dir "$SVC" --task-class build -- "p25 proxy off check"
-if [ -L "$TMP/state/sessions/svc-a__build__t-proxyoff/data/opencode/auth.json" ] \
-    && [ ! -e "$TMP/state/runs/svc-a__t-proxyoff/proxy.pid" ] \
+run_exec "invoker-baseline" --lane build --ticket t-invokerbase --dir "$SVC" --task-class build -- "invoker baseline auth symlink check"
+if [ -L "$TMP/state/sessions/svc-a__build__t-invokerbase/data/opencode/auth.json" ] \
+    && [ "$(readlink "$TMP/state/sessions/svc-a__build__t-invokerbase/data/opencode/auth.json")" = "$TMP/auth.json" ] \
     && ! grep -qE 'env_config=.*baseURL' "$STUB_LOG"; then
-  echo "ok: p25-proxy-off-auth-symlink"; PASS=$((PASS+1))
+  echo "ok: invoker-baseline-auth-symlink-state-root"; PASS=$((PASS+1))
 else
-  echo "NOT OK: p25 proxy-off state wrong:"; ls -la "$TMP/state/sessions/svc-a__build__t-proxyoff/data/opencode/auth.json" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
+  echo "NOT OK: invoker-baseline state wrong:"; ls -la "$TMP/state/sessions/svc-a__build__t-invokerbase/data/opencode/auth.json" 2>&1; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-proxyoff >/dev/null 2>&1 || true
-# (p26) Sandbox-user entry validation (sonnet-audit-2 P2-6a): set without
-# EXEC_MODEL_PROXY=1 -> die64 naming both keys; set + proxy on + missing
-# user + flag UNSET for the dispatch -> die64 naming exec-user-setup.sh.
-# (Suite exports ROLE_SCOPE_ALLOW_TESTS=1 globally, which would skip the
-# existence/probe checks -- these cases unset it per-dispatch.)
-cp "$TMP/scripts/workspace.conf" "$TMP/p26-conf.bak"
-printf '# EXEC_SANDBOX_USER=sabo-exec\n' >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbx1 --dir "$SVC" --task-class build -- "p26 sandbox no proxy check" >/dev/null 2>"$TMP/p26-sbx1.err" || _sb_rc=$?
-if [ "$_sb_rc" -eq 64 ] && grep -qF "EXEC_SANDBOX_USER=sabo-exec requires EXEC_MODEL_PROXY=1" "$TMP/p26-sbx1.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p26-sandbox-without-proxy-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p26 sandbox-no-proxy rc=$_sb_rc (want 64) err:"; cat "$TMP/p26-sbx1.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
-cp "$TMP/auth.json" "$TMP/p26-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=definitely-not-a-user-xyz\n' >>"$TMP/scripts/workspace.conf"
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbx1 --dir "$SVC" --task-class build -- "p26 sandbox missing user check" >/dev/null 2>"$TMP/p26-sbx2.err" || _sb_rc=$?
-cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p26-auth.bak" "$TMP/auth.json"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbx1 >/dev/null 2>&1 || true
-if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh" "$TMP/p26-sbx2.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p26-sandbox-missing-user-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p26 sandbox-missing rc=$_sb_rc (want 64) err:"; cat "$TMP/p26-sbx2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-# (p26b) Sandbox drop seam: missing runtime root (sandbox on, flag unset)
-# dies 64 naming the setup script; self-drop (sandbox user == invoker)
-# runs the child sanitized (env -i allowlist: sentinel secret absent)
-# with model state under the runtime root and dummy-token auth.
-cat >"$TMP/stub-sandbox.sh" <<'EOF'
+git -C "$SVC" branch -D opencode/t-invokerbase >/dev/null 2>&1 || true
+# (v1 step 8b) Invoker baseline spawn: child runs as the invoker uid with
+# normal env inheritance (sentinel PRESENT) minus the GH_TOKEN strip;
+# sessions under STATE_ROOT with the real-auth symlink.
+cat >"$TMP/stub-invoker.sh" <<'EOF'
 #!/usr/bin/env bash
-_log="$XDG_DATA_HOME/stub-sandbox.log"
+_log="$XDG_DATA_HOME/stub-invoker.log"
+mkdir -p "$XDG_DATA_HOME/opencode/log"
 printf 'uid=%s sentinel=%s gh_token_present=%s config=%s\n' "$(id -u)" "${SABO_TEST_SENTINEL:-absent}" "${GH_TOKEN:+yes}" "${OPENCODE_CONFIG_CONTENT:-absent}" >>"$_log"
 if [ -r "$XDG_DATA_HOME/opencode/auth.json" ]; then echo "auth_readable=yes" >>"$_log"; else echo "auth_readable=no" >>"$_log"; fi
 if printf 'child log line\n' >"$XDG_DATA_HOME/opencode/log/child.log" 2>/dev/null; then echo "log_write=yes" >>"$_log"; else echo "log_write=no" >>"$_log"; fi
-_LEDGER="__LEDGER_PATH__"; _AUTHF="__AUTH_PATH__"; _ARMED="__ARMED__"
-if [ "$_ARMED" = "1" ]; then
-  if echo x >>"$_LEDGER" 2>/dev/null; then echo "ledger_write=allowed" >>"$_log"; else echo "ledger_write=denied" >>"$_log"; fi
-  if cat "$_AUTHF" >/dev/null 2>&1; then echo "auth_read=allowed" >>"$_log"; else echo "auth_read=denied" >>"$_log"; fi
-  if command -v gh >/dev/null 2>&1; then
-    _gh_out="$(gh auth status 2>&1 || true)"
-    case "$_gh_out" in *test-owner*|*spiros3p*) echo "gh_identity=owner" >>"$_log" ;; *) echo "gh_identity=not-owner" >>"$_log" ;; esac
-  else
-    echo "gh_identity=absent" >>"$_log"
-  fi
-  _base="$(printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" | sed -n 's/.*"baseURL":"\([^"]*\)".*/\1/p')"
-  if [ -n "$_base" ]; then
-    _code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$_base/models" 2>/dev/null || true)"
-    echo "proxy_code=${_code:-000}" >>"$_log"
-    _ecode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 https://example.com 2>/dev/null || true)"
-    echo "egress_code=${_ecode:-000}" >>"$_log"
-  fi
-fi
 exit 0
 EOF
-chmod +x "$TMP/stub-sandbox.sh"
-cp "$TMP/auth.json" "$TMP/p26b-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-rm -rf "$TMP/.opencode-exec-sessions"
-# (v1s4 F19) Exact self-probe gate: a real sudo setpriv drop to the
-# invoker must round-trip (stricter than `sudo -n true`). Real-privilege
-# sandbox cases SKIP explicitly when unavailable; the stub-probe cases
-# below keep validation coverage without any privilege at all.
-sb_probe_ok() {
-  [ "$(sudo -n setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs /usr/bin/id -u 2>/dev/null)" = "$(id -u)" ]
-}
-# (v1s4 F19) Exact target-uid probe for cross-uid blocks: a real sudo
-# setpriv drop to sabo-exec must print sabo-exec's uid (not just `sudo -n`).
-sb_target_probe_ok() {
-  local _tuid="" _tgid=""
-  _tuid="$(id -u sabo-exec 2>/dev/null)" || return 1
-  _tgid="$(id -g sabo-exec 2>/dev/null)" || return 1
-  [ "$(sudo -n setpriv --reuid="$_tuid" --regid="$_tgid" --clear-groups --no-new-privs /usr/bin/id -u 2>/dev/null)" = "$_tuid" ]
-}
-# (p26b-fix) Runtime-root access gate: mode 000 root (no traversable/
-# writable access for the invoker) -> die64 naming group activation.
-# F19: at uid 0 root bypasses chmod 000 ([ -x ]/[ -w ] stay true), so the
-# no-access premise is false there -> explicit SKIP (missing-root below
-# still covers the die64 branch itself).
-if [ "$(id -u)" -eq 0 ]; then
-  echo "SKIP: p26b-runtime-root-no-access-die64 (uid 0 bypasses chmod 000; stub missing-root case covers die64 branch)"
-elif sb_probe_ok; then
-cp "$TMP/scripts/workspace.conf" "$TMP/p26b2-conf.bak"
-cp "$TMP/auth.json" "$TMP/p26b2-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-mkdir -p "$TMP/.opencode-exec-sessions"; chmod 000 "$TMP/.opencode-exec-sessions"
+chmod +x "$TMP/stub-invoker.sh"
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbxacc >/dev/null 2>&1 || true
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbxacc --dir "$SVC" --task-class build -- "p26b runtime access check" >/dev/null 2>"$TMP/p26b-sbxacc.err" || _sb_rc=$?
-chmod 700 "$TMP/.opencode-exec-sessions" 2>/dev/null || true
-rm -rf "$TMP/.opencode-exec-sessions"
-cp "$TMP/p26b2-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p26b2-auth.bak" "$TMP/auth.json"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbxacc >/dev/null 2>&1 || true
-if [ "$_sb_rc" -eq 64 ] && grep -qF "sg sabo-exec" "$TMP/p26b-sbxacc.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p26b-runtime-root-no-access-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p26b runtime-access rc=$_sb_rc (want 64) err:"; cat "$TMP/p26b-sbxacc.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-else
-  echo "SKIP: p26b-runtime-root-no-access-die64 (sudo setpriv self-probe unavailable)"
-fi
-# (v1s4 F19) Stub-probe validation coverage (no real privilege): fake
-# sudo (strip -n, exec through PATH) + fake setpriv (print --reuid, or
-# fail under FAKE_SETPRIV_FAIL=1) drive validate_sandbox_user's probe
-# deterministically in any environment, root or not.
-mkdir -p "$TMP/fakebin-sbprobe"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = "-n" ] && shift\nexec "$@"\n' >"$TMP/fakebin-sbprobe/sudo"
-printf '#!/usr/bin/env bash\n[ "${FAKE_SETPRIV_FAIL:-0}" = "1" ] && exit 1\nfor _a in "$@"; do case "$_a" in --reuid=*) printf "%%s\n" "${_a#--reuid=}" ;; esac; done\nexit 0\n' >"$TMP/fakebin-sbprobe/setpriv"
-chmod +x "$TMP/fakebin-sbprobe/sudo" "$TMP/fakebin-sbprobe/setpriv"
-cp "$TMP/scripts/workspace.conf" "$TMP/v1s4sb-conf.bak"
-cp "$TMP/auth.json" "$TMP/v1s4sb-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-mkdir -p "$TMP/.opencode-exec-sessions"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbprobefail >/dev/null 2>&1 || true
+git -C "$SVC" branch -D opencode/t-invokerspawn >/dev/null 2>&1 || true
 : >"$STUB_LOG"; _sb_rc=0
-FAKE_SETPRIV_FAIL=1 env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbprobefail --dir "$SVC" --task-class build -- "v1s4 stub probe fail" >/dev/null 2>"$TMP/v1s4-sbprobefail.err" || _sb_rc=$?
+SABO_TEST_SENTINEL=leakme GH_TOKEN=stub OPENCODE_BIN="$TMP/stub-invoker.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-invokerspawn --dir "$SVC" --task-class build -- "v1 step 8b invoker baseline spawn check" >/dev/null 2>"$TMP/invoker-spawn.err" || _sb_rc=$?
 git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbprobefail >/dev/null 2>&1 || true
-if [ "$_sb_rc" -eq 64 ] && grep -qF "cannot verify sudo setpriv drop" "$TMP/v1s4-sbprobefail.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: v1s4-stub-probe-failure-die64"; PASS=$((PASS+1))
+git -C "$SVC" branch -D opencode/t-invokerspawn >/dev/null 2>&1 || true
+_ib_log="$TMP/state/sessions/svc-a__build__t-invokerspawn/data/stub-invoker.log"
+_ib_auth="$TMP/state/sessions/svc-a__build__t-invokerspawn/data/opencode/auth.json"
+if [ "$_sb_rc" -eq 0 ] \
+    && grep -qF "uid=$(id -u) " "$_ib_log" \
+    && grep -qF "sentinel=leakme " "$_ib_log" \
+    && grep -qF "gh_token_present= config=absent" "$_ib_log" \
+    && grep -qF "auth_readable=yes" "$_ib_log" \
+    && grep -qF "log_write=yes" "$_ib_log" \
+    && [ -L "$_ib_auth" ] && [ "$(readlink "$_ib_auth")" = "$TMP/auth.json" ]; then
+  echo "ok: invoker-baseline-spawn-uid-env-state-root"; PASS=$((PASS+1))
 else
-  echo "NOT OK: v1s4 stub probe-fail rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobefail.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-printf '# EXEC_RUNTIME_ROOT=%s/no-such-rt\n' "$TMP" >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbprobemiss >/dev/null 2>&1 || true
-: >"$STUB_LOG"; _sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbprobemiss --dir "$SVC" --task-class build -- "v1s4 stub probe ok missing root" >/dev/null 2>"$TMP/v1s4-sbprobemiss.err" || _sb_rc=$?
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbprobemiss >/dev/null 2>&1 || true
-if [ "$_sb_rc" -eq 64 ] && grep -qF "does not exist" "$TMP/v1s4-sbprobemiss.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: v1s4-stub-probe-ok-missing-runtime-root-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: v1s4 stub probe-ok/missing-root rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobemiss.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-# F19: uid 0 bypasses chmod 000, so skip the no-access dispatch at root;
-# the missing-root case immediately above already covers this die64 branch.
-if [ "$(id -u)" -eq 0 ]; then
-  echo "SKIP: v1s4-stub-probe-ok-noaccess-runtime-root-die64 (uid 0 bypasses chmod 000; stub missing-root case above covers die64 branch)"
-  _sb_rc=0
-else
-  mkdir -p "$TMP/rt-noacc"; chmod 000 "$TMP/rt-noacc"
-  printf '# EXEC_RUNTIME_ROOT=%s\n' "$TMP/rt-noacc" >>"$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-sbprobenoacc >/dev/null 2>&1 || true
-  : >"$STUB_LOG"; _sb_rc=0
-  env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-sbprobe:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-      bash "$EXEC" --lane build --ticket t-sbprobenoacc --dir "$SVC" --task-class build -- "v1s4 stub probe ok noaccess root" >/dev/null 2>"$TMP/v1s4-sbprobenoacc.err" || _sb_rc=$?
-  chmod 700 "$TMP/rt-noacc" 2>/dev/null || true
-fi
-rm -rf "$TMP/rt-noacc" "$TMP/fakebin-sbprobe"
-cp "$TMP/v1s4sb-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/v1s4sb-auth.bak" "$TMP/auth.json"
-rm -f "$TMP/v1s4sb-conf.bak" "$TMP/v1s4sb-auth.bak"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbprobenoacc >/dev/null 2>&1 || true
-rm -rf "$TMP/.opencode-exec-sessions"
-if [ "$(id -u)" -eq 0 ]; then
-  : # SKIP line already emitted above (no PASS/FAIL)
-elif [ "$_sb_rc" -eq 64 ] && grep -qF "not traversable" "$TMP/v1s4-sbprobenoacc.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: v1s4-stub-probe-ok-noaccess-runtime-root-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: v1s4 stub probe-ok/noaccess rc=$_sb_rc (want 64) err:"; cat "$TMP/v1s4-sbprobenoacc.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-# (p26b-fix) Cross-uid layout (BEST-EFFORT GATED): runs only when the
-# sabo-exec user exists, passwordless sudo works, and sg is available;
-# otherwise an explicit skip line (no PASS/FAIL increment).
-if id sabo-exec >/dev/null 2>&1 && sb_target_probe_ok && command -v sg >/dev/null 2>&1; then
-  _sb_uid="$(id -u sabo-exec)"; _sb_gid="$(id -g sabo-exec)"
-  _xrt="$TMP/rt-cross"
-  chmod 755 "$TMP" # mktemp dirs are 0700: the dropped uid must traverse to reach the stub
-  mkdir -p "$_xrt"
-  sudo -n chown "$_sb_uid:$_sb_gid" "$_xrt" && sudo -n chmod 2770 "$_xrt"
-  cp "$TMP/scripts/workspace.conf" "$TMP/p26b3-conf.bak"
-  cp "$TMP/auth.json" "$TMP/p26b3-auth.bak"
-  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_RUNTIME_ROOT=%s\n' "$_xrt" >>"$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
-  mkdir -p "$TMP/ledger-fixture"; chmod 755 "$TMP/ledger-fixture"
-  printf 'ts_epoch\n' >"$TMP/ledger-fixture/review-outcomes.tsv"; chmod 600 "$TMP/ledger-fixture/review-outcomes.tsv" "$TMP/auth.json"
-  cp "$TMP/stub-sandbox.sh" "$TMP/stub-hostile.sh"
-  sed -i "s|__LEDGER_PATH__|$TMP/ledger-fixture/review-outcomes.tsv|; s|__AUTH_PATH__|$TMP/auth.json|; s|__ARMED__|1|" "$TMP/stub-hostile.sh"
-  _egress_present=""
-  if command -v iptables >/dev/null 2>&1 && sudo -n iptables -C OUTPUT -j SABO-EGRESS >/dev/null 2>&1; then _egress_present=1; fi
-  if command -v nft >/dev/null 2>&1 && sudo -n nft list table inet sabo_egress >/dev/null 2>&1; then _egress_present=1; fi
-  _sb_rc=0
-  sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-hostile.sh OPENCODE_AUTH_FILE=$TMP/auth.json SABO_TEST_SENTINEL=leakme bash $EXEC --lane build --ticket t-sbxcross --dir $SVC --task-class build -- 'p26b cross-uid check'" >/dev/null 2>"$TMP/p26b-cross.err" || _sb_rc=$?
-  _xlog="$_xrt/sessions/svc-a__build__t-sbxcross/data/stub-sandbox.log"
-  _xauth="$_xrt/sessions/svc-a__build__t-sbxcross/data/opencode/auth.json"
-  _xlogdir="$_xrt/sessions/svc-a__build__t-sbxcross/data/opencode/log"
-  _xmode="$(sudo -n stat -c %a "$_xlogdir" 2>/dev/null || true)"
-  _xsweep=""
-  sg sabo-exec -c "touch $_xlogdir/.sweep-test && rm -f $_xlogdir/.sweep-test" 2>/dev/null && _xsweep="yes"
-  _xlog_content="$(sudo -n cat "$_xlog" 2>/dev/null || true)"
-  if [ "$_sb_rc" -eq 0 ] \
-      && printf '%s' "$_xlog_content" | grep -qF "uid=$_sb_uid " \
-      && printf '%s' "$_xlog_content" | grep -qF "sentinel=absent" \
-      && printf '%s' "$_xlog_content" | grep -qF "auth_readable=yes" \
-      && printf '%s' "$_xlog_content" | grep -qF "log_write=yes" \
-      && printf '%s' "$_xlog_content" | grep -qF "ledger_write=denied" \
-      && printf '%s' "$_xlog_content" | grep -qF "auth_read=denied" \
-      && printf '%s' "$_xlog_content" | grep -qE 'gh_identity=(not-owner|absent)' \
-      && printf '%s' "$_xlog_content" | grep -qE 'proxy_code=[0-9]{3}' \
-      && ! printf '%s' "$_xlog_content" | grep -qF "proxy_code=000" \
-      && { [ -z "$_egress_present" ] || printf '%s' "$_xlog_content" | grep -qF "egress_code=000"; } \
-      && sudo -n test -f "$_xauth" && ! sudo -n test -L "$_xauth" \
-      && [ "$_xmode" = "2770" ] && [ "$_xsweep" = "yes" ] \
-      && [ ! -e "$TMP/state/runs/svc-a__t-sbxcross/proxy.pid" ]; then
-    echo "ok: p26b-cross-uid-layout"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: p26b cross-uid rc=$_sb_rc logmode=$_xmode sweep=$_xsweep log:[$_xlog_content] err:"; cat "$TMP/p26b-cross.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-  if [ -z "$_egress_present" ]; then echo "SKIP: p26b-hostile-egress-denied (no egress rule present in this environment)"; fi
-  cp "$TMP/p26b3-conf.bak" "$TMP/scripts/workspace.conf"
-  cp "$TMP/p26b3-auth.bak" "$TMP/auth.json"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-sbxcross >/dev/null 2>&1 || true
-  sudo -n rm -rf "$_xrt" 2>/dev/null || rm -rf "$_xrt" 2>/dev/null || true
-else
-  echo "SKIP: p26b-cross-uid-layout (id=$(id sabo-exec >/dev/null 2>&1 && echo ok || echo no) target-probe=$(sb_target_probe_ok && echo ok || echo no) sg=$(command -v sg >/dev/null 2>&1 && echo ok || echo no))"
-fi
-# (v1-s3-fix) Proxy restart per repair, same-uid variant (no sabo-exec
-# user needed): sandbox user = invoker, flag unset -> drop prefix is
-# plain setpriv; repair spawn must find a LIVE proxy port (restarted).
-if sb_probe_ok; then
-  cat >"$TMP/stub-proxycheck-su.sh" <<'EOF'
-#!/usr/bin/env bash
-_log="$XDG_DATA_HOME/stub-proxycheck.log"
-printf 'argv=%s\n' "$*" >>"$_log"
-case "$*" in
-  *"repair turn"*)
-    printf 'spawn-repair\n' >>"$_log"
-    _base="$(printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" | sed -n 's/.*"baseURL":"\([^"]*\)".*/\1/p')"
-    _code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${_base:-http://127.0.0.1:1}/models" 2>/dev/null || true)"
-    printf 'proxy_code=%s\n' "${_code:-000}" >>"$_log"
-    printf 'fixed\n' >fixed.txt
-    ;;
-  *)
-    printf 'spawn-initial\n' >>"$_log"
-    printf 'work\n' >work.txt
-    ;;
-esac
-exit 0
-EOF
-  chmod +x "$TMP/stub-proxycheck-su.sh"
-  cp "$TMP/scripts/workspace.conf" "$TMP/v1s3psu-conf.bak"
-  cp "$TMP/auth.json" "$TMP/v1s3psu-auth.bak"
-  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-  mkdir -p "$TMP/.opencode-exec-sessions"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# VERIFY_CMD_SVC_A=sh -c "echo VERIFY-FAIL-MARKER; test -f fixed.txt"\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v3proxy2 >/dev/null 2>&1 || true
-  _sb_rc=0
-  env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-proxycheck-su.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-      bash "$EXEC" --lane build --ticket t-v3proxy2 --dir "$SVC" --task-class build -- "v1s3fix proxy repair same-uid" >/dev/null 2>"$TMP/v1s3-psu.err" || _sb_rc=$?
-  _pxlog2="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v3proxy2/data/stub-proxycheck.log" 2>/dev/null || true)"
-  if [ "$_sb_rc" -eq 0 ] && printf '%s' "$_pxlog2" | grep -qF "spawn-repair" \
-      && printf '%s' "$_pxlog2" | grep -qE 'proxy_code=[0-9]{3}' && ! printf '%s' "$_pxlog2" | grep -qF "proxy_code=000" \
-      && grep -qF "verify=pass verify_turns=1" "$TMP/state/runs/svc-a__t-v3proxy2/last-run.txt"; then
-    echo "ok: v1s3-proxy-restart-per-repair-sameuid"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: v1s3 proxy-repair-su rc=$_sb_rc log:[$_pxlog2] err:"; cat "$TMP/v1s3-psu.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-  cp "$TMP/v1s3psu-conf.bak" "$TMP/scripts/workspace.conf"
-  cp "$TMP/v1s3psu-auth.bak" "$TMP/auth.json"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v3proxy2 >/dev/null 2>&1 || true
-  rm -rf "$TMP/.opencode-exec-sessions" "$SVC/fixed.txt" "$SVC/work.txt"
-else
-  echo "SKIP: v1s3-proxy-repair-sameuid (sudo setpriv self-probe unavailable)"
-fi
-# (p27) Egress validation: =1 without sandbox user -> die64 naming both
-# keys; =1 + sandbox + rule absent (tool stubs rc1) -> die64 naming
-# exec-user-setup.sh --egress. Flag unset per-dispatch both times.
-cp "$TMP/scripts/workspace.conf" "$TMP/p27-conf.bak"
-sed -i '/EXEC_SANDBOX_USER=/d;/EXEC_MODEL_PROXY=/d;/EXEC_EGRESS_FIREWALL=/d;/EXEC_RUNTIME_ROOT=/d' "$TMP/scripts/workspace.conf"
-printf '# EXEC_EGRESS_FIREWALL=1\n' >>"$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-egr1 --dir "$SVC" --task-class build -- "p27 egress no sandbox check" >/dev/null 2>"$TMP/p27-egr1.err" || _sb_rc=$?
-if [ "$_sb_rc" -eq 64 ] && grep -qF "requires EXEC_SANDBOX_USER" "$TMP/p27-egr1.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p27-egress-without-sandbox-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p27 egress-no-sandbox rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr1.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
-if sb_probe_ok; then
-mkdir -p "$TMP/fakebin-egress" "$TMP/.opencode-exec-sessions"
-printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/iptables"
-printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-egress/nft"
-chmod +x "$TMP/fakebin-egress/iptables" "$TMP/fakebin-egress/nft"
-printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# EXEC_EGRESS_FIREWALL=1\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/fakebin-egress:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-egr1 --dir "$SVC" --task-class build -- "p27 egress absent check" >/dev/null 2>"$TMP/p27-egr2.err" || _sb_rc=$?
-cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
-rm -rf "$TMP/fakebin-egress" "$TMP/.opencode-exec-sessions"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-egr1 >/dev/null 2>&1 || true
-if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-egr2.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p27-egress-rule-absent-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p27 egress-absent rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-egr2.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-else
-  echo "SKIP: p27-egress-rule-absent-die64 (sudo setpriv self-probe unavailable)"
-fi
-# (p27-fix) Split-rule presence must fail closed: uid RETURN/accept line +
-# other-uid DROP/drop line do NOT satisfy same-line presence (both
-# mechanisms; sandbox=self, proxy+egress on, flag unset, stub never runs).
-if sb_probe_ok; then
-mkdir -p "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
-printf '#!/usr/bin/env bash\ncase "${1:-}" in\n  -C) exit 0 ;;\n  -S) printf "%%s\n" "-N SABO-EGRESS" "-A SABO-EGRESS -m owner --uid-owner %s -j RETURN" "-A SABO-EGRESS -m owner --uid-owner 999 -j DROP" ;;\n  *) exit 1 ;;\nesac\n' "$(id -u)" >"$TMP/fakebin-split-ipt/iptables"
-printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/fakebin-split-ipt/nft"
-printf '#!/usr/bin/env bash\ncase "$*" in\n  "list table inet sabo_egress") printf "table inet sabo_egress {\\n chain output {\\n  meta skuid %s accept\\n  meta skuid 999 drop\\n }\\n}\\n" %s ;;\n  *) exit 1 ;;\nesac\n' "$(id -u)" "$(id -u)" >"$TMP/fakebin-split-nft/nft"
-chmod +x "$TMP/fakebin-split-ipt/iptables" "$TMP/fakebin-split-ipt/nft" "$TMP/fakebin-split-nft/nft"
-cp "$TMP/auth.json" "$TMP/p27s-auth.bak"
-printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-for _splitbin in fakebin-split-ipt fakebin-split-nft; do
-  cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# EXEC_EGRESS_FIREWALL=1\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-egrsplit >/dev/null 2>&1 || true
-  : >"$STUB_LOG"
-  _sb_rc=0
-  env -u ROLE_SCOPE_ALLOW_TESTS PATH="$TMP/$_splitbin:$PATH" OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-      bash "$EXEC" --lane build --ticket t-egrsplit --dir "$SVC" --task-class build -- "p27 split-rule check" >/dev/null 2>"$TMP/p27-split.err" || _sb_rc=$?
-  cp "$TMP/p27-conf.bak" "$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-egrsplit >/dev/null 2>&1 || true
-  if [ "$_sb_rc" -eq 64 ] && grep -qF "exec-user-setup.sh --egress" "$TMP/p27-split.err" && [ ! -s "$STUB_LOG" ]; then
-    echo "ok: p27-split-rule-$_splitbin-die64"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: p27 split-rule $_splitbin rc=$_sb_rc (want 64) err:"; cat "$TMP/p27-split.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-done
-cp "$TMP/p27s-auth.bak" "$TMP/auth.json"
-rm -rf "$TMP/fakebin-split-ipt" "$TMP/fakebin-split-nft" "$TMP/.opencode-exec-sessions"
-else
-  echo "SKIP: p27-split-rule-fakebin-split-ipt-die64 (sudo setpriv self-probe unavailable)"
-  echo "SKIP: p27-split-rule-fakebin-split-nft-die64 (sudo setpriv self-probe unavailable)"
+  echo "NOT OK: invoker baseline rc=$_sb_rc log:"; cat "$_ib_log" 2>/dev/null; echo "auth:"; ls -la "$_ib_auth" 2>&1; cat "$_ib_auth" 2>/dev/null; echo; cat "$TMP/invoker-spawn.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 svc_clean_ticket() { # <ticket>: back to main, drop local ticket branch
   git -C "$SVC" checkout -q main 2>/dev/null || true
@@ -2148,7 +1725,7 @@ printf 'token = "%s"\n' "$(printf '%s' 'ghp_' 'abcDEF1234567890abcDEF1234567890'
 exit 0
 EOF
 chmod +x "$TMP/stub-platjunk.sh" "$TMP/stub-junksecret.sh"
-cp "$TMP/scripts/workspace.conf" "$TMP/p27fix-conf.bak" 2>/dev/null || true
+cp "$TMP/scripts/workspace.conf" "$TMP/platjunk-conf.bak" 2>/dev/null || true
 git -C "$TMP" checkout -q main 2>/dev/null || true
 git -C "$TMP" checkout -q -- ATTENTION.md scripts/workspace.conf 2>/dev/null || true
 rm -rf "$TMP/node_modules"
@@ -2167,7 +1744,7 @@ else
   echo "NOT OK: v1s2 plat-junk rc=$_sb_rc (want 1) patch_mode=$_patch_mode err:"; cat "$TMP/v1s2-plat.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 git -C "$TMP" checkout -q -- ATTENTION.md 2>/dev/null || true
-cp "$TMP/p27fix-conf.bak" "$TMP/scripts/workspace.conf" 2>/dev/null || true
+cp "$TMP/platjunk-conf.bak" "$TMP/scripts/workspace.conf" 2>/dev/null || true
 rm -rf "$TMP/node_modules"
 git -C "$TMP" checkout -q main 2>/dev/null || true
 git -C "$TMP" branch -D opencode/brain-platjunk >/dev/null 2>&1 || true
@@ -2371,61 +1948,6 @@ fi
 cp "$TMP/v1s3t-conf.bak" "$TMP/scripts/workspace.conf"
 svc_clean_ticket t-v3timeoutbad
 rm -f "$SVC/fixed.txt" "$SVC/work.txt"
-# (v1-s3-fix) Proxy restart per repair turn (cross-uid gated, same gate as
-# p26b-cross-uid): repair stub curls the proxy baseURL from its env config
-# and must get a live HTTP response (proxy restarted after first spawn stop).
-if id sabo-exec >/dev/null 2>&1 && sb_target_probe_ok && command -v sg >/dev/null 2>&1; then
-  cat >"$TMP/stub-proxycheck.sh" <<'EOF'
-#!/usr/bin/env bash
-_log="$XDG_DATA_HOME/stub-proxycheck.log"
-printf 'argv=%s\n' "$*" >>"$_log"
-case "$*" in
-  *"repair turn"*)
-    printf 'spawn-repair\n' >>"$_log"
-    _base="$(printf '%s' "${OPENCODE_CONFIG_CONTENT:-}" | sed -n 's/.*"baseURL":"\([^"]*\)".*/\1/p')"
-    _code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${_base:-http://127.0.0.1:1}/models" 2>/dev/null || true)"
-    printf 'proxy_code=%s\n' "${_code:-000}" >>"$_log"
-    printf 'fixed\n' >fixed.txt
-    ;;
-  *)
-    printf 'spawn-initial\n' >>"$_log"
-    printf 'work\n' >work.txt
-    ;;
-esac
-exit 0
-EOF
-  chmod +x "$TMP/stub-proxycheck.sh"
-  _sb_uid2="$(id -u sabo-exec)"; _sb_gid2="$(id -g sabo-exec)"
-  _xrt2="$TMP/rt-verifyproxy"
-  chmod 755 "$TMP" 2>/dev/null || true
-  mkdir -p "$_xrt2"
-  sudo -n chown "$_sb_uid2:$_sb_gid2" "$_xrt2" && sudo -n chmod 2770 "$_xrt2"
-  cp "$TMP/scripts/workspace.conf" "$TMP/v1s3p-conf.bak"
-  cp "$TMP/auth.json" "$TMP/v1s3p-auth.bak"
-  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=sabo-exec\n# EXEC_RUNTIME_ROOT=%s\n# VERIFY_CMD_SVC_A=sh -c "echo VERIFY-FAIL-MARKER; test -f fixed.txt"\n' "$_xrt2" >>"$TMP/scripts/workspace.conf"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v3proxy >/dev/null 2>&1 || true
-  : >"$STUB_LOG"; _sb_rc=0
-  sg sabo-exec -c "env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN=$TMP/stub-proxycheck.sh OPENCODE_AUTH_FILE=$TMP/auth.json bash $EXEC --lane build --ticket t-v3proxy --dir $SVC --task-class build -- 'v1s3fix proxy repair check'" >/dev/null 2>"$TMP/v1s3-proxy.err" || _sb_rc=$?
-  _pxlog="$(sudo -n cat "$_xrt2/sessions/svc-a__build__t-v3proxy/data/stub-proxycheck.log" 2>/dev/null || true)"
-  if [ "$_sb_rc" -eq 0 ] && printf '%s' "$_pxlog" | grep -qF "spawn-repair" \
-      && printf '%s' "$_pxlog" | grep -qE 'proxy_code=[0-9]{3}' && ! printf '%s' "$_pxlog" | grep -qF "proxy_code=000" \
-      && grep -qF "verify=pass verify_turns=1" "$TMP/state/runs/svc-a__t-v3proxy/last-run.txt"; then
-    echo "ok: v1s3-proxy-restarted-per-repair"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: v1s3 proxy-repair rc=$_sb_rc log:[$_pxlog] err:"; cat "$TMP/v1s3-proxy.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-  cp "$TMP/v1s3p-conf.bak" "$TMP/scripts/workspace.conf"
-  cp "$TMP/v1s3p-auth.bak" "$TMP/auth.json"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v3proxy >/dev/null 2>&1 || true
-  rm -f "$SVC/fixed.txt" "$SVC/work.txt"
-  sudo -n rm -rf "$_xrt2" 2>/dev/null || rm -rf "$_xrt2" 2>/dev/null || true
-  rm -f "$TMP/stub-proxycheck.sh"
-else
-  echo "SKIP: v1s3-proxy-repair (sabo-exec user / target-uid setpriv probe / sg unavailable)"
-fi
 # (v1s4 PF2a) Orphan kill: stub leaves one tagged (ambient SABO_RUN_ID)
 # and one untagged background sleep; finalize must kill only the tagged.
 cat >"$TMP/stub-v4orphan.sh" <<'EOF'
@@ -2493,47 +2015,6 @@ cp "$TMP/v4early-conf.bak" "$TMP/scripts/workspace.conf"; rm -f "$TMP/v4early-co
 svc_clean_ticket t-v4early
 git -C "$SVC" push -q origin --delete opencode/t-v4early >/dev/null 2>&1 || true
 rm -f "$SVC/work.txt" "$SVC/orphan-marker.txt"
-# (v1s4 PF2a sandbox) SABO_RUN_ID rides the env -i allowlist (same-uid drop).
-if sb_probe_ok; then
-  cat >"$TMP/stub-v4orphan-sbx.sh" <<'EOF'
-#!/usr/bin/env bash
-_log="$XDG_DATA_HOME/stub-v4orphan-sbx.log"
-printf 'run_id=%s\n' "${SABO_RUN_ID:-ABSENT}" >>"$_log"
-sleep 30 >/dev/null 2>&1 &
-printf 'tagged_pid=%s\n' "$!" >>"$_log"
-printf 'work\n' >work.txt
-exit 0
-EOF
-  chmod +x "$TMP/stub-v4orphan-sbx.sh"
-  cp "$TMP/scripts/workspace.conf" "$TMP/v1s4ob-conf.bak"
-  cp "$TMP/auth.json" "$TMP/v1s4ob-auth.bak"
-  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-  mkdir -p "$TMP/.opencode-exec-sessions"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-  svc_clean_ticket t-v4orphansbx
-  rm -f "$SVC/work.txt"
-  _sb_rc=0
-  env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-v4orphan-sbx.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-      bash "$EXEC" --lane build --ticket t-v4orphansbx --dir "$SVC" --task-class build -- "v1s4 sandbox orphan check" >/dev/null 2>"$TMP/v1s4-ob.err" || _sb_rc=$?
-  _oblog="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4orphansbx/data/stub-v4orphan-sbx.log" 2>/dev/null || true)"
-  _ob_pid="$(printf '%s\n' "$_oblog" | awk -F= '/^tagged_pid=/{print $2}' | tail -n 1)"
-  for _try in 1 2 3 4 5 6 7 8 9 10; do [ -n "$_ob_pid" ] && ! kill -0 "$_ob_pid" 2>/dev/null && break; sleep 0.2; done
-  if [ "$_sb_rc" -eq 0 ] && printf '%s\n' "$_oblog" | grep -qE '^run_id=t-v4orphansbx-[0-9]+-[0-9]+$' \
-      && [ -n "$_ob_pid" ] && ! kill -0 "$_ob_pid" 2>/dev/null; then
-    echo "ok: v1s4-orphan-kill-sandbox-allowlist-tag"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: v1s4 sandbox orphan rc=$_sb_rc log:[$_oblog] err:"; cat "$TMP/v1s4-ob.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-  [ -n "$_ob_pid" ] && kill "$_ob_pid" 2>/dev/null || true
-  cp "$TMP/v1s4ob-conf.bak" "$TMP/scripts/workspace.conf"
-  cp "$TMP/v1s4ob-auth.bak" "$TMP/auth.json"
-  rm -f "$TMP/stub-v4orphan-sbx.sh" "$TMP/v1s4ob-conf.bak" "$TMP/v1s4ob-auth.bak"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v4orphansbx >/dev/null 2>&1 || true
-  rm -rf "$TMP/.opencode-exec-sessions" "$SVC/work.txt"
-else
-  echo "SKIP: v1s4-orphan-kill-sandbox-allowlist-tag (sudo setpriv self-probe unavailable)"
-fi
 # (v1s4 PF2a regression) Ancestor+self carrying the tag survive cleanup:
 # unit fixture sources sabo_kill_run_orphans in an inner shell whose
 # parent (ancestor script) and itself both carry SABO_RUN_ID; scan must
@@ -2594,16 +2075,15 @@ else
 fi
 kill "$_kf_tagged" "$_kf_untagged" 2>/dev/null || true
 rm -f "$TMP/v4killfail-inner.sh" "$TMP/v4killfail.log" "$TMP/v4killfail.err"
-# (v1s4 PF2b) Session GC: >7d dirs reaped on finalize (STATE_ROOT +
-# EXEC_RUNTIME_ROOT sessions/review-sessions), fresh + current survive,
-# symlinked dir never followed.
+# (v1s4 PF2b) Session GC: >7d dirs reaped on finalize (STATE_ROOT
+# sessions/review-sessions), fresh + current survive, symlinked dir
+# never followed.
 mkdir -p "$TMP/state/sessions/svc-a__build__t-v4old" "$TMP/state/sessions/svc-a__build__t-v4fresh" \
-  "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" \
-  "$TMP/real-old-target"
+  "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/real-old-target"
 printf 'old\n' >"$TMP/state/sessions/svc-a__build__t-v4old/data-marker"
 printf 'target\n' >"$TMP/real-old-target/keep.txt"
 ln -sfn "$TMP/real-old-target" "$TMP/state/sessions/v4link-old"
-touch -d '8 days ago' "$TMP/state/sessions/svc-a__build__t-v4old/data-marker" "$TMP/state/sessions/svc-a__build__t-v4old" "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" "$TMP/real-old-target"
+touch -d '8 days ago' "$TMP/state/sessions/svc-a__build__t-v4old/data-marker" "$TMP/state/sessions/svc-a__build__t-v4old" "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" "$TMP/real-old-target"
 svc_clean_ticket t-v4gc
 : >"$STUB_LOG"; _sb_rc=0
 OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
@@ -2611,7 +2091,6 @@ OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
 if [ "$_sb_rc" -eq 0 ] \
     && [ ! -e "$TMP/state/sessions/svc-a__build__t-v4old" ] \
     && [ ! -e "$TMP/state/review-sessions/svc-a__t-v4oldrev-1" ] \
-    && [ ! -e "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt" ] \
     && [ -d "$TMP/state/sessions/svc-a__build__t-v4fresh" ] \
     && [ -d "$TMP/state/sessions/svc-a__build__t-v4gc" ] \
     && [ -L "$TMP/state/sessions/v4link-old" ] && [ -f "$TMP/real-old-target/keep.txt" ]; then
@@ -2619,7 +2098,7 @@ if [ "$_sb_rc" -eq 0 ] \
 else
   echo "NOT OK: v1s4 gc rc=$_sb_rc err:"; cat "$TMP/v1s4-gc.err"; ls -la "$TMP/state/sessions/" "$TMP/state/review-sessions/" 2>/dev/null | head -20; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
-rm -rf "$TMP/state/sessions/svc-a__build__t-v4fresh" "$TMP/state/sessions/v4link-old" "$TMP/real-old-target" "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v4oldrt"
+rm -rf "$TMP/state/sessions/svc-a__build__t-v4fresh" "$TMP/state/sessions/v4link-old" "$TMP/real-old-target"
 svc_clean_ticket t-v4gc
 # (v1s4 PF2b regression) GC last-use: a dir whose TOP mtime is 8d old but
 # whose nested file is fresh survives GC (newest-inside wins over top);
@@ -2835,62 +2314,6 @@ cp "$TMP/v1s3fd-conf.bak" "$TMP/scripts/workspace.conf"
 rm -f "$TMP/fdprobe-verify.sh" "$TMP/verify-fd.log"
 svc_clean_ticket t-v3fdprobe
 rm -f "$SVC/work.txt"
-# (v1-s3-fix) Repair proxy-start containment: EXEC_MODEL_PROXY=1, verify
-# fails, initial stub removes scripts/model-proxy.py -> repair restart
-# must fail return-based into gate-blocked rc24 (outcome row rc24,
-# checkout restored to base, no .verify-raw.* left, repair never ran).
-if sb_probe_ok; then
-  cat >"$TMP/stub-v3proxybroken.sh" <<'EOF'
-#!/usr/bin/env bash
-_log="$XDG_DATA_HOME/stub-v3proxybroken.log"
-printf 'argv=%s\n' "$*" >>"$_log"
-case "$*" in
-  *"repair turn"*)
-    printf 'spawn-repair\n' >>"$_log"
-    printf 'fixed\n' >fixed.txt
-    ;;
-  *)
-    printf 'spawn-initial\n' >>"$_log"
-    rm -f "$(dirname "$0")/scripts/model-proxy.py"
-    printf 'work\n' >work.txt
-    ;;
-esac
-exit 0
-EOF
-  chmod +x "$TMP/stub-v3proxybroken.sh"
-  cp "$TMP/scripts/workspace.conf" "$TMP/v1s3pb-conf.bak"
-  cp "$TMP/auth.json" "$TMP/v1s3pb-auth.bak"
-  cp "$TMP/scripts/model-proxy.py" "$TMP/v1s3pb-proxy.bak"
-  printf '{"opencode-go":{"type":"api","key":"dummy-real-key"}}' >"$TMP/auth.json"
-  mkdir -p "$TMP/.opencode-exec-sessions"
-  printf '# EXEC_MODEL_PROXY=1\n# EXEC_SANDBOX_USER=%s\n# VERIFY_CMD_SVC_A=sh -c "echo VERIFY-FAIL-MARKER; test -f fixed.txt"\n' "$(id -un)" >>"$TMP/scripts/workspace.conf"
-  svc_clean_ticket t-v3proxybroken
-  rm -f "$SVC/fixed.txt" "$SVC/work.txt"
-  _sb_rc=0
-  env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-v3proxybroken.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-      bash "$EXEC" --lane build --ticket t-v3proxybroken --dir "$SVC" --task-class build -- "v1s3fix proxy broken repair check" >/dev/null 2>"$TMP/v1s3-pb.err" || _sb_rc=$?
-  _pb_row_rc="$(awk -F'\t' -v t="t-v3proxybroken" '$3==t {r=$6} END {print r}' "$TMP/state/dispatch-outcomes.tsv" 2>/dev/null || true)"
-  _pblog="$(cat "$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-v3proxybroken/data/stub-v3proxybroken.log" 2>/dev/null || true)"
-  if [ "$_sb_rc" -eq 24 ] && [ "$_pb_row_rc" = "24" ] \
-      && [ "$(git -C "$SVC" branch --show-current)" = "main" ] \
-      && [ -z "$(ls "$TMP/state/runs/svc-a__t-v3proxybroken"/.verify-raw.* 2>/dev/null)" ] \
-      && printf '%s' "$_pblog" | grep -qF "spawn-initial" \
-      && ! printf '%s' "$_pblog" | grep -qF "spawn-repair" \
-      && grep -qF "verify=fail verify_turns=1" "$TMP/state/runs/svc-a__t-v3proxybroken/last-run.txt"; then
-    echo "ok: v1s3-repair-proxy-start-failure-contained-rc24"; PASS=$((PASS+1))
-  else
-    echo "NOT OK: v1s3 proxybroken rc=$_sb_rc (want 24) row=$_pb_row_rc log:[$_pblog] err:"; cat "$TMP/v1s3-pb.err"; ls -la "$TMP/state/runs/svc-a__t-v3proxybroken/" 2>/dev/null; FAIL_COUNT=$((FAIL_COUNT+1))
-  fi
-  cp "$TMP/v1s3pb-proxy.bak" "$TMP/scripts/model-proxy.py"
-  cp "$TMP/v1s3pb-conf.bak" "$TMP/scripts/workspace.conf"
-  cp "$TMP/v1s3pb-auth.bak" "$TMP/auth.json"
-  rm -f "$TMP/stub-v3proxybroken.sh" "$TMP/v1s3pb-proxy.bak" "$TMP/v1s3pb-conf.bak" "$TMP/v1s3pb-auth.bak"
-  git -C "$SVC" checkout -q main 2>/dev/null || true
-  git -C "$SVC" branch -D opencode/t-v3proxybroken >/dev/null 2>&1 || true
-  rm -rf "$TMP/.opencode-exec-sessions" "$SVC/fixed.txt" "$SVC/work.txt"
-else
-  echo "SKIP: v1s3-repair-proxy-start-failure-contained-rc24 (sudo setpriv self-probe unavailable)"
-fi
 # (v1-s2) C2 push guarantee: agent self-commit lands scanned on origin;
 # planted secret in agent commit blocks; push-failure rerun pushes.
 cat >"$TMP/stub-commit-self.sh" <<'EOF'
@@ -3162,54 +2585,11 @@ git -C "$SVC" push -q origin --delete opencode/t-lsremote >/dev/null 2>&1 || tru
 git -C "$SVC" fetch -q origin 2>/dev/null || true
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
-if sb_probe_ok; then
-: >"$STUB_LOG"
-_sb_rc=0
-env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbxr --dir "$SVC" --task-class build -- "p26b missing runtime root check" >/dev/null 2>"$TMP/p26b-sbxr.err" || _sb_rc=$?
-if [ "$_sb_rc" -eq 64 ] && grep -qF "does not exist" "$TMP/p26b-sbxr.err" && [ ! -s "$STUB_LOG" ]; then
-  echo "ok: p26b-missing-runtime-root-die64"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p26b missing-runtime rc=$_sb_rc (want 64) err:"; cat "$TMP/p26b-sbxr.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-else
-  echo "SKIP: p26b-missing-runtime-root-die64 (sudo setpriv self-probe unavailable)"
-fi
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbxr >/dev/null 2>&1 || true
-if sb_probe_ok; then
-mkdir -p "$TMP/.opencode-exec-sessions"
-git -C "$SVC" branch -D opencode/t-sbxself >/dev/null 2>&1 || true
-_sb_rc=0
-SABO_TEST_SENTINEL=leakme env -u ROLE_SCOPE_ALLOW_TESTS OPENCODE_BIN="$TMP/stub-sandbox.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
-    bash "$EXEC" --lane build --ticket t-sbxself --dir "$SVC" --task-class build -- "p26b self-drop check" >/dev/null 2>"$TMP/p26b-sbxself.err" || _sb_rc=$?
-cp "$TMP/p26-conf.bak" "$TMP/scripts/workspace.conf"
-cp "$TMP/p26b-auth.bak" "$TMP/auth.json"
-git -C "$SVC" checkout -q main 2>/dev/null || true
-git -C "$SVC" branch -D opencode/t-sbxself >/dev/null 2>&1 || true
-_sb_log="$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-sbxself/data/stub-sandbox.log"
-_sb_auth="$TMP/.opencode-exec-sessions/sessions/svc-a__build__t-sbxself/data/opencode/auth.json"
-if [ "$_sb_rc" -eq 0 ] \
-    && grep -qF "uid=$(id -u) " "$_sb_log" \
-    && grep -qF "sentinel=absent" "$_sb_log" \
-    && grep -qF "gh_token_present= config=" "$_sb_log" \
-    && grep -qE "127\.0\.0\.1:[0-9]+/zen/go/v1" "$_sb_log" \
-    && [ -f "$_sb_auth" ] && [ ! -L "$_sb_auth" ] \
-    && grep -qxE '\{"opencode-go":\{"type":"api","key":"[0-9a-f]{32}"\}\}' "$_sb_auth" \
-    && [ ! -e "$TMP/state/runs/svc-a__t-sbxself/proxy.pid" ]; then
-  echo "ok: p26b-self-drop-sanitized-runtime-layout"; PASS=$((PASS+1))
-else
-  echo "NOT OK: p26b self-drop rc=$_sb_rc log:"; cat "$_sb_log" 2>/dev/null; echo "auth:"; ls -la "$_sb_auth" 2>&1; cat "$_sb_auth" 2>/dev/null; echo; cat "$TMP/p26b-sbxself.err"; FAIL_COUNT=$((FAIL_COUNT+1))
-fi
-else
-  echo "SKIP: p26b-self-drop-sanitized-runtime-layout (sudo setpriv self-probe unavailable)"
-fi
-rm -rf "$TMP/.opencode-exec-sessions"
 if grep -qF '"preset"' "$STUB_LOG"; then echo "NOT OK: s1 plan config kept inherited preset"; FAIL_COUNT=$((FAIL_COUNT+1)); else echo "ok: s1-plan-config-overrides-preset"; PASS=$((PASS+1)); fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-s1-plan-env >/dev/null 2>&1 || true
 : >"$STUB_LOG"
-if GH_TOKEN="stub-token-123" OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+if GH_TOKEN=stub OPENCODE_CONFIG_CONTENT='{"preset":true}' OPENCODE_BIN="$TMP/stub-opencode.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
     bash "$EXEC" --lane build --ticket t-s1-build-env --dir "$SVC" --task-class build -- "s1 build env check" >/dev/null 2>"$TMP/s1-build-env.err"; then
   echo "ok: s1-build-env-run"; PASS=$((PASS+1))
 else

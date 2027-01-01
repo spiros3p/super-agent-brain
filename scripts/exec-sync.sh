@@ -118,11 +118,6 @@ check_branch_base() {
 # (tree-clean, as post-run restore) and deletes a branch this run created.
 restore_on_preexec_fail() {
   trap - EXIT
-  # P2-5: stop the model proxy if one is running (warn-only; the proxy's
-  # parent-pid watchdog also reaps it when this process exits).
-  if declare -F stop_model_proxy >/dev/null 2>&1; then
-    stop_model_proxy || echo "opencode-exec: WARN: model proxy stop during pre-exec restore failed; continuing restore" >&2
-  fi
   local _target="${START_BRANCH:-$BASE}" _dl_rc=0 _dl_out=""
   # E1: a failed git status is dirty/unknown here too: never check out
   # over a tree whose state could not be read.

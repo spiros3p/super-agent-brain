@@ -1118,7 +1118,7 @@ unset PUMP_STUB_REVIEW_DIR
 # pump restores the stash into the fallback checkout (committed) ->
 # fallback stub SEES partial.txt, completes -> done (local-only commit).
 REAL="$TMP/realroot"; mkdir -p "$REAL/scripts" "$REAL/opencode/models" "$REAL/svc-real"
-for _f in opencode-exec.sh main-dir.sh check-brief-secrets.sh trust-preamble.txt conf-lib.sh model-proxy.py dispatch-rules.sh secret-registry.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh repo-queue.sh queue-supervisor.sh dispatch-guard.sh; do cp "$HERE/$_f" "$REAL/scripts/$_f"; done
+for _f in opencode-exec.sh main-dir.sh check-brief-secrets.sh trust-preamble.txt conf-lib.sh dispatch-rules.sh secret-registry.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh repo-queue.sh queue-supervisor.sh dispatch-guard.sh; do cp "$HERE/$_f" "$REAL/scripts/$_f"; done
 cp "$TMP/scripts/executor-mode.sh" "$TMP/scripts/quota-meter.sh" "$REAL/scripts/"
 cp "$TMP/routing.json" "$REAL/routing.json"
 cp "$TMP/opencode/models/build.json" "$TMP/opencode/models/build-fallback.json" "$TMP/opencode/models/review.json" "$REAL/opencode/models/"
