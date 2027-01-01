@@ -11,7 +11,8 @@ if [[ ! -f "$CONF" ]]; then
   exit 1
 fi
 
-while IFS='|' read -r dir remote; do
+while IFS='|' read -r dir remote || [ -n "${dir:-}" ]; do
+  remote="${remote%$'\r'}"; dir="${dir%$'\r'}"
   # skip blank lines and comments
   [[ -z "${dir:-}" || "$dir" =~ ^# ]] && continue
   if [[ "$remote" == FILL* || -z "${remote:-}" ]]; then
