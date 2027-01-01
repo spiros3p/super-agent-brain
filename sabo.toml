@@ -1,0 +1,42 @@
+state_db = ".sabo/state.db"
+workspace = "super-agent-brain"
+
+[[repos]]
+name = "sobp-cms"
+path = "/workspace/sobp-sabo/sobp-cms"
+verify = "npx tsc --noEmit"
+
+[[repos]]
+name = "sobp-n8n-workflows"
+path = "/workspace/sobp-sabo/sobp-n8n-workflows"
+verify = "python3 -c \"import json,glob; [json.load(open(f)) for f in sorted(glob.glob('canonical/workflows/*.json'))]\""
+
+[[repos]]
+name = "sobp-platform"
+path = "/workspace/sobp-sabo/sobp-platform"
+verify = "python3 -c \"import yaml; yaml.safe_load(open('compose.yml')); yaml.safe_load(open('compose.dev.yml'))\""
+
+[[repos]]
+name = "sobp-runner-service"
+path = "/workspace/sobp-sabo/sobp-runner-service"
+verify = "bash -c 'if [ -d tests ]; then python3 -m pytest -q; else python3 -m compileall -q app; fi'"
+
+[[repos]]
+name = "sobp-sabo"
+path = "/workspace/sobp-sabo"
+verify = "bash scripts/run-tests.sh"
+
+[lanes]
+build = "opencode-go/muse-ember-1.1"
+review = "opencode-go/glm-5.3-flash"
+plan = "opencode-go/glm-5.3-flash"
+build_fallback = "opencode-go/deepseek-v4.1-flash"
+opencode_bin = "opencode"
+gh_bin = "gh"
+gitleaks_bin = "gitleaks"
+
+[worker]
+poll_seconds = 5
+run_timeout_seconds = 3600
+verify_timeout_seconds = 900
+notify_url = ""
