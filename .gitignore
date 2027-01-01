@@ -24,3 +24,7 @@ __pycache__/
 # /example-api
 .opencode-exec-sessions/
 .sabo/
+sobp-cms/
+sobp-n8n-workflows/
+sobp-platform/
+sobp-runner-service/
