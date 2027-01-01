@@ -1074,6 +1074,10 @@ def test_registry_broken_fail_closed(tmp_path):
                   env_extra={"OPENCODE_EXEC_STATE": str(reg_state)})
     assert fx.task_row(tid)["state"] == "failed"
     assert fx.invocations() == []
+    conn = fx.db()
+    evs = [r[0] for r in conn.execute("SELECT evidence_json FROM runs WHERE task_id=?", (tid,))]
+    conn.close()
+    assert any("redaction_failed" in e for e in evs), evs
     assert "redaction failed" in (res.stdout + res.stderr) or "thread error" in (res.stdout + res.stderr)
 
 
@@ -1207,6 +1211,25 @@ def test_gh_agent_env_malformed_fails_startup(tmp_path, monkeypatch):
     res = fx.sabo("worker", "--once", expect=None, env_extra={"HOME": str(home)})
     assert res.returncode != 0
     assert "gh-agent env" in res.stderr and "line 2" in res.stderr
+    assert fx.invocations() == []
+
+
+def test_gh_agent_env_empty_token_fails_start(tmp_path, monkeypatch):
+    """SHOULD 1: present gh-agent.env with empty GH_TOKEN aborts worker
+    start naming the file (never the value); nothing spawns."""
+    monkeypatch.delenv("WORKSPACE_SLUG", raising=False)
+    monkeypatch.delenv("GH_AGENT_ENV", raising=False)
+    fx = Fx(tmp_path)
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "ws"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "gh-agent.env").write_text("GH_TOKEN=\n")
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("never runs")
+    res = fx.sabo("worker", "--once", expect=None, env_extra={"HOME": str(home)})
+    assert res.returncode != 0
+    assert "gh-agent env" in res.stderr and "GH_TOKEN" in res.stderr
     assert fx.invocations() == []
 
 
