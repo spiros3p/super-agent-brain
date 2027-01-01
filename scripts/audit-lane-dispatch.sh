@@ -19,12 +19,10 @@ STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # missing/malformed config (no built-in fallback defaults — the checker
 # fails closed on bad config).
 FLAGSHIP_PATS="$(dr_routing_flagship_models | tr '[:upper:]' '[:lower:]' | tr ' ' '|')"
-LOG=""; EXTRA_REPOS=""
+LOG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repos) EXTRA_REPOS="$EXTRA_REPOS ${2:?audit-lane-dispatch: --repos needs a value}"; shift 2 ;;
-    --repos=*) EXTRA_REPOS="$EXTRA_REPOS ${1#--repos=}"; shift ;;
-    -h|--help) echo "usage: audit-lane-dispatch.sh [log-path] [--repos \"owner/repo ...\"]"; exit 0 ;;
+    -h|--help) echo "usage: audit-lane-dispatch.sh [log-path]"; exit 0 ;;
     --) shift; break ;;
     --*) echo "audit-lane-dispatch: unknown arg $1" >&2; exit 2 ;;
     *)

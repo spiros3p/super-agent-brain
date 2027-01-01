@@ -6,7 +6,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (OWNER_CONFIRM_GH_BIN/GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
+export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
 DOCTOR="$HERE/doctor.sh"
 REAL_BASH="$(type -P bash)"
 REAL_PYTHON="$(type -P python3)"
@@ -189,15 +189,15 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   case "$mode" in
     match)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=1.2.3' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
     mismatch)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=9.9.9' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
     unset)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=' \
-        '# HARNESS_OPENCODE_PIN=' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=' >"$dir/scripts/workspace.conf" ;;
     noslug)
-      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' >"$dir/scripts/workspace.conf" ;;
     missing) : ;; # no workspace.conf at all
   esac
 }
@@ -401,7 +401,6 @@ if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pa
 # FAIL; exit 0 (WARNs allowed).
 FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
-printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
 # Real tracked conf now pins opencode 2.7.0 (v1 step 5): stub version must match.
 export FAKE_OPENCODE_VERSION="opencode 2.7.0"
@@ -432,7 +431,6 @@ has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
 # 35. Guidance lines on template clone: WARN (count includes guidance only).
 FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
-printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
 export FAKE_OPENCODE_VERSION="opencode 2.7.0"
 run_doctor "$BIN_OK" "$FIX"
@@ -536,20 +534,20 @@ run_doctor "$BIN_TOUT" "$FIX"
 eq "timeout-absent-disabled-exit" "$rc" "0"
 if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
 
-# 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
-#     cases (sourced conf-lib) + doctor PASS naming the source file,
-#     FAIL when unresolved anywhere, local-overrides-tracked naming.
+# 42. conf_value_local unit cases:
+#     cases (sourced conf-lib): local sibling wins, empty/absent local
+#     falls through to tracked, last non-empty wins within a file.
 . "$HERE/conf-lib.sh"
 mkdir -p "$TMP/cvl"
-printf '# OWNER_CONFIRM_USER=tracked-user\n' >"$TMP/cvl/workspace.conf"
-printf '# OWNER_CONFIRM_USER=local-user\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "local-user"
-printf '# OWNER_CONFIRM_USER=\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+printf '# EXAMPLE_LOCAL_KEY=tracked-user\n' >"$TMP/cvl/workspace.conf"
+printf '# EXAMPLE_LOCAL_KEY=local-user\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "local-user"
+printf '# EXAMPLE_LOCAL_KEY=\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "tracked-user"
 rm -f "$TMP/cvl/workspace.local.conf"
-eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
-printf '# OWNER_CONFIRM_USER=first-local\n# OWNER_CONFIRM_USER=\n# OWNER_CONFIRM_USER=last-local\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "last-local"
+eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "tracked-user"
+printf '# EXAMPLE_LOCAL_KEY=first-local\n# EXAMPLE_LOCAL_KEY=\n# EXAMPLE_LOCAL_KEY=last-local\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "last-local"
 # 44. Default-branch ruleset (sonnet-audit S6): --network PASSes with a
 #     covering active ruleset (gh stub via FAKE_* envs), WARNs when
 #     none/unparseable; offline always WARN-skips (checked in §41 area

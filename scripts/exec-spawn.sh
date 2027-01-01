@@ -226,7 +226,8 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   fi
   _review_bound_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$_review_bound_head" ] || die "review dispatch: cannot record bound head for $TICKET in $REAL_DIR"
-  printf '%s\n' "$_review_bound_head" >"$STATE/review-bound-head" && chmod 600 "$STATE/review-bound-head" || true
+  { printf '%s\n' "$_review_bound_head" >"$STATE/review-bound-head" && chmod 600 "$STATE/review-bound-head"; } \
+    || die "review dispatch: cannot write bound head to $STATE/review-bound-head for $TICKET; refusing spawn (C5 binding is fail-closed)"
   _rb_base="$(git -C "$REAL_DIR" config --get "branch.$BRANCH.opencodeBase" 2>/dev/null || true)"; [ -n "$_rb_base" ] || _rb_base="$BASE"
   _rb_ref=""; if git -C "$REAL_DIR" rev-parse --verify -q "origin/${_rb_base}^{commit}" >/dev/null 2>&1; then _rb_ref="origin/$_rb_base"; elif git -C "$REAL_DIR" rev-parse --verify -q "${_rb_base}^{commit}" >/dev/null 2>&1; then _rb_ref="$_rb_base"; fi
   _rb_mb=""; [ -n "$_rb_ref" ] && _rb_mb="$(git -C "$REAL_DIR" merge-base "$_rb_ref" "$_review_bound_head" 2>/dev/null || true)"

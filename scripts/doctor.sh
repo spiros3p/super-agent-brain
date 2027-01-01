@@ -17,8 +17,7 @@
 #              and report its lines as checks (step 8a). Endpoint probing proper lives in
 #              scripts/check-model-routing.sh (ALLOW_NETWORK=1,
 #              landed S4); doctor fabricates no probes of its own.
-#   Default is offline: no network calls. Token-scope reports WARN
-#   'skipped (offline); run doctor.sh --network'.
+#   Default is offline: no network calls.
 # Env: DOCTOR_ROOT overrides repo root (default: parent of scripts/).
 # Prints check names, versions, and statuses only; never config values
 # (git identity values, slugs) or secrets.

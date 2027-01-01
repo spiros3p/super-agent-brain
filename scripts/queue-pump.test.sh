@@ -160,6 +160,7 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
         _outcome="ok"; _ev="marker"; _status="approved"
         case "$PUMP_REVIEW_MODE" in
           reject-first) if [ "$_n" = "1" ]; then _outcome="rejected"; _status="rejected"; fi ;;
+          reject-first-new) _ev="wrapper-bound"; if [ "$_n" = "1" ]; then _outcome="rejected"; _status="rejected"; fi ;;
           reject-seeded) if [ "$_n" = "1" ]; then _outcome="__norow__"; _status="rejected"; else _outcome="ok"; _status="approved"; fi ;;
           always-reject) _outcome="rejected"; _status="rejected" ;;
           unverified|unverified-provider) _outcome="unverified"; _ev="malformed"; _status="bogus" ;;
@@ -167,8 +168,10 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
         {
           printf '## Must fix\n- must-fix-alpha broken thing\n## Should fix\n- should-fix-beta polish\n'
           if [ "$PUMP_REVIEW_MODE" = "unverified-provider" ]; then printf 'connection reset by peer while reviewing\n'; fi
-          printf 'SABO_FILES 1\nSABO_FILE file.txt\n'
-          if [ "$_status" = "bogus" ]; then printf 'SABO_RESULT bogus\n'; else printf 'SABO_RESULT status=%s head=%s\n' "$_status" "$_head"; fi
+          if [ "$PUMP_REVIEW_MODE" != "reject-first-new" ]; then printf 'SABO_FILES 1\nSABO_FILE file.txt\n'; fi
+          if [ "$_status" = "bogus" ]; then printf 'SABO_RESULT bogus\n';
+          elif [ "$PUMP_REVIEW_MODE" = "reject-first-new" ]; then printf 'SABO_RESULT status=%s\n' "$_status";
+          else printf 'SABO_RESULT status=%s head=%s\n' "$_status" "$_head"; fi
         } >"$_rd/review-output.txt"
         if [ "$_outcome" != "__norow__" ]; then
           _outf="${OPENCODE_EXEC_STATE:-}/review-outcomes.tsv"
@@ -1021,6 +1024,20 @@ if [ "$(lane_count c4-1 build)" = "2" ] && [ "$(lane_count c4-1 review)" = "2" ]
 git -C "$TMP/svc-a" show "opencode/c4-1:repair-marker.txt" >/dev/null 2>&1 && echo "ok: pump-c4-repair-marker-on-branch" || { echo "NOT OK: c4-1 repair-marker missing on branch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 if grep -qF "review_rounds=2 repair_rounds=1" "$TMP/state/runs/svc-a__c4-1/last-run.txt" 2>/dev/null && grep -qF "review_rounds=2 repair_rounds=1" "$TMP/state/runs/svc-a__c4-1/finalize-evidence.txt" 2>/dev/null; then echo "ok: pump-c4-rounds-evidence"; PASS=$((PASS+1)); else echo "NOT OK: c4-1 rounds evidence missing (last-run=[$(cat "$TMP/state/runs/svc-a__c4-1/last-run.txt" 2>/dev/null | tail -5)])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 if grep -qF "must-fix-alpha" "$TMP/c4-repair-brief.txt" 2>/dev/null && grep -qF "should-fix-beta" "$TMP/c4-repair-brief.txt" 2>/dev/null && ! grep -qF "SABO_RESULT" "$TMP/c4-repair-brief.txt" 2>/dev/null && ! grep -qF "SABO_FILE" "$TMP/c4-repair-brief.txt" 2>/dev/null; then echo "ok: pump-c4-findings-extracted-markers-stripped"; PASS=$((PASS+1)); else echo "NOT OK: c4-1 repair brief findings/marker-strip wrong ([$(cat "$TMP/c4-repair-brief.txt" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17a2. C4 with NEW-format (C5 wrapper-bound) markers: round 1 rejects
+# with status-only marker (no head=, no SABO_FILES), repair build,
+# round 2 approves -> done (no legacy shortcut).
+svc_a_reset
+bash "$Q" enqueue --repo svc-a --ticket c5-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "build c5 work" >/dev/null
+expect_pass "pump-c5-initial-build" bash "$PUMP" --root "$TMP" --max 1
+bash "$Q" enqueue --repo svc-a --ticket c5-1 --lane review --task-class review --dir "$TMP/svc-a" --brief "Scope: svc-a file.txt
+review c5 work" >/dev/null
+PUMP_REVIEW_MODE=reject-first-new expect_pass "pump-c5-repair-loop" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c5-1)" = "done" ] || { echo "NOT OK: c5-1 should be done after new-format repair+approve (got [$(row_status svc-a c5-1)] blocked=[$(cat "$TMP/state/queue/svc-a__c5-1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count c5-1 build)" = "2" ] && [ "$(lane_count c5-1 review)" = "2" ]; then echo "ok: pump-c5-spawn-counts builds=2 reviews=2"; PASS=$((PASS+1)); else echo "NOT OK: c5-1 spawn counts build=[$(lane_count c5-1 build)] review=[$(lane_count c5-1 review)] (want 2/2)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "review_rounds=2 repair_rounds=1" "$TMP/state/runs/svc-a__c5-1/last-run.txt" 2>/dev/null; then echo "ok: pump-c5-rounds-evidence"; PASS=$((PASS+1)); else echo "NOT OK: c5-1 rounds evidence missing"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+_c5_last="$(awk 'NF {line=$0} END {print line}' "$TMP/state/runs/svc-a__c5-1/review-output.txt" 2>/dev/null || true)"
+if [ "$_c5_last" = "SABO_RESULT status=approved" ] && awk -F'\t' '$3=="c5-1" {n++; if ($8!="wrapper-bound") bad=1} END {exit !(n>=2 && !bad)}' "$TMP/state/review-outcomes.tsv" 2>/dev/null; then echo "ok: pump-c5-new-format-capture-and-rows"; PASS=$((PASS+1)); else echo "NOT OK: c5-1 new-format capture/rows wrong last=[$_c5_last]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # 17b. C4 exhausted: reviews keep rejecting after 2 repairs -> blocked not done.
 svc_a_reset
 bash "$Q" enqueue --repo svc-a --ticket c4-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "build c4-2 work" >/dev/null
@@ -1232,7 +1249,7 @@ _c4=0; [ "$(lane_count e4status-1 build-fallback)" = "0" ] || _c4=1
 _c5=0; grep -qF "precious-uncommitted" "$TMP/svc-a/f.txt" 2>/dev/null || _c5=1
 _c6=0; [ -f "$TMP/svc-a/partial.txt" ] || _c6=1
 _c7=0; [ "$(git -C "$TMP/svc-a" branch --show-current 2>/dev/null)" = "opencode/e4status-1" ] || _c7=1
-_c8=0; git -C "$TMP/svc-a" stash list 2>/dev/null | grep -qF "keepstash" || _c8=1
+_c8=0; _stash_list="$(git -C "$TMP/svc-a" stash list 2>/dev/null || true)"; case "$_stash_list" in *keepstash*) ;; *) _c8=1 ;; esac
 if [ "$_c1" = "0" ] && [ "$_c2" = "0" ] && [ "$_c3" = "0" ] && [ "$_c4" = "0" ] && [ "$_c5" = "0" ] && [ "$_c6" = "0" ] && [ "$_c7" = "0" ] && [ "$_c8" = "0" ]; then echo "ok: pump-status-failed-contained"; PASS=$((PASS+1)); else echo "NOT OK: e4status-1 conjuncts c1=$_c1 c2=$_c2 c3=$_c3 c4=$_c4 c5=$_c5 c6=$_c6 c7=$_c7 c8=$_c8 status=[$(row_status svc-a e4status-1)] branch=[$(git -C "$TMP/svc-a" branch --show-current 2>/dev/null)] f=[$(cat "$TMP/svc-a/f.txt" 2>/dev/null)] partial=$([ -f "$TMP/svc-a/partial.txt" ] && echo yes || echo no) fb=[$(lane_count e4status-1 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4status-1/provider-fallback.txt" 2>/dev/null)] blocked=[$(cat "$TMP/state/queue/svc-a__e4status-1.blocked" 2>/dev/null)] stash=[$(git -C "$TMP/svc-a" stash list 2>/dev/null)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 rm -f "$STATUS_FAIL_FLAG"; unset STATUS_FAIL_FLAG PUMP_STUB_TOUCH_FLAG
 svc_a_reset; rm -f "$TMP/svc-a/f.txt" 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- . 2>/dev/null || true; svc_a_reset

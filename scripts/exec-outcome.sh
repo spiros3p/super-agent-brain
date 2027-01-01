@@ -9,7 +9,7 @@
 
 # record_review_verdict: marker parse + outcome append (globals: rc _outcome_sha _marker_class)
 record_review_verdict() {
-# Outcome-bound review evidence (G1/S2+P2-3): review lanes end with `SABO_RESULT status=approved|rejected head=<40hex>` (LAST non-empty, head pre-restore). approved+match+rc0 -> 'ok'; rejected -> 'rejected' (rc0+WARN); both evidence_class=marker. Missing/malformed/mismatch/files-*/rc!=0 -> 'unverified' (FAIL naming class, rc0->1). Latest row wins (ADR-016). Other lanes: nothing. Append failure warns only.
+# Wrapper-bound review evidence (C5, ADR-016 as amended): review lanes end with `SABO_RESULT status=approved|rejected` (LAST non-empty; status+findings only, no SHA/file list). The wrapper binds the verdict to the head recorded at dispatch (review-bound-head): new-format rows require a valid 40-hex bound head == outcome head, else 'unverified' (missing-bound/head-moved). approved+bound-match+rc0 -> 'ok'; rejected -> 'rejected' (rc0+WARN); both evidence_class=wrapper-bound. Legacy `head=<40hex>`+SABO_FILES captures parse read-only (evidence_class=marker/files-*). Missing/malformed/mismatch/rc!=0 -> 'unverified' (FAIL naming class, rc0->1). Latest row wins. Other lanes: nothing. Append failure warns only.
 case "$LANE" in
   review|review-fallback)
     _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
@@ -46,7 +46,10 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    if [ -n "$_bound_head" ] && [ "$_bound_head" != "$_outcome_sha" ]; then _marker_class="head-moved"; fi # C5: branch moved mid-review (most specific)
+    if [ "$_new_format" = "1" ]; then # C5: new-format verdicts are bound or unverified, never ok by default
+      if ! [[ "$_bound_head" =~ ^[0-9a-f]{40}$ ]]; then _marker_class="missing-bound"
+      elif [ "$_bound_head" != "$_outcome_sha" ]; then _marker_class="head-moved"; fi
+    elif [ -n "$_bound_head" ] && [ "$_bound_head" != "$_outcome_sha" ]; then _marker_class="head-moved"; fi # legacy capture on a moved branch
     # SABO_FILES (legacy read-only compat): only legacy head= captures, after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets). Classes: files-missing/files-count/files-mismatch; rejected+invalid -> unverified.
     if [ -z "$_marker_class" ] && [ "$_new_format" != "1" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
@@ -391,7 +394,8 @@ write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
   sabo_kill_run_orphans || true # PF2a post-spawn orphan kill (all finalize paths funnel here)
   sabo_gc_sessions || true # PF2b 7-day session GC (current run dirs excluded inside)
   _verify_result="$(sed -n 's/^verify=\([a-z]*\).*/\1/p' "$STATE/last-run.txt" 2>/dev/null | tail -n 1 || true)"
-  if [ -n "$_verify_result" ]; then # E7 (step 8a): bind step-3 verify result to this dispatch's final head
+  if [ "$_verify_result" = "pass" ] && [ "$_orc" != "0" ]; then _verify_result="blocked"; fi # E7: verified content that never landed at _dispatch_head (commit blocked/failed) is not pass evidence
+  if [ -n "$_verify_result" ]; then # E7 (step 8a): bind step-3 verify result to this dispatch's final head (pass only on final rc=0: commit landed)
     ledger_append_locked "$STATE_ROOT/verify-outcomes.tsv" \
       "$(printf 'ts_epoch\tts_iso\tticket\trepo\tlane\thead_sha\tverify')" \
       "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$REPO_LOG" "$LANE" "$_dispatch_head" "$_verify_result" \

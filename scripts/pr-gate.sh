@@ -296,7 +296,9 @@ prgate_verify_evidence() { # <state-dir> <ticket> <head-sha> [owner/repo]: E7 lo
   # rc=0 dispatch row at head + verify=pass in the per-run last-run.txt
   # for that repo+ticket. Repo-key filtering (dispatch-log col10/col11
   # candidates) applies only when derivable from <owner/repo>; stale-head
-  # or missing evidence never passes.
+  # or missing evidence never passes; latest verify row at the head wins
+  # (a later fail/blocked revokes an earlier pass), legacy fallback only
+  # when no verify-outcomes row matches.
   local _dir="${1:-}" _ticket="${2:-}" _head="${3:-}" _repo="${4:-}" _keys="" _k10="" _vf="" _df="" _out=""
   [ -n "$_dir" ] && [ -n "$_ticket" ] && [ -n "$_head" ] || return 1
   _df="$_dir/dispatch-outcomes.tsv"; [ -r "$_df" ] || return 1
@@ -308,11 +310,15 @@ prgate_verify_evidence() { # <state-dir> <ticket> <head-sha> [owner/repo]: E7 lo
     END { exit(found ? 0 : 1) }' "$_df")" || return 1
   _vf="$_dir/verify-outcomes.tsv"
   if [ -r "$_vf" ]; then
-    awk -F'\t' -v t="$_ticket" -v h="$_head" -v keys="$_k10" '
+    # Latest matching row wins (E7 fix): a fail/blocked row at this head
+    # revokes an earlier pass, and the headless legacy fallback below
+    # applies ONLY when no verify-outcomes row matches ticket+head.
+    _vlatest="$(awk -F'\t' -v t="$_ticket" -v h="$_head" -v keys="$_k10" '
       BEGIN { n = split(keys, K, "\037") }
       $1=="ts_epoch" { next }
-      $3==t && $6==h { ok=0; if (n==0 || keys=="") ok=1; else for (i=1;i<=n;i++) if (K[i]!="" && $4==K[i]) ok=1; if (ok && $7=="pass") found=1 }
-      END { exit(found ? 0 : 1) }' "$_vf" && return 0
+      $3==t && $6==h { ok=0; if (n==0 || keys=="") ok=1; else for (i=1;i<=n;i++) if (K[i]!="" && $4==K[i]) ok=1; if (ok) latest=$7 }
+      END { if (latest != "") print latest }' "$_vf" 2>/dev/null || true)"
+    if [ -n "$_vlatest" ]; then [ "$_vlatest" = "pass" ]; return $?; fi
   fi
   # Legacy fallback: per-run last-run.txt verify=pass for repo+ticket.
   local _kf="" _lf="" _slug=""

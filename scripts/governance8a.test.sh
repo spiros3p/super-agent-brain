@@ -42,7 +42,7 @@ git -C "$TMP/origin.git" symbolic-ref HEAD refs/heads/main
 git -C "$ROOT" fetch -q origin
 
 # Ticket branches with one unique commit each (recorded base = main).
-for _t in t-c5a t-c5r t-c5m; do
+for _t in t-c5a t-c5r t-c5m t-c5unbind t-c5nowrite; do
   git -C "$ROOT" checkout -qb "opencode/$_t" main
   printf 'unique-%s-change\n' "$_t" >>"$ROOT/file.txt"
   git -C "$ROOT" add file.txt; git -C "$ROOT" commit -qm "work $_t"
@@ -65,6 +65,12 @@ case "${STUB_REVIEW_MODE:-approve}" in
     printf 'findings look fine\nSABO_RESULT status=approved\n' ;;
   reject)
     printf 'Must fix the unique change\nSABO_RESULT status=rejected\n' ;;
+  unbind)
+    rm -f "$OPENCODE_EXEC_STATE/runs/platform__t-c5unbind/review-bound-head" 2>/dev/null || true
+    printf 'findings look fine\nSABO_RESULT status=approved\n' ;;
+  buildjunk)
+    mkdir -p node_modules/pkg; printf 'junk\n' >node_modules/pkg/index.js
+    printf 'build junk work\n' >>file.txt ;;
   build)
     printf 'build work\n' >>file.txt ;;
   *)
@@ -122,6 +128,22 @@ case "$_row" in
 esac
 git -C "$ROOT" checkout -q main 2>/dev/null || true
 
+# --- C5 bound file deleted mid-run: new-format verdict unverified ---
+run_review t-c5unbind unbind
+if [ "$last_rc" != "0" ]; then ok "c5-unbind-rc-nonzero"; else bad "c5-unbind-rc-nonzero (rc=0)"; fi
+_row="$(last_row t-c5unbind)"
+case "$_row" in
+  *$'\t'"unverified"*$'\t'"missing-bound") ok "c5-unbind-row-unverified-missing-bound" ;;
+  *) bad "c5-unbind-row-unverified-missing-bound (row=[$_row])" ;;
+esac
+git -C "$ROOT" checkout -q main 2>/dev/null || true
+
+# --- C5 bound head unwritable at dispatch: die before spawn ---
+mkdir -p "$TMP/state/runs/platform__t-c5nowrite/review-bound-head"
+run_review t-c5nowrite approve
+if [ "$last_rc" != "0" ] && [ ! -s "$STUB_PROMPT_LOG" ]; then ok "c5-nowrite-dies-before-spawn"; else bad "c5-nowrite-dies-before-spawn (rc=$last_rc prompt=[$(cat "$STUB_PROMPT_LOG" 2>/dev/null | head -c 120)])"; fi
+git -C "$ROOT" checkout -q main 2>/dev/null || true
+
 # --- C5 truncation: oversized diff -> marker + complete file list ---
 run_review t-c5big approve
 eq "c5-truncated-rc0" "$last_rc" "0"
@@ -155,6 +177,42 @@ else
   bad "e7-wrapper-verify-outcome-bound-to-head (tip=$_e7_tip)"; cat "$TMP/state/verify-outcomes.tsv" 2>/dev/null; cat "$ROOT/scripts/workspace.conf"; cat "$TMP/run.err"
 fi
 git -C "$ROOT" checkout -q main 2>/dev/null || true
+
+# --- E7 writer: verify pass on a commit-blocked build is NOT pass evidence ---
+_junk_rc=0
+STUB_REVIEW_MODE=buildjunk bash "$ROOT/scripts/opencode-exec.sh" --lane build --ticket t-e7junk --dir "$ROOT" --task-class build -- "build junk check" >"$TMP/run.out" 2>"$TMP/run.err" || _junk_rc=$?
+if [ "$_junk_rc" != "0" ]; then ok "e7-junk-dispatch-rc-nonzero"; else bad "e7-junk-dispatch-rc-nonzero (rc=0)"; cat "$TMP/run.err"; fi
+if awk -F'\t' '$3=="t-e7junk" && $7=="pass" {bad=1} END {exit bad}' "$TMP/state/verify-outcomes.tsv" 2>/dev/null; then
+  ok "e7-junk-no-pass-row-on-blocked-commit"
+else
+  bad "e7-junk-no-pass-row-on-blocked-commit"; grep -F t-e7junk "$TMP/state/verify-outcomes.tsv" 2>/dev/null; cat "$TMP/run.err"
+fi
+git -C "$ROOT" checkout -q main 2>/dev/null || true
+git -C "$ROOT" clean -fdq node_modules 2>/dev/null || true
+
+# --- E7 reader: latest verify row wins; headless pass cannot override a fail row ---
+mkdir -p "$TMP/mixed-state/runs/platform__t-mix"
+printf 'verify=pass verify_turns=0\n' >"$TMP/mixed-state/runs/platform__t-mix/last-run.txt"
+{
+  printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha\n'
+  printf '1\t2026-01-01T00:00:00Z\tt-mix\tbuild\tplatform\t0\t%s\n' "$_bound_a"
+} >"$TMP/mixed-state/dispatch-outcomes.tsv"
+{
+  printf 'ts_epoch\tts_iso\tticket\trepo\tlane\thead_sha\tverify\n'
+  printf '1\t2026-01-01T00:00:00Z\tt-mix\tplatform\tbuild\t%s\tpass\n' "$_bound_a"
+  printf '2\t2026-01-01T00:00:01Z\tt-mix\tplatform\tbuild\t%s\tfail\n' "$_bound_a"
+} >"$TMP/mixed-state/verify-outcomes.tsv"
+if prgate_verify_evidence "$TMP/mixed-state" t-mix "$_bound_a" "" 2>/dev/null; then
+  bad "e7-reader-latest-fail-row-refuses-despite-headless-pass"
+else
+  ok "e7-reader-latest-fail-row-refuses-despite-headless-pass"
+fi
+printf '3\t2026-01-01T00:00:02Z\tt-mix\tplatform\tbuild\t%s\tpass\n' "$_bound_a" >>"$TMP/mixed-state/verify-outcomes.tsv"
+if prgate_verify_evidence "$TMP/mixed-state" t-mix "$_bound_a" "" 2>/dev/null; then
+  ok "e7-reader-latest-pass-row-allows"
+else
+  bad "e7-reader-latest-pass-row-allows"
+fi
 
 # --- E7 merge gate black-box: pr-merge with stub gh, no CI, no ruleset ---
 # Owner/repo = this workspace's real origin (prgate repo-key resolution
