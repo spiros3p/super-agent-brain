@@ -34,6 +34,7 @@ make_bare() { # <name>
 }
 make_bare svc-a
 make_bare svc-b
+make_bare svc-c
 
 # Fixture workspace root: bootstrap.sh copy under scripts/ (its HERE
 # resolves to the fixture root, so workspace.conf lives beside it).
@@ -115,6 +116,16 @@ has "hooks-sabo-warn" "$TMP/hooks.out" "WARN: sabo init dry-run failed (continui
 eq "hooks-sabo-args" "$(paste -sd' ' "$FIX2/sabo-args.log")" "init --dir $FIX2 --dry-run"
 eq "hooks-cloned-content" "$(cat "$FIX2/svc-a/svc-a.txt")" "svc-a content"
 eq "hooks-cloned-v2-file" "$(cat "$FIX2/svc-a/svc-a-v2.txt")" "svc-a v2"
+
+# 3.5 CRLF conf: \r\n line endings must not leak \r into clone paths
+#     (reviewer probe: rc=128 cloning a path ending in CR).
+FIX4="$TMP/ws-crlf"; make_root "$FIX4"
+printf '# crlf comment\r\nsvc-c|%s/remotes/svc-c.git\r\n' "$TMP" >"$FIX4/scripts/workspace.conf"
+rc=0
+bash "$FIX4/scripts/bootstrap.sh" >"$TMP/crlf.out" 2>"$TMP/crlf.err" || rc=$?
+eq "crlf-exit" "$rc" "0"
+eq "crlf-content" "$(cat "$FIX4/svc-c/svc-c.txt")" "svc-c content"
+if [ -e "$FIX4/"$"svc-c\r" ]; then bad "crlf-no-cr-dir"; else ok "crlf-no-cr-dir"; fi
 
 # 4. Missing workspace.conf: exit 1, ERROR naming the expected path.
 FIX3="$TMP/ws-noconf"; make_root "$FIX3"
