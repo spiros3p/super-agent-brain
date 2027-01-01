@@ -93,6 +93,22 @@ rc=0
 bash "$SABO" init --dir "$FIX" --force --non-interactive >"$TMP/init3.out" 2>"$TMP/init3.err" || rc=$?
 check init-force-exit "$rc" "0"
 
+# leading --config <val> prefix: scanned before dispatch, passed through
+# to sabo.py (status runs against the named config from another cwd, no
+# .sabo created in cwd); unknown subcommand after the prefix unchanged.
+mkdir -p "$TMP/elsewhere"
+rc=0
+( cd "$TMP/elsewhere" && bash "$SABO" --config "$FIX/sabo.toml" status ) >"$TMP/cfg.out" 2>"$TMP/cfg.err" || rc=$?
+check config-prefix-status-exit "$rc" "0"
+if [ ! -e "$TMP/elsewhere/.sabo" ]; then pass=$((pass+1)); printf 'ok   %s\n' "config-prefix-no-cwd-db"; else fail=$((fail+1)); printf 'FAIL %s\n' "config-prefix-no-cwd-db"; fi
+rc=0
+bash "$SABO" --config "$FIX/sabo.toml" frobnicate >"$TMP/cfgunk.out" 2>"$TMP/cfgunk.err" || rc=$?
+check config-prefix-unknown-exit "$rc" "2"
+assert_present config-prefix-unknown-names "unknown subcommand: frobnicate" "$TMP/cfgunk.err"
+rc=0
+bash "$SABO" --config >"$TMP/cfgnoval.out" 2>"$TMP/cfgnoval.err" || rc=$?
+check config-prefix-missing-value-exit "$rc" "2"
+
 # symlink: ROOT resolution through a ~/bin-style symlink in a tmp bin dir.
 mkdir -p "$TMP/bin"
 ln -s "$SABO" "$TMP/bin/sabo"

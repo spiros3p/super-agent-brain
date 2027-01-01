@@ -21,7 +21,7 @@ reset() {
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
   cp "$HERE/generate-routing-table.sh" "$TMP/scripts/generate-routing-table.sh"
   cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
-  rm -f "$TMP/scripts/workspace.conf"
+  rm -f "$TMP/scripts/workspace.conf" "$TMP/sabo.toml"
 }
 reset
 
@@ -404,6 +404,35 @@ else
   echo "NOT OK: routing-spawn-budget (rc=$_shim_rc starts=$_shim_n jq=$_shim_jq python3=$_shim_py)"; cat "$TMP/shim.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 reset
+
+# 20. sabo.toml [lanes] mirror: matching toml passes; missing toml/lanes
+# WARN-only (per-workspace); mismatched build/build_fallback FAIL.
+_bm="$(jq -r '.model' "$TMP/opencode/models/build.json")"
+_rm="$(jq -r '.model' "$TMP/opencode/models/review.json")"
+_fm="$(jq -r '.model' "$TMP/opencode/models/build-fallback.json")"
+printf '[lanes]\nbuild = "%s"\nreview = "%s"\nbuild_fallback = "%s"\n' "$_bm" "$_rm" "$_fm" >"$TMP/sabo.toml"
+expect_ok "sabotoml-lanes-matching" "model routing OK"
+printf '[worker]\npoll_seconds = 5\n' >"$TMP/sabo.toml"
+_toml_rc=0
+_toml_out="$(bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || _toml_rc=$?
+if [ "$_toml_rc" -eq 0 ] && printf '%s' "$_toml_out" | grep -qF "WARN: sabo.toml [lanes] build missing/empty"; then
+  echo "ok: sabotoml-lanes-missing-warn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sabotoml-lanes-missing-warn (rc=$_toml_rc): $_toml_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+_toml_rc=0
+_toml_out="$(bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || _toml_rc=$?
+if [ "$_toml_rc" -eq 0 ] && printf '%s' "$_toml_out" | grep -qF "WARN: sabo.toml missing"; then
+  echo "ok: sabotoml-missing-warn"; PASS=$((PASS+1))
+else
+  echo "NOT OK: sabotoml-missing-warn (rc=$_toml_rc): $_toml_out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+reset
+printf '[lanes]\nbuild = "opencode-go/wrong-model"\nreview = "%s"\nbuild_fallback = "%s"\n' "$_rm" "$_fm" >"$TMP/sabo.toml"
+expect_fail "sabotoml-build-mismatch" "sabo.toml [lanes] build model (opencode-go/wrong-model) does not match opencode/models/build.json"
+printf '[lanes]\nbuild = "%s"\nreview = "%s"\nbuild_fallback = "opencode-go/wrong-fallback"\n' "$_bm" "$_rm" >"$TMP/sabo.toml"
+expect_fail "sabotoml-build-fallback-mismatch" "sabo.toml [lanes] build_fallback model (opencode-go/wrong-fallback) does not match opencode/models/build-fallback.json"
 
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"

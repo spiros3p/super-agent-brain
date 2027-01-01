@@ -33,6 +33,7 @@ PROVIDER_RE = re.compile(
     re.IGNORECASE)
 JUNK_SEGMENTS = {"node_modules", "__pycache__", ".ds_store"}
 DIFF_CAP_BYTES = 61440
+UNTRACKED_CAP_BYTES = 1048576  # per-file untracked hash cap; size suffix catches appends past cap
 REVIEW_CFG = ('{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny",'
               '"*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow",'
               '"question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}')
@@ -353,10 +354,25 @@ def _kill_proc_group(proc, rc):
     return rc, out, err
 
 def tree_digest(repo):
-    # Fidelity limit vs bash plan_snapshot_digest: porcelain + tracked-diff hash only (bash also hashed untracked contents; appends to pre-existing untracked files are a blind spot here).
+    # Bash parity: untracked contents hashed too, so appends to pre-existing untracked files change the digest.
     h = hashlib.sha256(git_out(repo, "rev-parse", "HEAD").encode())
     h.update(git(repo, "diff", "--binary", "HEAD").stdout.encode(errors="replace"))
     h.update(git(repo, "status", "--porcelain").stdout.encode(errors="replace"))
+    res = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    if res.returncode == 0:
+        for rel in sorted(p for p in res.stdout.split("\0") if p):
+            h.update(b"\0" + rel.encode(errors="replace") + b"\0")
+            pth = Path(repo) / rel
+            try:
+                if pth.is_symlink():
+                    h.update(os.readlink(pth).encode(errors="replace"))
+                else:
+                    size = pth.stat().st_size
+                    with pth.open("rb") as fh:
+                        h.update(fh.read(UNTRACKED_CAP_BYTES))
+                    h.update(f"<size={size}>".encode())
+            except OSError:
+                h.update(b"<unreadable>")
     return h.hexdigest()
 
 def provider_match(stderr_text):
@@ -1336,12 +1352,19 @@ def cmd_worker(cfg, config_path, args):
         recover_interrupted(conn)
         conn.close()
         gc_sessions(db_path.parent)
+        last_gc = time.monotonic()
         failures = 0
         poll = 5
         while True:
             if _STOP.is_set():
                 rc = 130
                 break
+            if time.monotonic() - last_gc >= 3600:  # hourly session GC (default on)
+                try: gc_sessions(db_path.parent)
+                except Exception: pass
+                last_gc = time.monotonic()
+            for _tid in [t for t, (th, _k) in threads.items() if not th.is_alive()]:
+                del threads[_tid]  # prune dead thread entries each poll iteration
             try:
                 cfg = load_config(config_path)
                 poll = float(cfg["worker"].get("poll_seconds") or 5)
