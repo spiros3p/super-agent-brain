@@ -42,8 +42,7 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets).
-    # Classes: files-missing (no header), files-count (bad/!=n, dupes, malformed), files-mismatch (set != diff). Rejected+invalid -> unverified.
+    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets). Classes: files-missing/files-count/files-mismatch; rejected+invalid -> unverified.
     if [ -z "$_marker_class" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
       _fb_paths=(); _fb_lines=()
@@ -168,7 +167,6 @@ case "$LANE" in
 esac
 return 0
 }
-
 # record_as_run_review: as-run record + delivery receipt (globals: _outcome_sha)
 record_as_run_review() {
 # As-run reviewer evidence (S3): record served model into review-model-checks.tsv (latest-wins; gaps -> 'unknown'). Warns only.
@@ -199,11 +197,10 @@ if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
 fi
 return 0
 }
-
-remote_branch_sha() { # <branch>: authoritative remote tip via ls-remote (empty on ANY failure; never trips caller set -e -- empty = mismatch fail-closed)
+remote_branch_sha() { # <branch>: remote tip via ls-remote (empty on ANY failure; no origin (PF5) -> empty, ls-remote skipped-by-design)
+  git -C "$REAL_DIR" remote get-url origin >/dev/null 2>&1 || return 0
   git -C "$REAL_DIR" ls-remote origin "refs/heads/$1" 2>/dev/null | awk 'NR==1{print $1}' || true
 }
-
 # run_scripted_commit: scripted stage/scan/commit/push invocation (globals: rc _scripted_exit _credential_blocked)
 _c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail; stranded off-branch commits fail closed, self-commits reset --soft to pre-spawn HEAD (never across divergence)
   _pre_head="$(cat "$STATE/pre-spawn-head" 2>/dev/null || true)"; _cur_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"; _cur_branch="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"; _c2_fail=0
@@ -224,7 +221,6 @@ _c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail;
     fi
   fi
 }
-
 run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim, approval never re-consumed); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
   local _vc="" _slug="" _top="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg="" _vto_sec="" _raw=""
   _top="$(git -C "$REAL_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$REAL_DIR")"
@@ -329,7 +325,9 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
     case "$_sc_rc" in
       0)
         _vr="$(remote_branch_sha "$BRANCH")"; _lh="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
-        if [ -n "$_vr" ] && [ "$_vr" = "$_lh" ]; then
+        if ! git -C "$REAL_DIR" remote get-url origin >/dev/null 2>&1; then
+          printf 'local_only=1\n' >>"$STATE/last-run.txt" 2>/dev/null || true; echo "opencode-exec: scripted commit local-only ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (local commit only, no origin; remote==local check skipped-by-design)" >&2
+        elif [ -n "$_vr" ] && [ "$_vr" = "$_lh" ]; then
           echo "opencode-exec: scripted commit pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh)" >&2
         else _scripted_exit=23; echo "opencode-exec: FAIL: post-push remote SHA '${_vr:-unknown}' != local HEAD '${_lh:-unknown}' on $BRANCH for ticket $TICKET (push guarantee violated); wrapper exit 23 (exec rc 0)" >&2; fi ;;
       10) ;;
@@ -357,7 +355,9 @@ if [ "$rc" -eq 0 ] && [ "$AGENT" != "plan" ]; then
       case "$_sc_rc" in
         0)
           _vr="$(remote_branch_sha "$BRANCH")"
-          if [ -n "$_vr" ] && [ "$_vr" = "$_lh_now" ]; then
+          if ! git -C "$REAL_DIR" remote get-url origin >/dev/null 2>&1; then
+            printf 'local_only=1\n' >>"$STATE/last-run.txt" 2>/dev/null || true; echo "opencode-exec: clean-ahead commits local-only ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (local commit only, no origin; remote==local check skipped-by-design)" >&2
+          elif [ -n "$_vr" ] && [ "$_vr" = "$_lh_now" ]; then
             echo "opencode-exec: clean-ahead commits pushed ${_sc_out:-unknown} on $BRANCH for ticket $TICKET (remote == local $_lh_now)" >&2
           else
             _scripted_exit=23
@@ -556,6 +556,7 @@ if [ -n "$_restored_dirty" ]; then
   else
     _stash_ref="FAILED"
   fi
+  [[ "$_stash_ref" =~ ^[0-9a-f]{40}$ ]] && printf 'dirty_finish_stash=%s\n' "$_stash_ref" >>"$STATE/last-run.txt" 2>/dev/null || true # v1s7 fix: pump fallback restores this ref
   _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
   if ! ledger_append_locked "$_df_ledger" \
       "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" \

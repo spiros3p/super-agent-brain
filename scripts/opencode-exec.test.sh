@@ -5157,6 +5157,70 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-timeout-missing >/dev/null 2>&1 || true
 
+# PF5 local-only full dispatch (v1 step 7): repo with NO origin runs
+# end-to-end — local base attach, scripted local commit on the ticket
+# branch, local_only=1 evidence, no push error, restored to local main.
+printf 'svc-local|bare.git\n# VERIFY_CMD_SVC_LOCAL=true\n' >>"$TMP/scripts/workspace.conf"
+printf '/svc-local/\n' >>"$TMP/.gitignore"
+mkdir -p "$TMP/svc-local"
+git init -q -b main "$TMP/svc-local" 2>/dev/null || git init -q "$TMP/svc-local"
+git -C "$TMP/svc-local" config user.email "test@example.com"
+git -C "$TMP/svc-local" config user.name "test"
+git -C "$TMP/svc-local" config commit.gpgsign false
+git -C "$TMP/svc-local" branch -M main 2>/dev/null || true
+printf 'x\n' >"$TMP/svc-local/file.txt"
+git -C "$TMP/svc-local" add -A
+git -C "$TMP/svc-local" commit -qm "init svc-local"
+if git -C "$TMP/svc-local" remote get-url origin >/dev/null 2>&1; then echo "NOT OK: pf5 fixture unexpectedly has origin"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+: >"$STUB_LOG"
+pf5_rc=0
+OPENCODE_BIN="$TMP/stub-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-localonly --dir "$TMP/svc-local" --task-class build -- "local only dispatch check" >/dev/null 2>"$TMP/pf5-localonly.err" || pf5_rc=$?
+_pf5_tip="$(git -C "$TMP/svc-local" rev-parse refs/heads/opencode/t-localonly 2>/dev/null || true)"
+_pf5_msg="$(git -C "$TMP/svc-local" log -1 --format=%s refs/heads/opencode/t-localonly 2>/dev/null || true)"
+if [ "$pf5_rc" -eq 0 ] && [ -n "$_pf5_tip" ] && [ "$_pf5_msg" = "build(t-localonly): sabo dispatch" ] \
+    && [ "$(cur "$TMP/svc-local")" = "main" ] \
+    && grep -qF "local commit only" "$TMP/pf5-localonly.err" \
+    && grep -qF "local_only=1" "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null \
+    && [ -f "$(run_state_dir svc-local t-localonly)/spawn-output.txt" ] \
+    && ! grep -qF "push failed" "$TMP/pf5-localonly.err" \
+    && ! grep -qF "FAIL: post-push" "$TMP/pf5-localonly.err"; then
+  echo "ok: pf5-localonly-full-dispatch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: pf5 rc=$pf5_rc tip=[$_pf5_tip] msg=[$_pf5_msg] branch=[$(cur "$TMP/svc-local")] last-run=[$(cat "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null | tail -8)] stderr:"; cat "$TMP/pf5-localonly.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
+# Review stderr capture contract (v1s7 fix SHOULD): diagnostic on stderr
+# lands in BOTH review-output.txt (marker still last) and spawn-output.err;
+# the stderr temp file is always removed.
+cat >"$TMP/stub-review-stderr.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'diag-stderr-line\n' >&2
+printf 'SABO_FILES 0\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+chmod +x "$TMP/stub-review-stderr.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-stderr >/dev/null 2>&1 || true
+revstderr_rc=0
+OPENCODE_BIN="$TMP/stub-review-stderr.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-rev-stderr --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+review stderr contract check" >/dev/null 2>"$TMP/rev-stderr.err" || revstderr_rc=$?
+_rs_dir="$(run_state_dir svc-a t-rev-stderr)"
+_rs_last="$(awk 'NF {line=$0} END {print line}' "$_rs_dir/review-output.txt" 2>/dev/null || true)"
+if [ "$revstderr_rc" -eq 0 ] && [ "$(s2_outcome t-rev-stderr)" = "ok" ] \
+    && grep -qF "diag-stderr-line" "$_rs_dir/review-output.txt" 2>/dev/null \
+    && grep -qF "diag-stderr-line" "$_rs_dir/spawn-output.err" 2>/dev/null \
+    && case "$_rs_last" in 'SABO_RESULT status=approved head='*) true ;; *) false ;; esac \
+    && ! ls "$_rs_dir"/.spawn-stderr.* >/dev/null 2>&1; then
+  echo "ok: review-stderr-capture-contract"; PASS=$((PASS+1))
+else
+  echo "NOT OK: rev-stderr rc=$revstderr_rc outcome=[$(s2_outcome t-rev-stderr)] last=[$_rs_last] review-cap=[$(cat "$_rs_dir/review-output.txt" 2>/dev/null | tr '\n' '|')] errcap=[$(cat "$_rs_dir/spawn-output.err" 2>/dev/null)] tmpglob=[$(ls "$_rs_dir"/.spawn-stderr.* 2>/dev/null)] stderr:"; cat "$TMP/rev-stderr.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-stderr >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
