@@ -69,13 +69,14 @@ cat >"$TMP/scripts/opencode-exec.sh" <<'EOF'
 printf '%s\n' "$*" >>"${PUMP_EXEC_LOG:?missing PUMP_EXEC_LOG}"
 printf '<%s>\n' "$@" >>"${PUMP_EXEC_ARGS_LOG:-/dev/null}"
 if [ -n "${PUMP_EXEC_PIDFILE:-}" ]; then printf '%s' "$$" >"$PUMP_EXEC_PIDFILE"; fi
-stub_dir=""; stub_ticket=""; stub_lane=""
+stub_dir=""; stub_ticket=""; stub_lane=""; stub_tclass=""; stub_brief=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir) stub_dir="${2:-}"; shift 2 ;;
     --ticket) stub_ticket="${2:-}"; shift 2 ;;
     --lane) stub_lane="${2:-}"; shift 2 ;;
-    --) break ;;
+    --task-class) stub_tclass="${2:-}"; shift 2 ;;
+    --) shift; stub_brief="$*"; break ;;
     *) shift ;;
   esac
 done
@@ -115,6 +116,53 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
     else
       git -C "$stub_dir" checkout -q -b "opencode/$stub_ticket"
     fi
+  fi
+  # v1 step 7 stub behaviors (mounted after branch attach):
+  # provider-fail lanes (nonzero + provider text in spawn-output capture,
+  # optional dirty partial file), verify-fail business exit 24,
+  # stateful reviewers writing review-output.txt + review-outcomes.tsv.
+  _slug="$(basename "$stub_dir")"; _rd="${OPENCODE_EXEC_STATE:-}/runs/${_slug}__${stub_ticket}"
+  case " ${PUMP_STUB_PROVIDER_FAIL_LANES:-} " in
+    *" $stub_lane "*)
+      mkdir -p "$_rd" 2>/dev/null || true
+      printf 'Error: provider error: upstream rate limit exceeded (HTTP 429); connection reset by peer\n' >>"$_rd/spawn-output.txt"
+      printf 'provider error: rate limit exceeded\n' >&2
+      if [ -n "${PUMP_STUB_PROVIDER_DIRTY:-}" ]; then printf 'partial work\n' >"$stub_dir/partial.txt"; fi
+      exit 7 ;;
+  esac
+  if [ -n "${PUMP_STUB_VERIFY_FAIL_TICKET:-}" ] && [ "$stub_ticket" = "$PUMP_STUB_VERIFY_FAIL_TICKET" ]; then
+    mkdir -p "$_rd" 2>/dev/null || true
+    printf 'verify=fail verify_turns=2\n' >"$_rd/last-run.txt"
+    exit 24
+  fi
+  case "$stub_lane" in
+    review|review-fallback)
+      if [ -n "${PUMP_STUB_REVIEW_DIR:-}" ] && [ -n "${PUMP_REVIEW_MODE:-}" ]; then
+        mkdir -p "$PUMP_STUB_REVIEW_DIR" "$_rd" 2>/dev/null || true
+        _cntf="$PUMP_STUB_REVIEW_DIR/$stub_ticket.count"; _n=0
+        [ -f "$_cntf" ] && _n="$(cat "$_cntf" 2>/dev/null || echo 0)"
+        case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; _n=$((_n + 1)); printf '%s\n' "$_n" >"$_cntf"
+        _head="$(git -C "$stub_dir" rev-parse HEAD 2>/dev/null || true)"
+        _outcome="ok"; _ev="marker"; _status="approved"
+        case "$PUMP_REVIEW_MODE" in
+          reject-first) if [ "$_n" = "1" ]; then _outcome="rejected"; _status="rejected"; fi ;;
+          always-reject) _outcome="rejected"; _status="rejected" ;;
+          unverified) _outcome="unverified"; _ev="malformed"; _status="bogus" ;;
+        esac
+        {
+          printf '## Must fix\n- must-fix-alpha broken thing\n## Should fix\n- should-fix-beta polish\n'
+          printf 'SABO_FILES 1\nSABO_FILE file.txt\n'
+          if [ "$_status" = "bogus" ]; then printf 'SABO_RESULT bogus\n'; else printf 'SABO_RESULT status=%s head=%s\n' "$_status" "$_head"; fi
+        } >"$_rd/review-output.txt"
+        _outf="${OPENCODE_EXEC_STATE:-}/review-outcomes.tsv"
+        [ -f "$_outf" ] || printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class\n' >"$_outf"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date -u +%FT%TZ)" "$stub_ticket" "$_head" "$_outcome" "stub-model" "$stub_lane" "$_ev" >>"$_outf"
+        exit 0
+      fi ;;
+  esac
+  if [ "$stub_tclass" = "fix" ]; then
+    printf 'repair\n' >"$stub_dir/repair-marker.txt"
+    if [ -n "${PUMP_STUB_REPAIR_BRIEF_FILE:-}" ]; then printf '%s' "$stub_brief" >"$PUMP_STUB_REPAIR_BRIEF_FILE"; fi
   fi
   case "$stub_mode" in
     commit)
@@ -999,6 +1047,71 @@ else
     echo "NOT OK: waitn-threshold-constants"; FAIL_COUNT=$((FAIL_COUNT+1))
   fi
 fi
+
+# 17. v1 step 7 loop fixes (C4/E4/PF5 black-box).
+# Recorded semantics: review_rounds = review evaluations incl. initial
+# (repair happy path: 2 reviews, 1 repair); repair_rounds = BUILD repair
+# dispatches (max 2).
+lane_count() { awk -v l="$2" -v t="$1" -v pat="--lane $2 " -v tpat="--ticket $1 " 'index($0,pat) && index($0,tpat) {c++} END {print c+0}' "$PUMP_EXEC_LOG"; }
+git -C "$TMP/svc-a" checkout -q main 2>/dev/null || true
+git -C "$TMP/svc-a" checkout -q -- file.txt 2>/dev/null || true
+rm -f "$TMP/svc-a/partial.txt" "$TMP/svc-a/repair-marker.txt" 2>/dev/null || true
+# 17a. C4: initial build done; review round 1 rejects (findings), repair
+# build writes repair-marker, review round 2 approves -> done.
+bash "$Q" enqueue --repo svc-a --ticket c4-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "build c4 work" >/dev/null
+expect_pass "pump-c4-initial-build" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c4-1)" = "done" ] || { echo "NOT OK: c4-1 initial build not done (got [$(row_status svc-a c4-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+bash "$Q" enqueue --repo svc-a --ticket c4-1 --lane review --task-class review --dir "$TMP/svc-a" --brief "Scope: svc-a file.txt
+review c4 work" >/dev/null
+export PUMP_STUB_REVIEW_DIR="$TMP/review-state"; mkdir -p "$PUMP_STUB_REVIEW_DIR"
+export PUMP_STUB_REPAIR_BRIEF_FILE="$TMP/c4-repair-brief.txt"
+PUMP_REVIEW_MODE=reject-first expect_pass "pump-c4-repair-loop" bash "$PUMP" --root "$TMP" --max 1
+unset PUMP_STUB_REPAIR_BRIEF_FILE
+[ "$(row_status svc-a c4-1)" = "done" ] || { echo "NOT OK: c4-1 should be done after repair+approve (got [$(row_status svc-a c4-1)] blocked=[$(cat "$TMP/state/queue/svc-a__c4-1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count c4-1 build)" = "2" ] && [ "$(lane_count c4-1 review)" = "2" ]; then echo "ok: pump-c4-spawn-counts builds=2 reviews=2"; PASS=$((PASS+1)); else echo "NOT OK: c4-1 spawn counts build=[$(lane_count c4-1 build)] review=[$(lane_count c4-1 review)] (want 2/2)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+git -C "$TMP/svc-a" show "opencode/c4-1:repair-marker.txt" >/dev/null 2>&1 && echo "ok: pump-c4-repair-marker-on-branch" || { echo "NOT OK: c4-1 repair-marker missing on branch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if grep -qF "review_rounds=2 repair_rounds=1" "$TMP/state/runs/svc-a__c4-1/last-run.txt" 2>/dev/null && grep -qF "review_rounds=2 repair_rounds=1" "$TMP/state/runs/svc-a__c4-1/finalize-evidence.txt" 2>/dev/null; then echo "ok: pump-c4-rounds-evidence"; PASS=$((PASS+1)); else echo "NOT OK: c4-1 rounds evidence missing (last-run=[$(cat "$TMP/state/runs/svc-a__c4-1/last-run.txt" 2>/dev/null | tail -5)])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if grep -qF "must-fix-alpha" "$TMP/c4-repair-brief.txt" 2>/dev/null && grep -qF "should-fix-beta" "$TMP/c4-repair-brief.txt" 2>/dev/null && ! grep -qF "SABO_RESULT" "$TMP/c4-repair-brief.txt" 2>/dev/null && ! grep -qF "SABO_FILE" "$TMP/c4-repair-brief.txt" 2>/dev/null; then echo "ok: pump-c4-findings-extracted-markers-stripped"; PASS=$((PASS+1)); else echo "NOT OK: c4-1 repair brief findings/marker-strip wrong ([$(cat "$TMP/c4-repair-brief.txt" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17b. C4 exhausted: reviews keep rejecting after 2 repairs -> blocked not done.
+git -C "$TMP/svc-a" checkout -q main 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- file.txt 2>/dev/null || true
+bash "$Q" enqueue --repo svc-a --ticket c4-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "build c4-2 work" >/dev/null
+expect_pass "pump-c4x-initial-build" bash "$PUMP" --root "$TMP" --max 1
+bash "$Q" enqueue --repo svc-a --ticket c4-2 --lane review --task-class review --dir "$TMP/svc-a" --brief "Scope: svc-a file.txt
+review c4-2 work" >/dev/null
+PUMP_REVIEW_MODE=always-reject expect_pass "pump-c4-exhausted" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c4-2)" = "blocked" ] || { echo "NOT OK: c4-2 should be blocked not done (got [$(row_status svc-a c4-2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+grep -qF "review rejected after 2 repair rounds" "$TMP/state/queue/svc-a__c4-2.blocked" 2>/dev/null && grep -qF "review_rounds=3 repair_rounds=2" "$TMP/state/runs/svc-a__c4-2/last-run.txt" 2>/dev/null && echo "ok: pump-c4-exhausted-evidence" || { echo "NOT OK: c4-2 exhausted evidence wrong (blocked=[$(cat "$TMP/state/queue/svc-a__c4-2.blocked" 2>/dev/null)] last-run-tail=[$(tail -5 "$TMP/state/runs/svc-a__c4-2/last-run.txt" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count c4-2 build)" = "3" ] && [ "$(lane_count c4-2 review)" = "3" ]; then echo "ok: pump-c4-exhausted-counts builds=3 reviews=3"; PASS=$((PASS+1)); else echo "NOT OK: c4-2 counts build=[$(lane_count c4-2 build)] review=[$(lane_count c4-2 review)] (want 3/3)"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17c. C4 unverified review: mechanic loss, no repair loop, blocked.
+bash "$Q" enqueue --repo svc-a --ticket c4-3 --lane review --task-class review --dir "$TMP/svc-a" --brief "Scope: svc-a file.txt
+review c4-3 work" >/dev/null
+PUMP_REVIEW_MODE=unverified expect_pass "pump-c4-unverified" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a c4-3)" = "blocked" ] || { echo "NOT OK: c4-3 unverified should block not done (got [$(row_status svc-a c4-3)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count c4-3 build)" = "0" ] && [ "$(lane_count c4-3 review)" = "1" ] && grep -qF "review outcome unverified" "$TMP/state/queue/svc-a__c4-3.blocked" 2>/dev/null && grep -qF "review_mechanic_loss=1" "$TMP/state/runs/svc-a__c4-3/last-run.txt" 2>/dev/null; then echo "ok: pump-c4-unverified-no-repair"; PASS=$((PASS+1)); else echo "NOT OK: c4-3 unverified wrong build=[$(lane_count c4-3 build)] review=[$(lane_count c4-3 review)] blocked=[$(cat "$TMP/state/queue/svc-a__c4-3.blocked" 2>/dev/null)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+unset PUMP_STUB_REVIEW_DIR PUMP_REVIEW_MODE
+git -C "$TMP/svc-a" checkout -q main 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- file.txt 2>/dev/null || true; rm -f "$TMP/svc-a/partial.txt" 2>/dev/null || true
+# 17d. E4: provider failure on build (dirty partial work) -> stash preserved,
+# build-fallback once succeeds -> done via fallback.
+bash "$Q" enqueue --repo svc-a --ticket e4-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "provider fail work" >/dev/null
+PUMP_STUB_PROVIDER_FAIL_LANES=build PUMP_STUB_PROVIDER_DIRTY=1 expect_pass "pump-e4-provider-fallback" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a e4-1)" = "done" ] || { echo "NOT OK: e4-1 should be done via fallback (got [$(row_status svc-a e4-1)] blocked=[$(cat "$TMP/state/queue/svc-a__e4-1.blocked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count e4-1 build)" = "1" ] && [ "$(lane_count e4-1 build-fallback)" = "1" ] && grep -q '^fallback_attempted=1 fallback_lane=build-fallback' "$TMP/state/runs/svc-a__e4-1/provider-fallback.txt" 2>/dev/null && grep -q '^fallback_outcome=ok' "$TMP/state/runs/svc-a__e4-1/provider-fallback.txt" 2>/dev/null && ! grep -q 'stash=none' "$TMP/state/runs/svc-a__e4-1/provider-fallback.txt" 2>/dev/null && git -C "$TMP/svc-a" stash list 2>/dev/null | grep -qF "provider-fallback" && [ ! -e "$TMP/svc-a/partial.txt" ]; then echo "ok: pump-e4-fallback-once-stash-preserved"; PASS=$((PASS+1)); else echo "NOT OK: e4-1 fallback evidence/stash wrong (build=[$(lane_count e4-1 build)] fb=[$(lane_count e4-1 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4-1/provider-fallback.txt" 2>/dev/null)] stash=[$(git -C "$TMP/svc-a" stash list 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+git -C "$TMP/svc-a" checkout -q main 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- file.txt 2>/dev/null || true; rm -f "$TMP/svc-a/partial.txt" 2>/dev/null || true
+# 17e. E4 both lanes provider-fail -> blocked, fallback attempted exactly once.
+bash "$Q" enqueue --repo svc-a --ticket e4-2 --lane build --task-class build --dir "$TMP/svc-a" --brief "both fail work" >/dev/null
+PUMP_STUB_PROVIDER_FAIL_LANES="build build-fallback" expect_pass "pump-e4-both-fail" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a e4-2)" = "blocked" ] || { echo "NOT OK: e4-2 should be blocked (got [$(row_status svc-a e4-2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count e4-2 build-fallback)" = "1" ] && grep -q '^fallback_outcome=failed' "$TMP/state/runs/svc-a__e4-2/provider-fallback.txt" 2>/dev/null && [ "$(grep -c '^fallback_attempted=1' "$TMP/state/runs/svc-a__e4-2/provider-fallback.txt" 2>/dev/null)" = "1" ]; then echo "ok: pump-e4-both-fail-once"; PASS=$((PASS+1)); else echo "NOT OK: e4-2 fallback-once wrong fb=[$(lane_count e4-2 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4-2/provider-fallback.txt" 2>/dev/null)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17f. E4 business failure (verify fail): fallback NEVER invoked.
+bash "$Q" enqueue --repo svc-a --ticket e4-3 --lane build --task-class build --dir "$TMP/svc-a" --brief "verify fail work" >/dev/null
+PUMP_STUB_VERIFY_FAIL_TICKET=e4-3 expect_pass "pump-e4-business-no-fallback" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a e4-3)" = "blocked" ] || { echo "NOT OK: e4-3 should be blocked (got [$(row_status svc-a e4-3)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(lane_count e4-3 build-fallback)" = "0" ] && [ ! -f "$TMP/state/runs/svc-a__e4-3/provider-fallback.txt" ]; then echo "ok: pump-e4-business-no-fallback"; PASS=$((PASS+1)); else echo "NOT OK: e4-3 fallback invoked on business failure fb=[$(lane_count e4-3 build-fallback)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17g. PF5 queue level: svc-a fixture has NO origin -> done + local_only evidence.
+git -C "$TMP/svc-a" checkout -q main 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- file.txt 2>/dev/null || true; rm -f "$TMP/svc-a/partial.txt" 2>/dev/null || true
+bash "$Q" enqueue --repo svc-a --ticket pf5-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "local only queue work" >/dev/null
+expect_pass "pump-pf5-local-only" bash "$PUMP" --root "$TMP" --max 1
+if [ "$(row_status svc-a pf5-1)" = "done" ] && grep -qF "local_only=1 result=local commit only" "$TMP/state/runs/svc-a__pf5-1/last-run.txt" 2>/dev/null; then echo "ok: pump-pf5-local-only-done-evidence"; PASS=$((PASS+1)); else echo "NOT OK: pf5-1 queue status/evidence wrong status=[$(row_status svc-a pf5-1)] last-run=[$(cat "$TMP/state/runs/svc-a__pf5-1/last-run.txt" 2>/dev/null)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 
 # Size guard (seam-splits S5): entry + every pump lib ≤600 lines.
 for _szf in queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh; do

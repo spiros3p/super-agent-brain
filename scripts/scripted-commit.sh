@@ -565,6 +565,14 @@ scripted_commit_push() {
   else
     echo "scripted-commit: credential range scan: gitleaks not on PATH, skipped (staged scanner 1 ran)" >&2
   fi
+  # PF5 local-only (v1 step 7): no origin configured -> the local
+  # commit is the success endpoint; push skipped by design (scans above
+  # already ran). Repos WITH origin keep the push below unchanged.
+  if ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    echo "scripted-commit: local-only repo (no origin); local commit only $expected $sha (ticket ${ticket:-?})" >&2
+    printf '%s\n' "$sha"
+    return 0
+  fi
   if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2
     printf '%s\n' "$sha"
@@ -601,7 +609,11 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
     echo "scripted-commit: FAIL: HEAD sha unreadable in $dir (ticket ${ticket:-?})" >&2
     return 24
   fi
-  remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" || true # authoritative; failure -> empty -> push attempt surfaces rc23 fail-closed
+  # PF5: ls-remote guarded by origin presence (no origin -> empty tip,
+  # local-only success endpoint below after the range scan).
+  if git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    remote_tip="$(git -C "$dir" ls-remote origin "refs/heads/$expected" 2>/dev/null | awk 'NR==1{print $1}')" || true # authoritative; failure -> empty -> push attempt surfaces rc23 fail-closed
+  fi
   if [ -n "$remote_tip" ] && [ "$remote_tip" = "$sha" ]; then
     echo "scripted-commit: no unpushed commits on $expected (ticket ${ticket:-?}); nothing to push" >&2
     return 10
@@ -624,6 +636,12 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
       head_ref="$(git -C "$dir" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
       if [ -n "$head_ref" ] && git -C "$dir" rev-parse --verify -q "$head_ref" >/dev/null 2>&1; then
         range_base="$head_ref"
+      elif git -C "$dir" rev-parse --verify -q "refs/heads/main^{commit}" >/dev/null 2>&1; then
+        range_base="main" # PF5 local-only: local base before the empty-tree last resort
+      elif git -C "$dir" rev-parse --verify -q "refs/heads/dev^{commit}" >/dev/null 2>&1; then
+        range_base="dev"
+      elif git -C "$dir" rev-parse --verify -q "refs/heads/master^{commit}" >/dev/null 2>&1; then
+        range_base="master"
       else
         range_base="4b825dc642cb6eb9a060e54bf8d69288fbe4904"
       fi
@@ -675,6 +693,13 @@ scripted_push_range() { # <dir> <expected-branch> <ticket>: clean-ahead push (v1
     # means unscanned commits would push -- fail closed rc24.
     echo "scripted-commit: FAIL: gitleaks not on PATH; credential range scan is required for clean-ahead pushes (install pinned gitleaks v8.30.1); refusing to push unscanned commits (ticket ${ticket:-?})" >&2
     return 24
+  fi
+  # PF5 local-only: range scan above ran; no origin -> local commit is
+  # the endpoint (success), push skipped by design.
+  if ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    echo "scripted-commit: local-only repo (no origin); local commit only $expected $sha (ticket ${ticket:-?})" >&2
+    printf '%s\n' "$sha"
+    return 0
   fi
   if ! git -C "$dir" push origin "$expected" >/dev/null 2>&1; then
     echo "scripted-commit: FAIL: git push origin $expected failed in $dir; local commit $sha exists and is NOT pushed (ticket ${ticket:-?}); push it manually or rerun" >&2

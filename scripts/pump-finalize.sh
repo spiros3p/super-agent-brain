@@ -150,6 +150,188 @@ critic_verdict() {
 return 0
 }
 
+# v1 step 7 loop helpers (C4/E4/PF5). Semantics recorded in evidence:
+#   review_rounds = review evaluations for the ticket in this finalize
+#     (initial review + one per repair round; happy repair path = 2);
+#   repair_rounds = BUILD repair dispatches (max 2; happy path = 1);
+#   fallback_attempted=1 in <run-dir>/provider-fallback.txt is the
+#     tried-once guard for the provider-fallback lane (per ticket-run);
+#   local_only=1 in last-run = no-origin repo, done without PR/push.
+_pf_run_dir() { printf '%s/runs/%s__%s' "$STATE" "$(queue_slug "$1")" "$2"; }
+
+_pf_latest_review() { # <repo> <ticket> -> "<outcome> <evidence_class>" (latest review-outcomes row; capture fallback when no row)
+  local _row="" _cap="" _last=""
+  _row="$(awk -F'\t' -v t="$2" 'NR>1 && $3==t && $5!="" {o=$5; e=$8} END {if (o!="") print o" "e}' "$STATE/review-outcomes.tsv" 2>/dev/null || true)"
+  if [ -n "$_row" ]; then printf '%s\n' "$_row"; return 0; fi
+  _cap="$(_pf_run_dir "$1" "$2")/review-output.txt"
+  if [ -r "$_cap" ]; then
+    _last="$(awk '{sub(/\r$/,"")} NF {line=$0} END {print line}' "$_cap" 2>/dev/null || true)"
+    case "$_last" in
+      'SABO_RESULT status=approved head='*) printf 'ok marker\n'; return 0 ;;
+      'SABO_RESULT status=rejected head='*) printf 'rejected marker\n'; return 0 ;;
+      'SABO_RESULT '*) printf 'unverified malformed\n'; return 0 ;;
+    esac
+  fi
+  printf 'missing -\n'
+}
+
+_pf_findings() { # <capture>: Must/Should sections, SABO_* marker lines stripped (fallback: non-marker tail)
+  local _cap="$1" _out=""
+  if [ ! -r "$_cap" ]; then printf '(no review capture at %s)\n' "$_cap"; return 0; fi
+  _out="$(awk '/^SABO_/ {next} {low=tolower($0); if (low ~ /(must|should)([^a-z]|$)/) {insec=1; print; next} if (insec && $0 ~ /^#/) insec=0; if (insec) print}' "$_cap" 2>/dev/null || true)"
+  if [ -z "$_out" ]; then _out="$(grep -v '^SABO_' "$_cap" 2>/dev/null | tail -n 50 || true)"; fi
+  [ -n "$_out" ] || _out="(empty review findings in $_cap)"
+  printf '%s\n' "$_out"
+}
+
+_pf_evidence() { # <repo> <ticket> <line>: append to finalize-evidence.txt + last-run.txt (per-run dir)
+  local _rd=""
+  _rd="$(_pf_run_dir "$1" "$2")"; mkdir -p "$_rd" 2>/dev/null || true
+  printf '%s\n' "$3" >>"$_rd/finalize-evidence.txt" 2>/dev/null || true
+  printf '%s\n' "$3" >>"$_rd/last-run.txt" 2>/dev/null || true
+}
+
+_pf_dispatch() { # <lane> <ticket> <dir> <task-class> <brief-text>: subprocess opencode-exec (all wrapper gates re-run: session/verify/C2/commit)
+  local _rc=0
+  if [ -n "${PUMP_LOCK_FD:-}" ]; then
+    bash "$EXEC_BIN" --lane "$1" --ticket "$2" --dir "$3" --task-class "$4" -- "$5" {PUMP_LOCK_FD}>&- || _rc=$?
+  else
+    bash "$EXEC_BIN" --lane "$1" --ticket "$2" --dir "$3" --task-class "$4" -- "$5" || _rc=$?
+  fi
+  return "$_rc"
+}
+
+_pf_block() { # <repo> <ticket> <reason> <pidfile>: critic-style block (sidecar removed, queue blocked not done)
+  rm -f "$4"
+  bash "$QUEUE_BIN" block --repo "$1" --ticket "$2" --reason "$3" >/dev/null
+  echo "queue-pump: $3; blocked, continuing" >&2
+}
+
+_pf_local_evidence() { # <repo> <ticket> <dir>: PF5 done-state evidence (pump creates no PRs; no-origin -> no PR url by design)
+  if git -C "$3" remote get-url origin >/dev/null 2>&1; then return 0; fi
+  _pf_evidence "$1" "$2" "local_only=1 result=local commit only"
+}
+
+review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-to-done (approved/legacy), rc2 blocked-not-done. Uses caller locals repo/ticket/lane/have_dir/pidfile.
+  case "$lane" in review|review-fallback) ;; *) return 0 ;; esac
+  local _repo="$repo" _ticket="$ticket" _lane="$lane" _dir="$have_dir" _pid="$pidfile"
+  local _latest="" _outcome="" _ev="" _rounds=1 _repair=0 _rc=0 _findings="" _brief="" _rebrief="" _bp="" _cap=""
+  _latest="$(_pf_latest_review "$_repo" "$_ticket")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
+  if [ "$_outcome" = "unverified" ]; then
+    _pf_evidence "$_repo" "$_ticket" "review_mechanic_loss=1 outcome=unverified evidence=$_ev review_rounds=$_rounds repair_rounds=0"
+    _pf_block "$_repo" "$_ticket" "pump: review outcome unverified for $_ticket (mechanic loss evidence=$_ev); queue not done" "$_pid"
+    return 2
+  fi
+  [ "$_outcome" = "rejected" ] || return 0
+  while [ "$_outcome" = "rejected" ]; do
+    if [ "$_repair" -ge 2 ]; then
+      _pf_evidence "$_repo" "$_ticket" "outcome=rejected review_rounds=$_rounds repair_rounds=$_repair"
+      _pf_block "$_repo" "$_ticket" "pump: review rejected after $_repair repair rounds for $_ticket review_rounds=$_rounds repair_rounds=$_repair; queue not done" "$_pid"
+      return 2
+    fi
+    _cap="$(_pf_run_dir "$_repo" "$_ticket")/review-output.txt"
+    _findings="$(_pf_findings "$_cap")"
+    _bp="$(brief_of "$_repo" "$_ticket" 2>/dev/null || true)"
+    _repair=$((_repair + 1))
+    _pf_evidence "$_repo" "$_ticket" "review_rounds=$_rounds repair_rounds=$_repair phase=repair-dispatch"
+    _brief="$(printf 'Review repair round %s for ticket %s. Address every finding below (Must first), then stop.\n\nFindings from the rejected review:\n%s\n\nOriginal task pointer: %s\nOriginal task context is in the queue brief at that path; fix the reviewed branch opencode/%s.' "$_repair" "$_ticket" "$_findings" "${_bp:-queue brief for $_ticket}" "$_ticket")"
+    _rc=0; _pf_dispatch build "$_ticket" "$_dir" fix "$_brief" || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+      _pf_evidence "$_repo" "$_ticket" "outcome=repair-failed rc=$_rc review_rounds=$_rounds repair_rounds=$_repair"
+      _pf_block "$_repo" "$_ticket" "pump: review repair build failed rc=$_rc for $_ticket review_rounds=$_rounds repair_rounds=$_repair; queue not done" "$_pid"
+      return 2
+    fi
+    if [ -n "$_bp" ] && [ -r "$_bp" ]; then _rebrief="$(cat "$_bp")"; else _rebrief="$(printf 'Scope: %s opencode/%s\nRe-review ticket %s after repair round %s.' "$_repo" "$_ticket" "$_ticket" "$_repair")"; fi
+    _rc=0; _pf_dispatch "$_lane" "$_ticket" "$_dir" review "$_rebrief" || _rc=$?
+    _rounds=$((_rounds + 1))
+    if [ "$_rc" -ne 0 ]; then
+      _pf_evidence "$_repo" "$_ticket" "outcome=re-review-failed rc=$_rc review_rounds=$_rounds repair_rounds=$_repair"
+      _pf_block "$_repo" "$_ticket" "pump: re-review failed rc=$_rc for $_ticket review_rounds=$_rounds repair_rounds=$_repair; queue not done" "$_pid"
+      return 2
+    fi
+    _latest="$(_pf_latest_review "$_repo" "$_ticket")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
+    if [ "$_outcome" = "unverified" ]; then
+      _pf_evidence "$_repo" "$_ticket" "review_mechanic_loss=1 outcome=unverified evidence=$_ev review_rounds=$_rounds repair_rounds=$_repair"
+      _pf_block "$_repo" "$_ticket" "pump: review outcome unverified for $_ticket (mechanic loss evidence=$_ev); queue not done" "$_pid"
+      return 2
+    fi
+  done
+  _pf_evidence "$_repo" "$_ticket" "outcome=approved review_rounds=$_rounds repair_rounds=$_repair"
+  return 0
+}
+
+_pf_provider_match() { # <repo> <ticket> <lane>: rc0 iff capture-tail (last 50 lines of spawn/review/last-run/session logs) matches the provider/transport signature
+  local _rd="" _role="${3%-fallback}" _f="" _pat='provider[[:space:][:punct:]]{0,4}(error|unavailable|failed|failure)|rate[ _-]?limit|overloaded|too many requests|(http|status|code)[^0-9]{0,4}(429|502|503|529)([^0-9]|$)|connection (reset|refused|timed out|closed|error)|service unavailable|temporarily unavailable|upstream (error|unavailable)|network (error|unreachable)|api connection|timed out'
+  _rd="$(_pf_run_dir "$1" "$2")"
+  for _f in "$_rd/spawn-output.txt" "$_rd/review-output.txt" "$_rd/last-run.txt" "$STATE/sessions/$(queue_slug "$1")__${_role}__$2/data/opencode/log/"*; do
+    [ -f "$_f" ] || continue
+    if tail -n 50 "$_f" 2>/dev/null | grep -qiE "$_pat"; then return 0; fi
+  done
+  return 1
+}
+
+provider_fallback_once() { # <exec_code>: E4/F27 (v1 step 7). rc0 fallback succeeded (outcome wins, caller falls through), rc2 handled-blocked, rc1 ineligible (legacy block). Uses caller locals repo/ticket/lane/have_dir/tip_before/pidfile.
+  local _code="$1" _rd="" _fb="" _tclass="" _brief="" _bp="" _af="" _stash="none" _dirty="" _rc=0 _tip_now="ABSENT"
+  case "$lane" in ''|*-fallback|smoke) return 1 ;; esac
+  _fb="${lane}-fallback"
+  [ -f "$ROOT/opencode/models/$_fb.json" ] || return 1
+  _rd="$(_pf_run_dir "$repo" "$ticket")"
+  if [ -f "$_rd/provider-fallback.txt" ] && grep -q '^fallback_attempted=1' "$_rd/provider-fallback.txt" 2>/dev/null; then return 1; fi
+  _tip_now="$(git -C "$have_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" 2>/dev/null || true)"; [ -n "$_tip_now" ] || _tip_now="ABSENT"
+  if [ "$tip_before" = "ABSENT" ]; then
+    # Branch created at spawn sits AT the base tip: no agent commits iff
+    # tip is absent or equals a base candidate tip (main/dev/master, local or origin).
+    if [ "$_tip_now" != "ABSENT" ]; then
+      local _bc="" _bt="" _base_tip=""
+      for _bc in main dev master; do
+        for _bt in "refs/heads/$_bc" "refs/remotes/origin/$_bc"; do
+          _base_tip="$(git -C "$have_dir" rev-parse --verify --quiet "${_bt}^{commit}" 2>/dev/null || true)"
+          [ -n "$_base_tip" ] && [ "$_base_tip" = "$_tip_now" ] && break 2
+        done
+      done
+      [ -n "$_base_tip" ] && [ "$_base_tip" = "$_tip_now" ] || return 1 # agent commits on a fresh branch: business outcome, never fallback
+    fi
+  else
+    [ "$_tip_now" = "$tip_before" ] || return 1 # agent commits produced: business outcome, never fallback
+  fi
+  if grep -qE '^verify=(fail|blocked|unverified)' "$_rd/last-run.txt" 2>/dev/null; then return 1; fi # verify/business failure, never fallback
+  _pf_provider_match "$repo" "$ticket" "$lane" || return 1
+  _dirty="$(git -C "$have_dir" status --porcelain 2>/dev/null || true)"
+  if [ -n "$_dirty" ]; then # preserve partial work via dirty-finish stash mechanics; never lose tree state
+    if [ "$have_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
+      git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _rc=$?
+    else
+      git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" >/dev/null 2>&1 || _rc=$?
+    fi
+    if [ "$_rc" -ne 0 ]; then
+      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: provider fallback stash failed for $ticket (exec rc $_code); partial work preserved dirty, fallback not dispatched" >/dev/null
+      echo "queue-pump: provider fallback stash FAILED for $ticket; blocked, tree preserved, continuing" >&2
+      return 2
+    fi
+    _stash="$(git -C "$have_dir" rev-parse 'stash@{0}' 2>/dev/null || true)"; [ -n "$_stash" ] || _stash="unknown"
+  fi
+  mkdir -p "$_rd" 2>/dev/null || true
+  printf 'fallback_attempted=1 fallback_lane=%s exec_rc=%s stash=%s signature=provider-transport\n' "$_fb" "$_code" "$_stash" >"$_rd/provider-fallback.txt"
+  _pf_evidence "$repo" "$ticket" "fallback_attempted=1 fallback_lane=$_fb exec_rc=$_code stash=$_stash signature=provider-transport"
+  _af="$STATE/queue/$(queue_slug "$repo")__$ticket.args"
+  if [ -f "$_af" ]; then _tclass="$(awk 'prev=="--task-class" {print; exit} {prev=$0}' "$_af" 2>/dev/null || true)"; fi
+  case "$_tclass" in ''|*[!A-Za-z-]*) _tclass="fix" ;; esac
+  _bp="$(brief_of "$repo" "$ticket" 2>/dev/null || true)"
+  if [ -n "$_bp" ] && [ -r "$_bp" ]; then _brief="$(cat "$_bp")"; else _brief="Provider-fallback retry for ticket $ticket (original lane $lane failed exec rc $_code with a provider/transport signature; partial work stash=$_stash)."; fi
+  _rc=0; _pf_dispatch "$_fb" "$ticket" "$have_dir" "$_tclass" "$_brief" || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    printf 'fallback_outcome=failed rc=%s\n' "$_rc" >>"$_rd/provider-fallback.txt"
+    _pf_evidence "$repo" "$ticket" "fallback_outcome=failed fallback_lane=$_fb rc=$_rc"
+    bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: provider fallback $_fb failed rc=$_rc for $ticket (exec rc $_code); queue not done" >/dev/null
+    echo "queue-pump: provider fallback $_fb failed for $ticket (rc $_rc, exec rc $_code); blocked, continuing" >&2
+    return 2
+  fi
+  printf 'fallback_outcome=ok\n' >>"$_rd/provider-fallback.txt"
+  _pf_evidence "$repo" "$ticket" "fallback_outcome=ok fallback_lane=$_fb"
+  echo "queue-pump: provider fallback $_fb succeeded for $ticket; fallback outcome wins" >&2
+  return 0
+}
+
 run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored by caller)
   local exec_code="${1:-0}" repo="$PREP_REPO" ticket="$PREP_TICKET" lane="$PREP_LANE"
   local have_dir="$PREP_HAVE_DIR" tip_before="$PREP_TIP_BEFORE" pidfile="$PREP_PIDFILE"
@@ -177,15 +359,27 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
   # stop-local runs ONCE in main after the final barrier (R2), not here.
 
   if [ "$exec_code" -ne 0 ]; then
-    # Sidecar kept with the recorded failure: crash evidence for stale-sweep.
-    bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: exec exited $exec_code" >/dev/null
-    echo "queue-pump: exec failed for $ticket (exit $exec_code); blocked, continuing" >&2
-    return 2
+    local _fb_rc=0
+    provider_fallback_once "$exec_code" || _fb_rc=$?
+    if [ "$_fb_rc" -eq 0 ]; then
+      exec_code=0 # E4: fallback outcome wins; fall through to critic + done below
+    elif [ "$_fb_rc" -eq 2 ]; then
+      return 2 # fallback already blocked the ticket (failed/stash-failed)
+    else
+      # Sidecar kept with the recorded failure: crash evidence for stale-sweep.
+      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: exec exited $exec_code" >/dev/null
+      echo "queue-pump: exec failed for $ticket (exit $exec_code); blocked, continuing" >&2
+      return 2
+    fi
   fi
 
   _critic_rc=0
   critic_verdict || _critic_rc=$?
   [ "$_critic_rc" -eq 2 ] && return 2
+  local _loop_rc=0
+  review_repair_loop || _loop_rc=$?
+  [ "$_loop_rc" -eq 2 ] && return 2
+  _pf_local_evidence "$repo" "$ticket" "$have_dir"
   bash "$QUEUE_BIN" finish --repo "$repo" --ticket "$ticket" >/dev/null
   rm -f "$pidfile"
   echo "queue-pump: done repo=$repo ticket=$ticket"

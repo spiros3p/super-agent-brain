@@ -227,6 +227,23 @@ sync_and_attach() {
 # stray local branch named origin/<base> cannot shadow the remote-tracking ref.
 BRANCH="opencode/$TICKET"
 BASE=""
+# PF5 local-only (v1 step 7): NO origin remote -> skip set-head/fetch,
+# attach from the local base (dev -> main -> master -> current branch).
+# Repos WITH origin keep the remote flow below byte-identical.
+if ! git -C "$REAL_DIR" remote get-url origin >/dev/null 2>&1; then
+  local _lb=""
+  for _lb in dev main master; do
+    if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_lb" >/dev/null 2>&1; then BASE="$_lb"; break; fi
+  done
+  if [ -z "$BASE" ]; then BASE="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"; fi
+  case "$BASE" in ''|opencode/*) BASE="main" ;; esac
+  if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BASE" >/dev/null; then
+    die "refusing dispatch in $REAL_DIR: local-only repo (no origin) base branch $BASE does not exist (BASE=$BASE); create the base branch before dispatch"
+  fi
+  BASE_REF="refs/heads/$BASE"
+  echo "opencode-exec: local-only repo (no origin) in $REAL_DIR; using local base $BASE, fetch/push skipped (local commit only endpoint)" >&2
+  return 0
+fi
 git -C "$REAL_DIR" remote set-head origin --auto >/dev/null 2>&1 || true
 BASE_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
 if [ -n "$BASE_REF" ]; then
@@ -242,6 +259,7 @@ BASE_HEAD_REF="$(git -C "$REAL_DIR" symbolic-ref --quiet refs/remotes/origin/HEA
 if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BASE" >/dev/null; then
   die "refusing dispatch in $REAL_DIR: base branch origin/$BASE does not exist (origin/HEAD=${BASE_HEAD_REF:-unknown} BASE=$BASE); report the wrong default branch and fix it before dispatch"
 fi
+BASE_REF="refs/remotes/origin/$BASE"
 return 0
 }
 
@@ -291,7 +309,8 @@ elif git -C "$REAL_DIR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH"
   git -C "$REAL_DIR" config "branch.${BRANCH}.opencodeBase" "$BASE" \
     || die "cannot record base $BASE for branch $BRANCH in $REAL_DIR"
 else
-  git -C "$REAL_DIR" checkout -b "$BRANCH" "refs/remotes/origin/$BASE" \
+  # PF5: BASE_REF is refs/remotes/origin/$BASE with origin, refs/heads/$BASE local-only.
+  git -C "$REAL_DIR" checkout -b "$BRANCH" "$BASE_REF" \
     || die "cannot create branch $BRANCH from origin/$BASE in $REAL_DIR"
   # shellcheck disable=SC2034 # read by restore_on_preexec_fail (exec-sync.sh)
   BRANCH_CREATED=1

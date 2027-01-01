@@ -5157,6 +5157,38 @@ fi
 git -C "$SVC" checkout -q main 2>/dev/null || true
 git -C "$SVC" branch -D opencode/t-timeout-missing >/dev/null 2>&1 || true
 
+# PF5 local-only full dispatch (v1 step 7): repo with NO origin runs
+# end-to-end — local base attach, scripted local commit on the ticket
+# branch, local_only=1 evidence, no push error, restored to local main.
+printf 'svc-local|bare.git\n# VERIFY_CMD_SVC_LOCAL=true\n' >>"$TMP/scripts/workspace.conf"
+printf '/svc-local/\n' >>"$TMP/.gitignore"
+mkdir -p "$TMP/svc-local"
+git init -q -b main "$TMP/svc-local" 2>/dev/null || git init -q "$TMP/svc-local"
+git -C "$TMP/svc-local" config user.email "test@example.com"
+git -C "$TMP/svc-local" config user.name "test"
+git -C "$TMP/svc-local" config commit.gpgsign false
+git -C "$TMP/svc-local" branch -M main 2>/dev/null || true
+printf 'x\n' >"$TMP/svc-local/file.txt"
+git -C "$TMP/svc-local" add -A
+git -C "$TMP/svc-local" commit -qm "init svc-local"
+if git -C "$TMP/svc-local" remote get-url origin >/dev/null 2>&1; then echo "NOT OK: pf5 fixture unexpectedly has origin"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+: >"$STUB_LOG"
+pf5_rc=0
+OPENCODE_BIN="$TMP/stub-edit.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane build --ticket t-localonly --dir "$TMP/svc-local" --task-class build -- "local only dispatch check" >/dev/null 2>"$TMP/pf5-localonly.err" || pf5_rc=$?
+_pf5_tip="$(git -C "$TMP/svc-local" rev-parse refs/heads/opencode/t-localonly 2>/dev/null || true)"
+_pf5_msg="$(git -C "$TMP/svc-local" log -1 --format=%s refs/heads/opencode/t-localonly 2>/dev/null || true)"
+if [ "$pf5_rc" -eq 0 ] && [ -n "$_pf5_tip" ] && [ "$_pf5_msg" = "build(t-localonly): sabo dispatch" ] \
+    && [ "$(cur "$TMP/svc-local")" = "main" ] \
+    && grep -qF "local commit only" "$TMP/pf5-localonly.err" \
+    && grep -qF "local_only=1" "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null \
+    && ! grep -qF "push failed" "$TMP/pf5-localonly.err" \
+    && ! grep -qF "FAIL: post-push" "$TMP/pf5-localonly.err"; then
+  echo "ok: pf5-localonly-full-dispatch"; PASS=$((PASS+1))
+else
+  echo "NOT OK: pf5 rc=$pf5_rc tip=[$_pf5_tip] msg=[$_pf5_msg] branch=[$(cur "$TMP/svc-local")] last-run=[$(cat "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null | tail -8)] stderr:"; cat "$TMP/pf5-localonly.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

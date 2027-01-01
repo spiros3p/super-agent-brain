@@ -141,6 +141,24 @@ check "pushfail-sha-is-head" "$out" "$(git -C "$R" rev-parse HEAD)"
 if [ "$(git -C "$R" rev-parse HEAD)" != "$head_before" ]; then ok "pushfail-local-commit-exists"; else bad "pushfail-local-commit-exists"; fi
 grep -qF "$out" "$TMP/pushfail.err" && ok "pushfail-loud-stderr-sha" || bad "pushfail-loud-stderr-sha"
 
+# PF5 local-only (v1 step 7): NO origin -> local commit is the success
+# endpoint (rc0, sha on stdout, 'local commit only'); push_range too.
+R="$(mkrepo localonly opencode/t-localonly)"
+git -C "$R" remote remove origin
+printf 'work\n' >>"$R/file.txt"
+out="$(scripted_commit_push "$R" opencode/t-localonly t-localonly "build(t-localonly): sabo dispatch" 2>"$TMP/localonly.err")" && rc=0 || rc=$?
+check "localonly-rc0" "$rc" "0"
+check "localonly-sha-is-head" "$out" "$(git -C "$R" rev-parse HEAD)"
+grep -qF "local commit only" "$TMP/localonly.err" && ok "localonly-loud-marker" || bad "localonly-loud-marker"
+if git -C "$R" remote get-url origin >/dev/null 2>&1; then bad "localonly-no-origin-fixture"; else ok "localonly-no-origin-fixture"; fi
+printf 'ahead work\n' >>"$R/file.txt"
+git -C "$R" add -A
+git -C "$R" commit -qm "agent ahead commit"
+out="$(scripted_push_range "$R" opencode/t-localonly t-localonly 2>"$TMP/localonly-range.err")" && rc=0 || rc=$?
+check "localonly-range-rc0" "$rc" "0"
+check "localonly-range-sha-is-head" "$out" "$(git -C "$R" rev-parse HEAD)"
+grep -qF "local commit only" "$TMP/localonly-range.err" && ok "localonly-range-marker" || bad "localonly-range-marker"
+
 # Platform-root exempt sweep: brain-layout fixture (helper copy under
 # scripts/ makes the fixture dir the helper's repo root). Exempt-only
 # dirt -> 10 with nothing staged; exempt + task dirt -> commit excludes
