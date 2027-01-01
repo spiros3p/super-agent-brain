@@ -12,6 +12,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Dispatch, boundaries, loop | `ORCHESTRATOR.md` §Hard boundary, §Mandatory dispatch preflight, §The operating loop |
 | Lane, model, quota, effort | `ROUTING.md` §Routing table, §Lane resolution, §Effort notation, §Quota telemetry |
 | Repeatable ops | `RUNBOOKS.md` |
+| Local dev workflow (this repo) | `RUNBOOKS.md` §Local dev workflow (super-agent-brain itself) |
 | Review anything | `REVIEW.md`; procedure `.agents/skills/ponytail-review/SKILL.md` §4 |
 | Before proposing work | `ATTENTION.md` |
 | Act alone? Recurring work? | `AUTONOMY.md`, `CHECKS.md` |
