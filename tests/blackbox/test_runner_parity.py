@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -78,6 +79,22 @@ else:
     if idx is not None:
         step = plan.pop(idx)
     plan_file.write_text(json.dumps(plan))
+    if kind == "review":
+        def _g(*a):
+            r = subprocess.run(["git", *a], capture_output=True, text=True)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        _branch = _g("rev-parse", "--abbrev-ref", "HEAD")
+        _head = _g("rev-parse", "HEAD")
+        _ct = _g("log", "-1", "--format=%ct", "HEAD")
+        _remote = ""
+        _lsr = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{_branch}"],
+                              capture_output=True, text=True) if _branch else None
+        if _lsr is not None and _lsr.returncode == 0 and _lsr.stdout.strip():
+            _remote = _lsr.stdout.split()[0]
+        with open(here / "review-head.jsonl", "a") as fh:
+            fh.write(json.dumps({"started": started, "branch": _branch, "head": _head,
+                                   "remote_head": _remote,
+                                   "commit_time": int(_ct) if _ct.isdigit() else None}) + "\n")
     sleeper_pid = None
     if step.get("sleeper"):
         sp = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -259,6 +276,10 @@ class Fx:
         f = self.bin / "started.jsonl"
         return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
 
+    def review_heads(self):
+        f = self.bin / "review-head.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
 
 def load_sabo_module():
     spec = importlib.util.spec_from_file_location("sabo_runner", SABO)
@@ -308,6 +329,46 @@ def test_happy_path_done(fx):
     # MUST 2 success path: back on base branch, clean tree
     assert git(work, "branch", "--show-current") == "main"
     assert git(work, "status", "--porcelain") == ""
+
+
+def test_commit_push_before_first_review(fx):
+    """Agent edits files without committing; the edit must be committed
+    AND pushed before the first review run starts (stub records local +
+    remote HEAD at review start), the review must bind to that pushed
+    sha, and the final pushed sha must contain the edit."""
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good", "README.md": "edited\n"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("edit tracked file")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["pushed_sha"]
+    heads = fx.review_heads()
+    assert len(heads) == 1
+    first = heads[0]
+    # at first review start, local HEAD already contained the (tracked) edit
+    assert first["head"] and git(work, "show", f'{first["head"]}:README.md') == "edited"
+    # ...and origin already had that exact sha: pushed before review
+    assert first["remote_head"] == first["head"]
+    # commit timestamp <= review start, in both stub log and runs table
+    assert first["commit_time"] is not None and first["commit_time"] <= first["started"]
+    conn = fx.db()
+    review_run = conn.execute(
+        "SELECT started_at, evidence_json FROM runs WHERE task_id = ? AND lane = 'review' ORDER BY id LIMIT 1",
+        (tid,)).fetchone()
+    conn.close()
+    assert review_run is not None
+    assert json.loads(review_run["evidence_json"])["bound_head"] == row["pushed_sha"] == first["head"]
+    run_start = datetime.strptime(review_run["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc).timestamp()
+    assert first["commit_time"] <= run_start
+    # final pushed sha (on origin) contains the edits
+    assert git(bare, "show", f"opencode/{tid}:README.md") == "edited"
+    assert git(bare, "show", f"opencode/{tid}:hello.txt") == "good"
+    assert git(bare, "rev-parse", f"refs/heads/opencode/{tid}") == row["pushed_sha"]
 
 
 def test_verify_fail_repair_pass_same_session(fx):
