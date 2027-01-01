@@ -456,14 +456,8 @@ local _spawn_timeout=()
 if [ "${EXEC_TIMEOUT_SEC:-3600}" != "0" ]; then
   _spawn_timeout=(timeout --signal=TERM --kill-after=30s "${EXEC_TIMEOUT_SEC:-3600}s")
 fi
-# S2 capture (review lanes only, local exec): tee child output to the
-# per-run capture file (0600; the state dir is already 0700) so the
-# verdict marker can be machine-parsed post-run. pipefail (set at the
-# top of this script) preserves the child rc through the tee pipeline;
-# the `|| rc=$?` arm captures it without set -e aborting. Every other
-# lane tees to spawn-output.txt (v1 step 7 fix: pump provider-failure
-# classification scans ONLY that capture); queue-pump dispatches exec,
-# so pump review runs take this same capture+marker path.
+# S2 capture (review lanes, local exec): tee stdout to the per-run capture file (0600) for machine verdict parsing; stderr goes to errtmp, replayed after the pipeline to spawn-output.err + inserted into review capture before the SABO_FILES block. pipefail preserves child rc.
+# Every other lane tees stdout to spawn-output.txt; pump provider classification scans ONLY spawn-output.err.
 REVIEW_CAPTURE_FILE=""
 case "$LANE" in
   review|review-fallback) REVIEW_CAPTURE_FILE="$STATE/review-output.txt" ;;
@@ -583,17 +577,20 @@ elif [ -n "$SPAWN_CAPTURE_FILE" ]; then
 else
   env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
-if [ -n "$SPAWN_ERR_FILE" ] && [ -f "$_spawn_errtmp" ]; then cat "$_spawn_errtmp" | tee "$SPAWN_ERR_FILE" >&2 {REPO_LOCK_FD}>&-; rm -f "$_spawn_errtmp"; fi # replay stderr after pipeline (deterministic, no procsub race; lock fd closed for tee)
-# Raw spawn rc, captured before plan integrity below may rewrite rc to
-# 1: the session-created marker gates on this (spawn succeeded), not on
-# the final rc (a plan integrity failure still proves the session ran).
-spawn_rc=$rc
+if [ -f "$_spawn_errtmp" ]; then # replay stderr (deterministic tmp file, no procsub race); WARN-only, spawn rc preserved
+  if [ -n "$SPAWN_ERR_FILE" ]; then cat "$_spawn_errtmp" | tee "$SPAWN_ERR_FILE" >&2 {REPO_LOCK_FD}>&- || echo "opencode-exec: WARN: spawn stderr replay failed; spawn rc preserved" >&2; else cat "$_spawn_errtmp" >&2 || echo "opencode-exec: WARN: spawn stderr replay failed; spawn rc preserved" >&2; fi
+  if [ -n "$REVIEW_CAPTURE_FILE" ] && [ -s "$_spawn_errtmp" ]; then
+    _sabo_n="$(awk '/^SABO_/ {print NR; exit}' "$REVIEW_CAPTURE_FILE" 2>/dev/null || true)"
+    if [ -n "$_sabo_n" ]; then _sabo_tmp="$STATE/.review-reorder.$$"; head -n $((_sabo_n - 1)) "$REVIEW_CAPTURE_FILE" >"$_sabo_tmp" 2>/dev/null && cat "$_spawn_errtmp" >>"$_sabo_tmp" && tail -n +"$_sabo_n" "$REVIEW_CAPTURE_FILE" >>"$_sabo_tmp" && chmod 600 "$_sabo_tmp" && mv "$_sabo_tmp" "$REVIEW_CAPTURE_FILE" || { echo "opencode-exec: WARN: review stderr insert failed; spawn rc preserved" >&2; rm -f "$_sabo_tmp"; }; else cat "$_spawn_errtmp" >>"$REVIEW_CAPTURE_FILE" 2>/dev/null || echo "opencode-exec: WARN: review stderr append failed; spawn rc preserved" >&2; fi
+  fi
+  rm -f "$_spawn_errtmp"
+fi
+spawn_rc=$rc # raw spawn rc, before plan-integrity rewrite (gates session-created marker)
 if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
   REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
   case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
 fi
-# Proxy stop (P2-5): child has exited; kill the proxy before the entry's
-# post-run outcome recording. Warn-only (watchdog covers missed stops).
+# Proxy stop (P2-5): kill before post-run recording; warn-only (watchdog covers missed stops).
 stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
 sabo_kill_run_orphans || true # PF2a primary: kill tagged leftovers NOW (before verify/commit/restore can be mutated); final sweep in write_dispatch_outcome stays as safety net
 return 0

@@ -5190,6 +5190,37 @@ else
   echo "NOT OK: pf5 rc=$pf5_rc tip=[$_pf5_tip] msg=[$_pf5_msg] branch=[$(cur "$TMP/svc-local")] last-run=[$(cat "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null | tail -8)] stderr:"; cat "$TMP/pf5-localonly.err"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# Review stderr capture contract (v1s7 fix SHOULD): diagnostic on stderr
+# lands in BOTH review-output.txt (marker still last) and spawn-output.err;
+# the stderr temp file is always removed.
+cat >"$TMP/stub-review-stderr.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'diag-stderr-line\n' >&2
+printf 'SABO_FILES 0\n'
+printf 'SABO_RESULT status=approved head=%s\n' "$(git rev-parse HEAD)"
+exit 0
+EOF
+chmod +x "$TMP/stub-review-stderr.sh"
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-stderr >/dev/null 2>&1 || true
+revstderr_rc=0
+OPENCODE_BIN="$TMP/stub-review-stderr.sh" OPENCODE_AUTH_FILE="$TMP/auth.json" \
+    bash "$EXEC" --lane review --ticket t-rev-stderr --dir "$SVC" --task-class review -- "Scope: svc-a file.txt
+review stderr contract check" >/dev/null 2>"$TMP/rev-stderr.err" || revstderr_rc=$?
+_rs_dir="$(run_state_dir svc-a t-rev-stderr)"
+_rs_last="$(awk 'NF {line=$0} END {print line}' "$_rs_dir/review-output.txt" 2>/dev/null || true)"
+if [ "$revstderr_rc" -eq 0 ] && [ "$(s2_outcome t-rev-stderr)" = "ok" ] \
+    && grep -qF "diag-stderr-line" "$_rs_dir/review-output.txt" 2>/dev/null \
+    && grep -qF "diag-stderr-line" "$_rs_dir/spawn-output.err" 2>/dev/null \
+    && case "$_rs_last" in 'SABO_RESULT status=approved head='*) true ;; *) false ;; esac \
+    && ! ls "$_rs_dir"/.spawn-stderr.* >/dev/null 2>&1; then
+  echo "ok: review-stderr-capture-contract"; PASS=$((PASS+1))
+else
+  echo "NOT OK: rev-stderr rc=$revstderr_rc outcome=[$(s2_outcome t-rev-stderr)] last=[$_rs_last] review-cap=[$(cat "$_rs_dir/review-output.txt" 2>/dev/null | tr '\n' '|')] errcap=[$(cat "$_rs_dir/spawn-output.err" 2>/dev/null)] tmpglob=[$(ls "$_rs_dir"/.spawn-stderr.* 2>/dev/null)] stderr:"; cat "$TMP/rev-stderr.err"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+git -C "$SVC" checkout -q main 2>/dev/null || true
+git -C "$SVC" branch -D opencode/t-rev-stderr >/dev/null 2>&1 || true
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

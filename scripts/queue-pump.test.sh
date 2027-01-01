@@ -139,6 +139,8 @@ if [ -n "$stub_dir" ] && [ -n "$stub_ticket" ] && git -C "$stub_dir" rev-parse -
       printf 'Error: provider error: upstream rate limit exceeded (HTTP 429); connection reset by peer\n' >>"$_rd/spawn-output.err"
       printf 'provider error: rate limit exceeded\n' >&2
       if [ -n "${PUMP_STUB_PROVIDER_DIRTY:-}" ]; then printf 'partial work\n' >"$stub_dir/partial.txt"; fi
+      if [ -n "${PUMP_STUB_PROVIDER_FTX:-}" ]; then printf 'precious-uncommitted\n' >"$stub_dir/f.txt"; fi
+      if [ -n "${PUMP_STUB_TOUCH_FLAG:-}" ]; then : >"$PUMP_STUB_TOUCH_FLAG"; fi
       if [ -n "${PUMP_STUB_PROVIDER_SECRET:-}" ]; then printf 'TOKEN=notreal\n' >"$stub_dir/.env"; fi
       if [ -n "${PUMP_STUB_PROVIDER_JUNK:-}" ]; then mkdir -p "$stub_dir/node_modules/pkg"; printf 'junk\n' >"$stub_dir/node_modules/pkg/index.js"; fi
       exit 7 ;;
@@ -1186,6 +1188,7 @@ case "${OPENCODE_LANE:-}" in
   build)
     if [ -n "${REAL_AGENT_SUCCEED:-}" ]; then printf 'real-work\n' >>file.txt; exit 0; fi
     printf 'partial-build-work\n' >partial.txt
+    if [ -n "${REAL_AGENT_SECRET:-}" ]; then printf 'TOKEN=notreal\n' >.env; fi
     echo "provider error: connection reset by peer (HTTP 429)" >&2
     exit 7 ;;
   build-fallback)
@@ -1217,6 +1220,18 @@ real_rc=0; DISPATCH_GUARD_ROOT="$REAL" bash "$REAL/scripts/queue-pump.sh" --root
 _real2_status="$(REPO_QUEUE_STATE="$REAL/state" bash "$REAL/scripts/repo-queue.sh" list 2>/dev/null | awk -F'\t' '$2=="real-2"{print $5}')"
 _real2_fb="$(awk '$1=="build-fallback" && $2=="real-2"{c++} END{print c+0}' "$REAL_AGENT_LOG")"
 if [ "$real_rc" = "0" ] && [ "$_real2_status" = "done" ] && [ "$_real2_fb" = "0" ] && [ ! -f "$REAL/state/runs/svc-real__real-2/provider-fallback.txt" ]; then echo "ok: pump-realpath-phrase-no-fallback-on-success"; PASS=$((PASS+1)); else echo "NOT OK: real-2 wrong rc=$real_rc status=[$_real2_status] fb=$_real2_fb"; tail -20 "$TMP/real-pump2.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+# 17l. MUST2 branch restoration (real wrapper path): stashed .env ->
+# restore blocked:secret-path, checkout BACK on the pre-restore branch
+# (develop, where the wrapper's dirty-finish left it), stash preserved,
+# fallback never dispatched.
+unset REAL_AGENT_SUCCEED; export REAL_AGENT_SECRET=1
+REPO_QUEUE_STATE="$REAL/state" bash "$REAL/scripts/repo-queue.sh" enqueue --repo svc-real --ticket real-3 --lane build --task-class build --dir "$REAL/svc-real" --brief "real secret restore work" >/dev/null
+real_rc=0; DISPATCH_GUARD_ROOT="$REAL" bash "$REAL/scripts/queue-pump.sh" --root "$REAL" --state "$REAL/state" --max 1 >"$TMP/real-pump3.out" 2>"$TMP/real-pump3.err" || real_rc=$?
+_real3_status="$(REPO_QUEUE_STATE="$REAL/state" bash "$REAL/scripts/repo-queue.sh" list 2>/dev/null | awk -F'\t' '$2=="real-3"{print $5}')"
+_real3_fb="$(awk '$1=="build-fallback" && $2=="real-3"{c++} END{print c+0}' "$REAL_AGENT_LOG")"
+_real3_stash="$(grep -o 'stash=[0-9a-f][0-9a-f]*' "$REAL/state/runs/svc-real__real-3/provider-fallback.txt" 2>/dev/null | head -n 1 | cut -d= -f2 || true)"
+if [ "$real_rc" = "0" ] && [ "$_real3_status" = "blocked" ] && grep -qF "restored_stash=blocked:secret-path" "$REAL/state/runs/svc-real__real-3/provider-fallback.txt" 2>/dev/null && [ "$_real3_fb" = "0" ] && [ "$(git -C "$REAL/svc-real" branch --show-current 2>/dev/null)" = "develop" ] && [ -n "$_real3_stash" ] && git -C "$REAL/svc-real" rev-parse --verify --quiet "${_real3_stash}^{commit}" >/dev/null 2>&1 && ! git -C "$REAL/svc-real" ls-tree -r --name-only "opencode/real-3" 2>/dev/null | grep -qxF ".env"; then echo "ok: pump-realpath-blocked-restore-branch-back"; PASS=$((PASS+1)); else echo "NOT OK: real-3 wrong rc=$real_rc status=[$_real3_status] fb=$_real3_fb branch=[$(git -C "$REAL/svc-real" branch --show-current 2>/dev/null)] stash=[$_real3_stash] ev=[$(cat "$REAL/state/runs/svc-real__real-3/provider-fallback.txt" 2>/dev/null)] blocked=[$(cat "$REAL/state/queue/svc-real__real-3.blocked" 2>/dev/null)]"; tail -20 "$TMP/real-pump3.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+unset REAL_AGENT_SECRET
 unset REAL_AGENT_SUCCEED OPENCODE_BIN OPENCODE_AUTH_FILE REAL_AGENT_LOG REAL_SEEN_FILE
 export PATH="$_export_path_save"
 
@@ -1227,7 +1242,7 @@ export PATH="$_export_path_save"
 svc_a_reset
 bash "$Q" enqueue --repo svc-a --ticket e4sec-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "secret restore work" >/dev/null
 PUMP_STUB_PROVIDER_FAIL_LANES=build PUMP_STUB_PROVIDER_DIRTY=1 PUMP_STUB_PROVIDER_SECRET=1 expect_pass "pump-sec-blocked" bash "$PUMP" --root "$TMP" --max 1
-if [ "$(row_status svc-a e4sec-1)" = "blocked" ] && grep -qF "restored_stash=blocked:secret-path" "$TMP/state/runs/svc-a__e4sec-1/provider-fallback.txt" 2>/dev/null && grep -qF "restore blocked (secret-path)" "$TMP/state/queue/svc-a__e4sec-1.blocked" 2>/dev/null && [ "$(lane_count e4sec-1 build-fallback)" = "0" ] && ! git -C "$TMP/svc-a" ls-tree -r --name-only "opencode/e4sec-1" 2>/dev/null | grep -qxF ".env" && git -C "$TMP/svc-a" stash list 2>/dev/null | grep -qF "provider-fallback"; then echo "ok: pump-sec-env-restore-blocked"; PASS=$((PASS+1)); else echo "NOT OK: e4sec-1 wrong status=[$(row_status svc-a e4sec-1)] fb=[$(lane_count e4sec-1 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4sec-1/provider-fallback.txt" 2>/dev/null)] blocked=[$(cat "$TMP/state/queue/svc-a__e4sec-1.blocked" 2>/dev/null)] tree=[$(git -C "$TMP/svc-a" ls-tree -r --name-only opencode/e4sec-1 2>/dev/null | tr '\n' ' ')]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+if [ "$(row_status svc-a e4sec-1)" = "blocked" ] && grep -qF "restored_stash=blocked:secret-path" "$TMP/state/runs/svc-a__e4sec-1/provider-fallback.txt" 2>/dev/null && grep -qF "restore blocked (secret-path)" "$TMP/state/queue/svc-a__e4sec-1.blocked" 2>/dev/null && [ "$(lane_count e4sec-1 build-fallback)" = "0" ] && ! git -C "$TMP/svc-a" ls-tree -r --name-only "opencode/e4sec-1" 2>/dev/null | grep -qxF ".env" && git -C "$TMP/svc-a" stash list 2>/dev/null | grep -qF "provider-fallback"; then echo "ok: pump-sec-env-restore-blocked"; PASS=$((PASS+1)); else echo "NOT OK: e4sec-1 wrong status=[$(row_status svc-a e4sec-1)] branch=[$(git -C "$TMP/svc-a" branch --show-current 2>/dev/null)] fb=[$(lane_count e4sec-1 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4sec-1/provider-fallback.txt" 2>/dev/null)] blocked=[$(cat "$TMP/state/queue/svc-a__e4sec-1.blocked" 2>/dev/null)] tree=[$(git -C "$TMP/svc-a" ls-tree -r --name-only opencode/e4sec-1 2>/dev/null | tr '\n' ' ')]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
 # 18b. stashed node_modules -> restore BLOCKED (junk-path) likewise.
 svc_a_reset; rm -rf "$TMP/svc-a/node_modules" "$TMP/svc-a/.env" 2>/dev/null || true
 bash "$Q" enqueue --repo svc-a --ticket e4junk-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "junk restore work" >/dev/null
@@ -1259,6 +1274,41 @@ DISPATCH_GUARD_ROOT="$PLAT" PUMP_STUB_PROVIDER_FAIL_LANES=build PUMP_STUB_PROVID
 _plat_status="$(REPO_QUEUE_STATE="$PLAT/state" bash "$PLAT/scripts/repo-queue.sh" list 2>/dev/null | awk -F'\t' '$2=="plat-1"{print $5}')"
 _plat_restore_commit="$(git -C "$PLAT" log -1 --format=%H --grep='restore provider-fallback' "refs/heads/opencode/plat-1" 2>/dev/null || true)"
 if [ "$plat_rc" = "0" ] && [ "$_plat_status" = "done" ] && grep -qE '^restored_stash=[0-9a-f]{40}$' "$PLAT/state/runs/platform__plat-1/provider-fallback.txt" 2>/dev/null && git -C "$PLAT" show "opencode/plat-1:partial.txt" 2>/dev/null | grep -qF "partial work" && grep -qF "operator-note-keep-me" "$PLAT/ATTENTION.md" && [ -n "$_plat_restore_commit" ] && ! git -C "$PLAT" show --name-only --format= "$_plat_restore_commit" 2>/dev/null | grep -qxF "ATTENTION.md"; then echo "ok: pump-platform-exempt-restore"; PASS=$((PASS+1)); else echo "NOT OK: plat-1 wrong rc=$plat_rc status=[$_plat_status] ev=[$(cat "$PLAT/state/runs/platform__plat-1/provider-fallback.txt" 2>/dev/null)] attention=[$(tail -2 "$PLAT/ATTENTION.md" 2>/dev/null | tr '\n' ' ')] blocked=[$(cat "$PLAT/state/queue/platform__plat-1.blocked" 2>/dev/null)]"; tail -25 "$TMP/plat-pump.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+
+# 19a. MUST1 status-failure containment: git-status shim armed by the
+# stub spawn; f.txt uncommitted work + partial must survive untouched,
+# no checkout change by the restore, stash preserved, blocked:status-failed.
+svc_a_reset
+printf 'base-f\n' >"$TMP/svc-a/f.txt"; git -C "$TMP/svc-a" add f.txt; git -C "$TMP/svc-a" commit -qm "fixture f" >/dev/null 2>&1 || true
+printf 'stash-seed\n' >"$TMP/svc-a/f.txt"; git -C "$TMP/svc-a" stash push -q -m keepstash -- f.txt 2>/dev/null || true
+REAL_GIT_BIN="$(command -v git)"
+mkdir -p "$TMP/fakebin-status19"
+cat >"$TMP/fakebin-status19/git" <<FAKEGIT19
+#!/usr/bin/env bash
+case "\$*" in
+  *"status --porcelain"*)
+    if [ -n "\${STATUS_FAIL_FLAG:-}" ] && [ -f "\$STATUS_FAIL_FLAG" ]; then
+      echo "fake-git: status broken" >&2; exit 128
+    fi
+    ;;
+esac
+exec "$REAL_GIT_BIN" "\$@"
+FAKEGIT19
+chmod +x "$TMP/fakebin-status19/git"
+export STATUS_FAIL_FLAG="$TMP/status-fail.flag"; export PUMP_STUB_TOUCH_FLAG="$STATUS_FAIL_FLAG"; rm -f "$STATUS_FAIL_FLAG"
+bash "$Q" enqueue --repo svc-a --ticket e4status-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "status fail work" >/dev/null
+PATH="$TMP/fakebin-status19:$PATH" PUMP_STUB_PROVIDER_FAIL_LANES=build PUMP_STUB_PROVIDER_DIRTY=1 PUMP_STUB_PROVIDER_FTX=1 expect_pass "pump-status-failed" bash "$PUMP" --root "$TMP" --max 1
+_c1=0; [ "$(row_status svc-a e4status-1)" = "blocked" ] || _c1=1
+_c2=0; grep -qF "restored_stash=blocked:status-failed" "$TMP/state/runs/svc-a__e4status-1/provider-fallback.txt" 2>/dev/null || _c2=1
+_c3=0; grep -qF "restore blocked (status-failed)" "$TMP/state/queue/svc-a__e4status-1.blocked" 2>/dev/null || _c3=1
+_c4=0; [ "$(lane_count e4status-1 build-fallback)" = "0" ] || _c4=1
+_c5=0; grep -qF "precious-uncommitted" "$TMP/svc-a/f.txt" 2>/dev/null || _c5=1
+_c6=0; [ -f "$TMP/svc-a/partial.txt" ] || _c6=1
+_c7=0; [ "$(git -C "$TMP/svc-a" branch --show-current 2>/dev/null)" = "opencode/e4status-1" ] || _c7=1
+_c8=0; git -C "$TMP/svc-a" stash list 2>/dev/null | grep -qF "keepstash" || _c8=1
+if [ "$_c1" = "0" ] && [ "$_c2" = "0" ] && [ "$_c3" = "0" ] && [ "$_c4" = "0" ] && [ "$_c5" = "0" ] && [ "$_c6" = "0" ] && [ "$_c7" = "0" ] && [ "$_c8" = "0" ]; then echo "ok: pump-status-failed-contained"; PASS=$((PASS+1)); else echo "NOT OK: e4status-1 conjuncts c1=$_c1 c2=$_c2 c3=$_c3 c4=$_c4 c5=$_c5 c6=$_c6 c7=$_c7 c8=$_c8 status=[$(row_status svc-a e4status-1)] branch=[$(git -C "$TMP/svc-a" branch --show-current 2>/dev/null)] f=[$(cat "$TMP/svc-a/f.txt" 2>/dev/null)] partial=$([ -f "$TMP/svc-a/partial.txt" ] && echo yes || echo no) fb=[$(lane_count e4status-1 build-fallback)] ev=[$(cat "$TMP/state/runs/svc-a__e4status-1/provider-fallback.txt" 2>/dev/null)] blocked=[$(cat "$TMP/state/queue/svc-a__e4status-1.blocked" 2>/dev/null)] stash=[$(git -C "$TMP/svc-a" stash list 2>/dev/null)]"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
+rm -f "$STATUS_FAIL_FLAG"; unset STATUS_FAIL_FLAG PUMP_STUB_TOUCH_FLAG
+svc_a_reset; rm -f "$TMP/svc-a/f.txt" 2>/dev/null || true; git -C "$TMP/svc-a" checkout -q -- . 2>/dev/null || true; svc_a_reset
 
 # Size guard (seam-splits S5): entry + every pump lib ≤600 lines.
 for _szf in queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh; do
