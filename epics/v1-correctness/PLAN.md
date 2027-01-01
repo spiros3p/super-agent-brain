@@ -105,14 +105,20 @@ rewrite order. Behavior changes needing shipped-test updates
   gets network timeout day-one (R1, not deferred): all network
   git/`gh` bounded by `[worker] net_timeout_seconds` (default
   120), timeout reported, task fails, lock released. Review
-  timeout review-lane-only: separate timeout applied only to
-  review spawns; build keeps `run_timeout_seconds`.
+  timeout review-lane-only: `[worker] review_timeout_seconds`
+  (default **900**) applied only to review-lane spawns; build
+  keeps `run_timeout_seconds` (3600).
 - **D5 — XDG pin vars from v0.9 exec-spawn history +
   missing-session spawn fallback + sweep extension coverage +
-  0700 per-ticket dirs.** Pin `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
-  `XDG_CACHE_HOME`, `XDG_STATE_HOME` per spawn to per-ticket dirs
-  under `<state>/sessions/<session>/` (v0.9 exec-spawn pinning
-  restored; global opencode session DB no longer grows/shared).
+  0700 per-ticket dirs.** Pin exactly the v0.9 set
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` per spawn
+  to per-ticket dirs under `<state>/sessions/<session>/`
+  (v0.9 exec-spawn pinning restored; global opencode session DB
+  no longer grows/shared; `XDG_CONFIG_HOME` is NOT pinned —
+  not in the v0.9 set). Wiring: per-session auth symlink
+  `$XDG_DATA_HOME/opencode/auth.json` -> real auth file (v0.9
+  MODEL_STATE pattern) and `OPENCODE_DISABLE_AUTOUPDATE=1` on
+  every spawn, else per-ticket XDG dirs break real auth.
   Missing-session spawn fallback: session-not-found spawn failure
   retries once without `--session`, fallback journaled, ticket
   not failed for stale session id alone. Sweep extension
@@ -226,8 +232,8 @@ from live smoke, final PR. No new features.
   add names or document both content scanners cover; no silent gap.
 - Full verification: parity suite + `scripts/run-tests.sh`;
   GLM whole-epic review of final diff vs `v1.0.0` baseline.
-Tests: live smoke evidence attached to final PR (or explicit
-owner waiver recorded); 12/12 suites green (GLM §6 baseline);
+Tests: suite green at current count (14 shell suites + pytest
+incl. parity; GLM §6 12/12 was the v1.0.0 baseline);
 GLM review findings fixed or residuals explicitly accepted.
 
 ## Exit criteria
@@ -235,7 +241,8 @@ GLM review findings fixed or residuals explicitly accepted.
 - Step 0: base-override parity tests green; default still
   `origin/HEAD`; `scripts/sabo.py` ≤ 1500 lines.
 - Parity green: full `tests/blackbox/test_runner_parity.py` green.
-- Suite green: `scripts/run-tests.sh` green (12/12 suites).
+- Suite green: `scripts/run-tests.sh` green (14 shell suites +
+  pytest incl. parity at PLAN writing).
 - Every C1–C12 row: regression test present, fails pre-fix /
   passes post-fix (2 shipped tests updated per §5 where intended).
 - GLM whole-epic review on final epic diff: findings closed or
