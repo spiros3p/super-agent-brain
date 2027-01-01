@@ -253,7 +253,6 @@ run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via con
     TASK="[repair turn $((_turn + 1)) for ticket $TICKET] The repo verify command failed. Fix the failures and stop. Original task context is earlier in this session. Verify failure tail (last 100 lines, full log $_log):
 $_tail"
     _turn=$((_turn + 1))
-    if ! start_model_proxy; then _gate_msg="repair proxy restart failed for ticket $TICKET; gate blocked"; break; fi # return-based: failure blocks rc24, never die64 mid-finalize
     build_spawn_args
     spawn_executor || true
     if [ "$rc" -ne 0 ]; then
@@ -361,7 +360,7 @@ return 0
 }
 
 # PF2 cleanup (v1 step 4): best-effort, warn-only; never flips a landed outcome.
-sabo_kill_run_orphans() { # PF2a: TERM leftover children tagged SABO_RUN_ID=<this dispatch> (env -i allowlist or ambient export), <=2s grace, KILL survivors; skip self+ancestors+unreadable (other-uid/kernel)
+sabo_kill_run_orphans() { # PF2a: TERM leftover children tagged SABO_RUN_ID=<this dispatch> (ambient export), <=2s grace, KILL survivors; skip self+ancestors+unreadable (other-uid/kernel)
   local _tag="${SABO_RUN_ID:-}" _anc=" $$ " _pp="$$" _e="" _p="" _pids="" _left="" _n=0 _t=0
   [ -n "$_tag" ] || return 0
   while :; do _pp="$(awk '/^PPid:/{print $2}' "/proc/$_pp/status" 2>/dev/null || true)"; case "$_pp" in ''|0|*[!0-9]*) break ;; esac; _anc="$_anc$_pp "; done
@@ -374,9 +373,9 @@ sabo_kill_run_orphans() { # PF2a: TERM leftover children tagged SABO_RUN_ID=<thi
   if [ -n "$_left" ]; then kill -KILL $_left 2>/dev/null || true; echo "opencode-exec: WARN: PF2 orphan kill KILLed survivors$_left tagged SABO_RUN_ID=$_tag" >&2; fi
   echo "opencode-exec: orphan cleanup: TERM tagged SABO_RUN_ID=$_tag count=$_n" >&2; return 0
 }
-sabo_gc_sessions() { # PF2b: reap dirs whose NEWEST mtime (top + any nested entry) >7d under sessions/review-sessions/smoke (STATE_ROOT + EXEC_RUNTIME_ROOT), excluding current run dirs; symlinks never followed/reaped; warn-only
+sabo_gc_sessions() { # PF2b: reap dirs whose NEWEST mtime (top + any nested entry) >7d under sessions/review-sessions (STATE_ROOT), excluding current run dirs; symlinks never followed/reaped; warn-only
   local _r="" _d="" _n=0 _kb=0 _sz=0
-  for _r in "$STATE_ROOT/sessions" "$STATE_ROOT/review-sessions" "${EXEC_RUNTIME_ROOT:-}/sessions" "${EXEC_RUNTIME_ROOT:-}/review-sessions" "${EXEC_RUNTIME_ROOT:-}/smoke"; do
+  for _r in "$STATE_ROOT/sessions" "$STATE_ROOT/review-sessions"; do
     if ! [ -n "$_r" ] || [ ! -d "$_r" ]; then continue; fi
     for _d in "$_r"/*; do
       if ! [ -d "$_d" ] || [ -L "$_d" ]; then continue; fi

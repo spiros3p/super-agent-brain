@@ -79,17 +79,6 @@ if [ "$EXEC_TIMEOUT_SEC" != "0" ] && ! command -v timeout >/dev/null 2>&1; then
   echo "opencode-exec: FAIL: EXEC_TIMEOUT_SEC=$EXEC_TIMEOUT_SEC enabled but coreutils 'timeout' not found on PATH; refusing fail-closed" >&2
   exit 64
 fi
-# shellcheck disable=SC2034 # read by setup_run_state (exec-spawn.sh)
-EXEC_MODEL_PROXY="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_MODEL_PROXY)" # P2-5: 1=on, ''/0=off, else die64.
-case "$EXEC_MODEL_PROXY" in ''|0) EXEC_MODEL_PROXY=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_MODEL_PROXY must be 1, 0, or empty (got: $EXEC_MODEL_PROXY) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac
-# shellcheck disable=SC2034 # read by validate_sandbox_user (exec-spawn.sh)
-EXEC_SANDBOX_USER="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_SANDBOX_USER)" # P2-6a sandbox drop user (validated below; empty=off)
-# shellcheck disable=SC2034 # read by validate_sandbox_user/setup_run_state (exec-spawn.sh)
-EXEC_RUNTIME_ROOT="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_RUNTIME_ROOT)"; [ -n "$EXEC_RUNTIME_ROOT" ] || EXEC_RUNTIME_ROOT="$(dirname "$STATE_ROOT")/.opencode-exec-sessions" # P2-6b runtime root (empty = sibling of STATE_ROOT)
-validate_sandbox_user
-# shellcheck disable=SC2034 # read by validate_egress (exec-spawn.sh)
-EXEC_EGRESS_FIREWALL="$(conf_value "$ROOT/scripts/workspace.conf" EXEC_EGRESS_FIREWALL)"; case "$EXEC_EGRESS_FIREWALL" in ''|0) EXEC_EGRESS_FIREWALL=0 ;; 1) ;; *) echo "opencode-exec: FAIL: EXEC_EGRESS_FIREWALL must be 1, 0, or empty (got: $EXEC_EGRESS_FIREWALL) in $ROOT/scripts/workspace.conf; refusing fail-closed" >&2; exit 64 ;; esac # P2-7 egress gate: 1=on
-validate_egress
 # Pre-preamble brief byte-length guard (sonnet-phase1 S3): longer briefs die 64; named constant for tests.
 BRIEF_MAX_BYTES=100000
 OPENCODE_BIN="${OPENCODE_BIN:-$(command -v opencode || true)}"
