@@ -145,6 +145,13 @@ plan = {}
 pf = here / "gh-plan.json"
 if pf.exists():
     plan = json.loads(pf.read_text())
+if sys.argv[1:3] == ["pr", "list"]:
+    if plan.get("list_rc"):
+        print("gh: list failed", file=sys.stderr)
+        sys.exit(int(plan["list_rc"]))
+    if plan.get("list_url"):
+        print(plan["list_url"])
+    sys.exit(0)
 if plan.get("rc"):
     print("gh: create failed", file=sys.stderr)
     sys.exit(int(plan["rc"]))
@@ -1444,3 +1451,308 @@ def test_repo_base_override_local_only_and_unknown(fx):
     assert base_name == "main"
     git(work, "checkout", "-q", "main")
     git(work, "branch", "-D", "opencode/localdefault")
+# --- R1: state machine & recovery (fail_streak, pid_start, run tags, PR reuse) ---
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_dead(pid, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not _pid_alive(pid)
+
+
+def _start_worker(fx):
+    return subprocess.Popen([sys.executable, str(SABO), "worker"], cwd=str(fx.ws),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _stop_worker(proc, sig=15):
+    if proc.poll() is None:
+        proc.send_signal(sig)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def test_pid_start_time_is_proc_field22():
+    mod = load_sabo_module()
+    raw = Path(f"/proc/{os.getpid()}/stat").read_text()
+    expect = int(raw[raw.rfind(")") + 2:].split()[19])  # field 22
+    assert mod.pid_start_time(os.getpid()) == expect
+    assert mod.pid_start_time(999999999) is None
+
+
+def test_reused_pid_recovered_legacy_pid_trusted(fx):
+    """R1(2): live pid with wrong start-time is NOT trusted (recovered);
+    legacy pid-only rows keep old kill(pid,0) behaviour (stays running)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        tid = fx.enqueue("reused pid task", no_review=True)
+        conn = fx.db()
+        conn.execute("UPDATE tasks SET state='running', pid=?, pid_start=1 WHERE id=?", (sleeper.pid, tid))
+        conn.commit(); conn.close()
+        fx.worker()
+        assert fx.task_row(tid)["state"] == "interrupted"
+        assert sleeper.poll() is None  # unrelated live process untouched
+        tid2 = fx.enqueue("legacy pid task", no_review=True)
+        conn = fx.db()
+        conn.execute("UPDATE tasks SET state='running', pid=?, pid_start=NULL WHERE id=?", (sleeper.pid, tid2))
+        conn.commit(); conn.close()
+        fx.worker()
+        assert fx.task_row(tid2)["state"] == "running"  # legacy: pid-only trust
+    finally:
+        sleeper.kill(); sleeper.wait(timeout=10)
+
+
+def test_live_worker_task_not_recovered_by_second_worker(fx):
+    """R1(2): a task whose worker pid+starttime match stays active."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 30, "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("live worker task", no_review=True)
+    proc = _start_worker(fx)
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not fx.started():
+            time.sleep(0.1)
+        assert fx.started(), "stub build never started"
+        fx.worker()  # second worker: recovery must skip the live task
+        assert fx.task_row(tid)["state"] != "interrupted"
+        assert len(fx.started()) == 1  # no duplicate spawn (invocations.jsonl logs at stub exit)
+    finally:
+        _stop_worker(proc)
+
+
+def test_sigkill_mid_build_orphan_killed_stash_preserved_retry_clean(fx):
+    """R1(3): run_tag journaled BEFORE spawn; SIGKILL mid-build -> recovery
+    kills the tagged orphan, stashes its dirty edits, marks interrupted;
+    retry then starts clean and completes."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 60, "files": {"partial.txt": "partial work"}}])
+    tid = fx.enqueue("kill me mid-build", no_review=True)
+    proc = _start_worker(fx)
+    stub_pid = None
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not fx.started():
+            time.sleep(0.1)
+        assert fx.started(), "stub build never started"
+        stub_pid = fx.started()[0]["pid"]
+        deadline = time.time() + 10
+        while time.time() < deadline and not (work / "partial.txt").exists():
+            time.sleep(0.1)
+        assert (work / "partial.txt").exists()
+        proc.kill()  # SIGKILL: finalize never runs; stub child (own session) survives
+        proc.wait(timeout=10)
+        assert _pid_alive(stub_pid), "orphan should survive the worker SIGKILL"
+        fx.worker()  # recovery pass
+        assert _wait_dead(stub_pid), "tagged orphan was not killed by recovery"
+        row = fx.task_row(tid)
+        assert row["state"] == "interrupted" and row["fail_streak"] == 0
+        assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+        assert git(work, "status", "--porcelain") == ""
+        conn = fx.db()
+        ev = json.loads(conn.execute(
+            "SELECT evidence_json FROM runs WHERE task_id=? AND lane='build' ORDER BY id LIMIT 1",
+            (tid,)).fetchone()[0])
+        conn.close()
+        assert ev.get("run_tag") and ev.get("interrupted") is True and ev.get("stash_ref")
+        fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+        fx.sabo("retry", tid, "finish it")
+        fx.worker()
+        assert fx.task_row(tid)["state"] == "done"
+    finally:
+        _stop_worker(proc, sig=9)
+        if stub_pid and _pid_alive(stub_pid):
+            os.kill(stub_pid, 9)
+
+
+def test_sigkill_mid_verify_kills_verify_child(fx):
+    """R1(3): verify runs carry SABO_RUN_ID (journaled before spawn);
+    SIGKILL mid-verify -> recovery kills the verify child."""
+    work, _bare = fx.make_repo(origin=True)
+    (work / "verify-sleep.py").write_text(
+        "import os, pathlib, time\n"
+        "pathlib.Path('verify.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "sleeping verify")
+    git(work, "push", "-q", "origin", "main")
+    fx.sabo("add", str(work), "--verify", "python3 verify-sleep.py")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("verify sleeps", no_review=True)
+    proc = _start_worker(fx)
+    verify_pid = None
+    try:
+        pid_file = work / "verify.pid"
+        deadline = time.time() + 15
+        while time.time() < deadline and not pid_file.exists():
+            time.sleep(0.1)
+        assert pid_file.exists(), "verify script never started"
+        verify_pid = int(pid_file.read_text())
+        proc.kill()  # SIGKILL mid-verify: graceful SIGTERM path never runs
+        proc.wait(timeout=10)
+        fx.worker()  # recovery pass
+        assert _wait_dead(verify_pid), "verify child survived recovery"
+        assert fx.task_row(tid)["state"] == "interrupted"
+        conn = fx.db()
+        ev = json.loads(conn.execute(
+            "SELECT evidence_json FROM runs WHERE task_id=? AND lane='verify' ORDER BY id LIMIT 1",
+            (tid,)).fetchone()[0])
+        conn.close()
+        assert ev.get("run_tag")
+    finally:
+        _stop_worker(proc, sig=9)
+        if verify_pid and _pid_alive(verify_pid):
+            os.kill(verify_pid, 9)
+
+
+def _fail_once(fx, tid=None):
+    fx.plan([{"expect": "build", "rc": 1, "stderr": "boom"}])
+    if tid is None:
+        tid = fx.enqueue("will fail", no_review=True)
+    else:
+        fx.sabo("retry", tid, "again")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "failed"
+    return tid
+
+
+def test_fail_streak_gate_force_and_done_reset(fx):
+    """R1(1): Executor.fail path increments; retry refuses at streak>=3
+    without --force; --force requeues and clears; done resets."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = _fail_once(fx)
+    assert fx.task_row(tid)["fail_streak"] == 1
+    for expect in (2, 3):
+        _fail_once(fx, tid)
+        assert fx.task_row(tid)["fail_streak"] == expect
+    res = fx.sabo("retry", tid, expect=None)
+    assert res.returncode != 0 and "--force" in res.stderr and "fail_streak" in res.stderr
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["fail_streak"] == 3
+    fx.sabo("retry", tid, "--force")
+    row = fx.task_row(tid)
+    assert row["state"] == "queued" and row["fail_streak"] == 0  # --force clears
+    fx.plan([{"expect": "build", "rc": 1, "stderr": "boom"}])  # queued task runs as-is
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "failed" and fx.task_row(tid)["fail_streak"] == 1
+    fx.sabo("retry", tid, "last try")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["fail_streak"] == 0  # done resets
+
+
+def test_fail_streak_fallback_path(tmp_path):
+    """R1(1): _fallback_fail raw UPDATE (Executor construction blowup)
+    also increments fail_streak."""
+    fx = Fx(tmp_path)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    toml = (fx.ws / "sabo.toml").read_text()
+    (fx.ws / "sabo.toml").write_text(toml.replace("run_timeout_seconds = 60", 'run_timeout_seconds = "bad"'))
+    tid = fx.enqueue("bad config task", no_review=True)
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["fail_streak"] == 1
+
+
+def test_fail_streak_resets_unverified_and_pushed_no_pr(fx):
+    """R1(1): unverified and pushed_no_pr transitions reset the streak."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = _fail_once(fx)
+    assert fx.task_row(tid)["fail_streak"] == 1
+    fx.add_repo(work, verify="")  # no verify cmd -> unverified terminal
+    fx.sabo("retry", tid)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified" and row["fail_streak"] == 0
+    fx.add_repo(work)  # restore verify; gh create+list both fail (outage)
+    fx.gh_plan({"rc": 1})
+    tid2 = _fail_once(fx)
+    assert fx.task_row(tid2)["fail_streak"] == 1
+    fx.sabo("retry", tid2)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.worker()
+    row = fx.task_row(tid2)
+    assert row["state"] == "pushed_no_pr" and row["fail_streak"] == 0 and row["pr_url"] == ""
+
+
+def test_fail_streak_interrupted_bypass(fx):
+    """R1(1): interrupted neither increments nor resets fail_streak."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = _fail_once(fx)
+    assert fx.task_row(tid)["fail_streak"] == 1
+    fx.sabo("retry", tid)
+    dead = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    dead_pid = dead.pid
+    dead.kill(); dead.wait(timeout=10)
+    conn = fx.db()
+    conn.execute("UPDATE tasks SET state='running', pid=?, pid_start=NULL WHERE id=?", (dead_pid, tid))
+    conn.commit(); conn.close()
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "interrupted" and row["fail_streak"] == 1
+
+
+def _done_task_then_second_run(fx, gh_plan):
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("first pass")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["pr_url"].endswith("/pull/42")
+    fx.gh_plan(gh_plan)  # create fails on the retry run
+    fx.plan([
+        {"expect": "build", "files": {"second.txt": "two"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    fx.sabo("retry", tid, "add second file")
+    fx.worker()
+    return work, bare, tid
+
+
+def test_pr_reuse_list_returns_url_keeps_pr_url(fx):
+    """R1(4): retry of a done task; pr create fails (PR exists) -> list
+    lookup reuses the URL; task ends done with pr_url intact."""
+    _work, bare, tid = _done_task_then_second_run(
+        fx, {"rc": 1, "list_url": "https://example.invalid/pull/42"})
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["pr_url"] == "https://example.invalid/pull/42"
+    assert git(bare, "show", f"opencode/{tid}:second.txt") == "two"
+    lists = [g for g in fx.gh_invocations() if g["argv"][:2] == ["pr", "list"]]
+    assert lists and "--head" in lists[0]["argv"] and f"opencode/{tid}" in lists[0]["argv"]
+
+
+def test_pr_outage_keeps_prior_url(fx):
+    """R1(4): create fails and list lookup fails (outage) -> pushed_no_pr
+    but the known pr_url is never blanked."""
+    _work, _bare, tid = _done_task_then_second_run(fx, {"rc": 1, "list_rc": 1})
+    row = fx.task_row(tid)
+    assert row["state"] == "pushed_no_pr"
+    assert row["pr_url"] == "https://example.invalid/pull/42"
