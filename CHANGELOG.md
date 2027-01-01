@@ -8,7 +8,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 
 ### Added
 
-- Python runner (`scripts/sabo.py`, stdlib + SQLite, ~1,450 lines): `sabo add/run/status/log/retry/worker/init`. Owns the whole loop — build, verify gate (same-session repairs, `UNVERIFIED` never done), wrapper-bound review with reject-repair rounds, provider fallback once, guarded commit/push (both scanners, remote==local verified), PR creation. Per-repo locking by canonical repo identity (symlink-safe), CAS state transitions with start journal + startup recovery, `SABO_RUN_ID` orphan kill, 7-day session GC, trust-preamble injection, brief secret/length gates, secret-registry redaction at rest, `gh-agent.env` loading. Proven by a 45-scenario black-box parity suite (stub binaries, local bare remotes).
+- Python runner (`scripts/sabo.py`, stdlib + SQLite, ~1,450 lines): `sabo add/run/status/log/retry/worker/init`. Owns the whole loop — build, verify gate (same-session repairs, `UNVERIFIED` never done), wrapper-bound review with reject-repair rounds, provider fallback once, guarded commit/push (both scanners, remote==local verified), PR creation. Per-repo locking by canonical repo identity (symlink-safe), CAS state transitions with start journal + startup recovery, `SABO_RUN_ID` orphan kill, 7-day session GC, trust-preamble injection, brief secret/length gates, secret-registry redaction at rest, `gh-agent.env` loading. Proven by a 46-scenario black-box parity suite (stub binaries, local bare remotes).
 - Post-build verify gate semantics (Bash era, carried into the runner): repo verify command runs after the agent exits; failure feeds the last 100 lines back to the same session (max 2 repairs); no verify command configured means `UNVERIFIED`, never `done`.
 
 ### Changed (breaking, pre-1.0)
@@ -18,7 +18,7 @@ Pre-0.1.0 development is not recorded in this changelog; history before the vers
 - Rejected reviews enter a repair loop (findings → build repair → verify → re-review, max 2 rounds) instead of ending `done`; unverified reviews block as mechanic-loss. Transient provider failures get one `-fallback` attempt with partial work restored through the guarded commit path. Repos without a remote run local-only (`local commit only`).
 - Reviews are wrapper-bound (C5): the wrapper injects the diff and binds the verdict to the dispatch head; reviewers return status + findings only. Legacy `SABO_FILES` rows remain readable read-only.
 - Merge eligibility is local verify evidence at the exact head SHA (E7); CI-rollup and ruleset requirements no longer block merges (doctor keeps ruleset as WARN). PR-only merging: no auto-merge.
-- Ops: quota refresh moved outside the pump lock with bounded curl timeouts; opencode pinned (`@opencode/cli@2.7.0`) with doctor `--standalone` flag check; secret scanner gains a hyphen-safe `KEY`/`*_KEY` assignment rule.
+- Ops: quota refresh via `scripts/quota-meter.sh` (bounded curl timeouts in quota-meter.sh); opencode pinned (`@opencode/cli@2.7.0`) with doctor `--standalone` flag check; secret scanner gains a hyphen-safe `KEY`/`*_KEY` assignment rule.
 
 ### Removed
 

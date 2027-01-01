@@ -104,6 +104,11 @@ else:
         p = Path(rel)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
+    for rel, content in step.get("append_files", {}).items():
+        p = Path(rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a") as fh:
+            fh.write(content)
     if step.get("commits"):
         subprocess.run(["git", "add", "-A"], check=True)
         subprocess.run(["git", "-c", "user.name=stub", "-c", "user.email=stub@localhost",
@@ -979,7 +984,10 @@ def test_sigterm_during_verify(fx):
 
 def test_review_tree_mutation_unverified(fx):
     """Plan-lane integrity: reviewer modifies a tracked/untracked file
-    (no commit) -> verdict unverified (blocked), never approved/done."""
+    (no commit) -> verdict unverified (blocked), never approved/done.
+    Second leg: reviewer appends to a pre-existing untracked file (seeded
+    by a post-commit hook, so it is untracked at review start) -> the
+    untracked-content tree digest differs -> blocked/unverified."""
     work, _bare = fx.make_repo(origin=True)
     fx.add_repo(work)
     fx.plan([
@@ -994,6 +1002,24 @@ def test_review_tree_mutation_unverified(fx):
     ev = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'review'", (tid,)).fetchone()
     conn.close()
     assert '"integrity": "mutated"' in (ev["evidence_json"] if ev else "")
+    # Leg 2: pre-existing untracked file at review time (post-commit hook
+    # seeds it after the guarded commit, before the review digest).
+    hook = work / ".git" / "hooks" / "post-commit"
+    hook.write_text("#!/bin/sh\nprintf 'seed\\n' > scratch.txt\n")
+    hook.chmod(0o755)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved",
+         "append_files": {"scratch.txt": "appended\n"}},
+    ])
+    tid2 = fx.enqueue("reviewer appends to untracked")
+    fx.worker()
+    row2 = fx.task_row(tid2)
+    assert row2["state"] == "failed" and row2["review"] == "unverified"
+    conn = fx.db()
+    ev2 = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'review'", (tid2,)).fetchone()
+    conn.close()
+    assert '"integrity": "mutated"' in (ev2["evidence_json"] if ev2 else "")
 
 
 def test_init_parity(tmp_path):

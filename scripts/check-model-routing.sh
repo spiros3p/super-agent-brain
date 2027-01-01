@@ -391,6 +391,50 @@ else
 fi
 rm -f "$_gen_tmp" "$_gen_err_tmp"
 
+# sabo.toml [lanes] mirror: runner lanes come from per-workspace sabo.toml;
+# present non-empty build/review/build_fallback models must match their
+# opencode/models lane files. Missing toml/lanes = WARN only (per-workspace).
+if [ -f sabo.toml ]; then
+  if ! python3 - <<'PY'
+import json
+import sys
+
+try:
+    import tomllib
+except ImportError:
+    print("sabo.toml: tomllib unavailable; [lanes] mirror skipped", file=sys.stderr)
+    sys.exit(0)
+try:
+    with open("sabo.toml", "rb") as fh:
+        cfg = tomllib.load(fh)
+except Exception as exc:
+    print("sabo.toml: malformed TOML (%s); [lanes] mirror unverifiable" % exc, file=sys.stderr)
+    sys.exit(1)
+lanes = cfg.get("lanes") if isinstance(cfg.get("lanes"), dict) else {}
+bad = False
+for key, fname in (("build", "build.json"), ("review", "review.json"),
+                   ("build_fallback", "build-fallback.json")):
+    want = lanes.get(key)
+    if not isinstance(want, str) or not want:
+        print("WARN: sabo.toml [lanes] %s missing/empty (per-workspace runner config); skipping %s mirror check" % (key, key), file=sys.stderr)
+        continue
+    try:
+        with open("opencode/models/" + fname, encoding="utf-8") as fh:
+            lane_model = json.load(fh).get("model", "")
+    except (OSError, ValueError, AttributeError):
+        continue  # lane file already failed closed above
+    if lane_model and want != lane_model:
+        print("sabo.toml [lanes] %s model (%s) does not match opencode/models/%s model (%s)" % (key, want, fname, lane_model), file=sys.stderr)
+        bad = True
+sys.exit(1 if bad else 0)
+PY
+  then
+    err "sabo.toml [lanes] models do not match opencode/models lane files (see above)"
+  fi
+else
+  echo "WARN: sabo.toml missing (per-workspace runner config); skipping sabo.toml [lanes] mirror check" >&2
+fi
+
 [ "$bad" -eq 0 ] || exit 1
 
 # Opt-in network probe: only when ALLOW_NETWORK is exactly '1'. Unset/!=1
