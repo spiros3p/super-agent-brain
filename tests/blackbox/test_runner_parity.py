@@ -1353,3 +1353,94 @@ def test_verdict_padded_marker_unverified(fx):
     fx.worker()
     row = fx.task_row(tid)
     assert row["state"] == "failed" and row["review"] == "unverified"
+
+
+def test_repo_base_override_cuts_from_override_default_origin_head(fx):
+    """Step 0 enabler: [[repos]] base='<branch>' cuts the ticket branch
+    from that ref (recorded opencodeBase + PR --base); absent key keeps
+    the origin/HEAD default; unknown base fails closed naming it."""
+    work, bare = fx.make_repo(origin=True)
+    git(work, "checkout", "-q", "-b", "develop", "main")
+    (work / "dev.txt").write_text("from-develop\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "develop marker")
+    git(work, "push", "-q", "origin", "develop")
+    dev_sha = git(work, "rev-parse", "develop")
+    git(work, "checkout", "-q", "main")
+    fx.add_repo(work)
+    toml_path = fx.ws / "sabo.toml"
+
+    def set_base(val):
+        lines = [l for l in toml_path.read_text().splitlines() if not l.startswith("base = ")]
+        if val:
+            idx = next(i for i, l in enumerate(lines) if l.startswith("verify = "))
+            lines.insert(idx + 1, f'base = "{val}"')
+        toml_path.write_text("\n".join(lines) + "\n")
+
+    def pr_base():
+        argv = fx.gh_invocations()[-1]["argv"]
+        return argv[argv.index("--base") + 1]
+
+    set_base("develop")
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("from develop")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    assert git(bare, "show", f"opencode/{tid}:dev.txt") == "from-develop"
+    assert git(work, "merge-base", f"opencode/{tid}", "origin/develop") == dev_sha
+    assert git(work, "config", "--get", f"branch.opencode/{tid}.opencodeBase") == "develop"
+    assert pr_base() == "develop"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    set_base(None)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid2 = fx.enqueue("from default base")
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+    assert git(work, "merge-base", f"opencode/{tid2}", "origin/main") == git(
+        work, "rev-parse", "refs/remotes/origin/main")
+    assert git(work, "config", "--get", f"branch.opencode/{tid2}.opencodeBase") == "main"
+    assert pr_base() == "main"
+    res = subprocess.run(["git", "-C", str(bare), "cat-file", "-e", f"opencode/{tid2}:dev.txt"],
+                         capture_output=True, text=True)
+    assert res.returncode != 0
+    set_base("no-such-branch")
+    before = len(fx.invocations())
+    tid3 = fx.enqueue("bad base")
+    fx.worker()
+    assert fx.task_row(tid3)["state"] == "failed"
+    assert len(fx.invocations()) == before
+    assert "no-such-branch" in fx.sabo("log", tid3).stdout
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_repo_base_override_local_only_and_unknown(fx):
+    """Local-only path: base override cuts from refs/heads/<branch>;
+    unknown override fails closed naming it; default stays dev/main."""
+    work, _bare = fx.make_repo(origin=False)
+    git(work, "checkout", "-q", "-b", "develop", "main")
+    (work / "dev.txt").write_text("from-develop\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "develop marker")
+    dev_sha = git(work, "rev-parse", "develop")
+    git(work, "checkout", "-q", "main")
+    mod = load_sabo_module()
+    base_name, base_sha, pre_head, has_origin, _mb = mod.attach_branch(
+        work, "opencode/localbase", base_override="develop")
+    assert base_name == "develop" and not has_origin
+    assert base_sha == pre_head == dev_sha
+    assert git(work, "config", "--get", "branch.opencode/localbase.opencodeBase") == "develop"
+    git(work, "checkout", "-q", "main")
+    git(work, "branch", "-D", "opencode/localbase")
+    with pytest.raises(mod.Fail, match="no-such-branch"):
+        mod.attach_branch(work, "opencode/badbase", base_override="no-such-branch")
+    base_name, _bs, _ph, _ho, _mb = mod.attach_branch(work, "opencode/localdefault")
+    assert base_name == "main"
+    git(work, "checkout", "-q", "main")
+    git(work, "branch", "-D", "opencode/localdefault")

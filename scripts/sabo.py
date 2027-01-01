@@ -67,6 +67,8 @@ def write_toml(path, cfg):
         lines += ["", "[[repos]]", f"name = {toml_str(repo.get('name', ''))}",
                   f"path = {toml_str(repo.get('path', ''))}",
                   f"verify = {toml_str(repo.get('verify', ''))}"]
+        if repo.get("base"):
+            lines.append(f"base = {toml_str(repo['base'])}")
     lanes = cfg.get("lanes", {})
     lines += ["", "[lanes]"]
     for key in ("build", "review", "plan", "build_fallback", "opencode_bin", "gh_bin", "gitleaks_bin"):
@@ -556,16 +558,19 @@ def c2_precheck(repo, branch, pre_head):
         raise Fail(f"HEAD {cur_head} is not descended from pre-spawn {pre_head} (rewritten history)")
     git(repo, "reset", "--soft", pre_head, check=True)
 
-def attach_branch(repo, branch, platform=False):
+def attach_branch(repo, branch, platform=False, base_override=""):
     has_origin = git(repo, "remote", "get-url", "origin").returncode == 0
     recorded = git_out(repo, "config", "--get", f"branch.{branch}.opencodeBase")
+    override = (base_override or "").strip().removeprefix("refs/remotes/origin/").removeprefix("refs/heads/").removeprefix("origin/")
     if has_origin:
         git(repo, "remote", "set-head", "origin", "--auto")
         res = git(repo, "fetch", "--prune", "origin")
         if res.returncode != 0:
             raise Fail(f"fetch failed in {repo}; sync before dispatch")
         head_ref = git_out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-        if head_ref:
+        if override:
+            base_name = override
+        elif head_ref:
             base_name = head_ref.removeprefix("refs/remotes/origin/")
         elif has_ref(repo, "refs/remotes/origin/dev"):
             base_name = "dev"
@@ -573,12 +578,14 @@ def attach_branch(repo, branch, platform=False):
             base_name = "main"
         base_ref = f"refs/remotes/origin/{base_name}"
         if not has_ref(repo, base_ref):
-            raise Fail(f"base branch {base_ref} does not exist (origin/HEAD={head_ref or 'unknown'})")
+            raise Fail(f"base branch {base_override or base_ref} does not exist (origin/HEAD={head_ref or 'unknown'})")
     else:
-        base_name = ""
-        if recorded and has_ref(repo, f"refs/heads/{recorded}"):
+        if override:
+            base_name = override
+        elif recorded and has_ref(repo, f"refs/heads/{recorded}"):
             base_name = recorded
         else:
+            base_name = ""
             for cand in ("dev", "main", "master"):
                 if has_ref(repo, f"refs/heads/{cand}"):
                     base_name = cand
@@ -588,8 +595,8 @@ def attach_branch(repo, branch, platform=False):
             base_name = cur if cur and not cur.startswith("opencode/") else "main"
         base_ref = f"refs/heads/{base_name}"
         if not has_ref(repo, base_ref):
-            raise Fail(f"local-only repo (no origin): base branch {base_name} does not exist")
-    if recorded and has_origin and recorded != base_name:
+            raise Fail(f"local-only repo (no origin): base branch {base_override or base_name} does not exist")
+    if recorded and recorded != base_name:
         raise Fail(f"recorded base {recorded} != current base {base_name} on {branch}; merge base and rerun")
     if effective_dirty(repo, platform).strip():
         raise Fail(f"dirty tree in {repo}; refusing dispatch on a dirty checkout")
@@ -919,7 +926,7 @@ class Executor:
             session_dir.mkdir(parents=True, exist_ok=True)
             (session_dir / "session-created").touch(exist_ok=True)
             base_name, base_sha, pre_head, has_origin, merge_base_sha = attach_branch(
-                self.repo, self.branch, platform=self.is_platform)
+                self.repo, self.branch, platform=self.is_platform, base_override=self.task.get("base_override") or "")
             self.base_name = base_name
             self.attached = True
             self.task["base"] = base_name
@@ -1049,14 +1056,15 @@ def execute_task(cfg, config_path, db_path, task_id):
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row or row["state"] != "queued":
             return
-        verify_cmd = ""
+        verify_cmd = base_override = ""
         for repo in cfg.get("repos", []):
             if repo.get("name") == row["repo"]:
                 verify_cmd = repo.get("verify", "") or ""
+                base_override = repo.get("base", "") or ""
                 break
         task = dict(row)
         task["no_review"] = bool(row["no_review"])
-        task["verify_cmd"] = verify_cmd
+        task["verify_cmd"] = verify_cmd; task["base_override"] = base_override
         if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid()):
             return
         ex = None
@@ -1178,8 +1186,9 @@ def cmd_add(cfg, config_path, args):
             return 2
     if verify is None:
         verify = detect_verify(repo_path)
+    kept_base = next((r.get("base", "") for r in cfg.get("repos", []) if r.get("name") == base_name), "")
     repos = [r for r in cfg.get("repos", []) if r.get("name") != base_name]
-    repos.append({"name": base_name, "path": repo_path, "verify": verify or ""})
+    repos.append({"name": base_name, "path": repo_path, "verify": verify or "", **({"base": kept_base} if kept_base else {})})
     cfg["repos"] = repos
     write_toml(config_path, cfg)
     print(f"{base_name} {repo_path} verify={verify or ''}")
