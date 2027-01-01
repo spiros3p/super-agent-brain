@@ -10,6 +10,7 @@ Format: markdown table with columns Origin, Skill, Description, Locator — one 
 | local | task-intake | Deduplicate incoming triggers classify autonomy strength open one ticket and assemble the brief | .agents/skills/task-intake |
 | local | executor-dispatch | Enqueue ticket attach branch in main dir write mandate brief launch executor and enforce review | .agents/skills/executor-dispatch |
 | local | continuous-improvement | Gather session evidence find friction and open one brain-updates PR | .agents/skills/continuous-improvement |
+| local | ideas-intake | Index IDEAS/raw files into IDEAS/INDEX.md and suggest ranked next steps | .agents/skills/ideas-intake |
 | https://github.com/mattpocock/skills | grilling | Grill the user relentlessly about a plan decision or idea in design-tree frontier rounds | .agents/skills/grilling |
 | https://github.com/mattpocock/skills | grill-me | Alias skill that invokes grilling to sharpen a plan or design | .agents/skills/grill-me |
 | https://github.com/DietrichGebert/ponytail | ponytail | Lazy senior dev mode smallest change that fully solves the task with lite full ultra levels | .agents/skills/ponytail |

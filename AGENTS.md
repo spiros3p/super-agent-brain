@@ -22,6 +22,7 @@ Reference rule: `` `FILE.md` §Heading `` = open that file at that heading. One 
 | Lessons | `LESSONS.md` (evidence-backed, skill-owned; not boot-critical) |
 | Why decided? | `DECISIONS/README.md`, then locked ADRs |
 | Setup, boot check | `SETUP.md`, `FIRST_BOOT.md` |
+| Ideas, backlog, what next | `IDEAS/INDEX.md` (refresh: `.agents/skills/ideas-intake/SKILL.md`) |
 
 ## Hard rules
 
