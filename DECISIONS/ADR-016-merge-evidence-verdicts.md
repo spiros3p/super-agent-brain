@@ -2,7 +2,7 @@
 
 **Status**: accepted (amended)
 **Date**: 2026-12-29
-**Related**: ADR-005 (reviewer diversity), ADR-009, port guide `IDEAS/raw/2026-12-29-glm5.3-sabo-port-guide-consolidated.md §1.2`, `epics/deerflow-port/PLAN.md` S1 (IDEA-095)
+**Related**: ADR-005 (reviewer diversity), ADR-009, port guide `IDEAS/raw/2026-12-29-glm5.3-sabo-port-guide-consolidated.md §1.2`, `epics/deerflow-port/PLAN.md` S1 (IDEA-095) (removed, see tag v0.9.0)
 
 **Context**: S2 verdict rows recorded only successes (`ok`/`rejected` on a clean marker); every failure class (missing/malformed/mismatch marker, nonzero child rc, unreadable capture) wrote no row at all, so the evidence trail silently dropped exactly the runs a merge gate most needs to see, and an earlier `ok` row for the same ticket+head could never be revoked by a later failed re-review. The port guide §1.2 (deer-flow acceptance checks) proposes three-state verdicts with strong words reserved for runtime hard gates. Roundtable adjudication (`epics/deerflow-port/PLAN.md`): unverified rows land in Epic A S1; acceptance leaves split out (below).
 

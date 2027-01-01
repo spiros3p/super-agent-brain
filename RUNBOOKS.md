@@ -12,6 +12,7 @@ Template: every section below contains Trigger / Preconditions / Steps / Verific
 | RB-004 | Failed job re-run (infra failures only) | yes (once) | no - validate first |
 | RB-005 | Disk cleanup | yes (once per day) | no - validate first |
 | RB-006 | Strapi fleet (CMS fallback) deploy / restore / upgrade | no - owner-gated | no - skeleton, fill at first Strapi fork |
+| RB-007 | Post-merge branch prune | no - owner-gated | no - validate first |
 | QUEUE_PUMP_CRON | Per-repo queue pump cron setup (check U13) | n/a | reference |
 
 ---
@@ -86,7 +87,9 @@ Template: every section below contains Trigger / Preconditions / Steps / Verific
      build caches, old logs, Docker images/containers, tmp dirs).
   2. Delete ONLY from safe list; prune dangling Docker data
      (`docker system prune -f` only if it is on the safe list).
-  3. Re-check usage.
+  3. On release, prune legacy `.opencode-exec/` state by age; keep
+     `dispatch-log.tsv` as evidence (runner state is `.sabo/state.db`).
+  4. Re-check usage.
 - **Verification**: usage <80%; all services healthy.
 - **Rollback**: none (deletions permanent) — why safe list short, explicit, human-approved.
 - **Limits**: once/day; if usage rises again within 24h, file incident instead of cleaning again (leak).
@@ -121,6 +124,23 @@ Template: every section below contains Trigger / Preconditions / Steps / Verific
 - **Rollback**: redeploy previous pinned image tag + previous DB dump if migration incompatible. Restore media from R2 snapshot. Record in `RISK-LOG.md`.
 - **Handover**: transfer admin owner per checklist (client-owned recommended); document env/secret paths without values; deliver runbook + gap register + backups list.
 - **Limits**: never run shared Strapi for multiple clients; never store secrets in git; never upgrade prod without owner approval; do not run without tested backup.
+
+## RB-007 - Post-merge branch prune
+
+**Status: DRAFT - validate by hand before L3-lite eligibility.**
+
+- **Trigger**: PR merge recorded (merge commit/SHA on the base branch noted on the ticket/PR).
+- **Preconditions**: merge recorded for the branch; branch head is an ancestor of the base branch (merged, not merely closed unmerged); branch is not a spared marker.
+- **Steps**:
+  1. Confirm merged: `git fetch origin`, then
+     `git merge-base --is-ancestor origin/<branch> origin/<base>`.
+  2. Delete the merged remote branch: `git push origin --delete <branch>`.
+  3. Delete the local branch: `git branch -d <branch>`
+     (lowercase `-d` only — merged-only guard; never `-D`).
+  4. Spare `opencode/caveman-total` (rollback marker) — never delete.
+- **Verification**: `git branch -a` shows the branch gone on both sides; base SHA unchanged by the prune.
+- **Rollback**: recreate the ref from the merged SHA (`git branch <branch> <sha>`, push the ref back) — commits stay in base history regardless.
+- **Limits**: merged branches only, after the merge is recorded; never delete unmerged or closed-without-merge branches under this runbook; one prune pass per merge batch.
 
 ## Queue pump cron (U13)
 

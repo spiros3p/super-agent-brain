@@ -48,7 +48,6 @@ Suite list mirrors `run-tests.sh` glob discovery; update rows when adding/removi
 | `scripts/sabo.test.sh` | Offline tests for sabo shim + sabo.py init. |
 | `scripts/secret-registry.test.sh` | Offline tests for secret-registry.sh. |
 | `scripts/ticket-lib.test.sh` | Offline tests for ticket_lib.py env-as-data parser + notify token. |
-| `scripts/tickets-remind.test.sh` | Offline tests for tickets_remind.py. |
 <!-- END SUITES -->
 
 ## Running the offline test suite

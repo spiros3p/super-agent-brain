@@ -23,6 +23,7 @@ Start next (small effort, medium/big win): `IDEA-076` pin a start-here repo anno
 | `IDEAS/raw/2026-12-27-glm5.4-super-agent-brain_audit_agent_brief.md` | `939e19c86665` | `2026-12-27` | Independent audit agent brief at commit `30aecdb`: 34 findings (C/E/S/PF/M/PR) with code evidence plus P0/P1/P2 work plan (8+13+6 items, acceptance test + person-day estimate each), root causes, strengths to protect, residual risk |
 | `IDEAS/raw/2026-12-29-glm5.3-sabo-port-guide-consolidated.md` | `3d7028b2a977` | `2026-12-29` | Consolidated deer-flow + 100x-engineer port guide (P1 brief/merge-evidence hardening, P2 self-proof, P3 context/mutation, P4 skills discipline) grounded 2026-12-29 at SABO v0.5.0 — stale: remote clauses moot post-v0.6.0 local-only (ADR-015), state paths predate the runs/ layout; supersedes two prior port guides |
 | `IDEAS/raw/2026-12-30-sonnet5.6-sabo-audit-v0.7.0.md` | `8094814e42a3` | `2026-12-30` | Sonnet 5.6 external audit of SABO v0.7.0 (26 findings C1-U6 across correctness/edge/security/performance/readability/productization, reproduced proofs, per-item acceptance appendix A1-A6; baseline 27ced02, verified against v0.7.2 tree at roundtable) |
+| `IDEAS/raw/2026-12-31-v1-epic-plan.md` | `98c66322c8b6` | `2026-12-31` | v1 epic plan (moved from `epics/v1/PLAN.md`): personal-tool restructuring to v1.0 on a small always-on VPS — Q1–Q18 owner decisions, steps 0–10 (strip wave 1, work-loss bundle, verify gate, deletion bundle, Python runner, Gate 2), F01–F27 finding register |
 
 ## Tasks
 

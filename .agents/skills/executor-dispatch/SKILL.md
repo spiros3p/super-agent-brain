@@ -2,7 +2,8 @@
 name: executor-dispatch
 description: >
   Use when an accepted brief is ready for work. Register the repo, queue
-  the task with the sabo runner, read status/log, keep the branch.
+  the task with the sabo runner, read status/log, keep the branch until
+  merge, then prune per RB-007.
 ---
 
 # Skill: executor-dispatch
@@ -74,7 +75,8 @@ worktrees: main checkout on `opencode/<task-id>`.
    retry; never hand-edit the executor's tree mid-run.
 9. **Cleanup**: runner restores the base branch + cleans the tree on
    every path (stash/patch/quarantine preserved in run evidence).
-   Session dirs GC after 7 days. Keep the branch for record.
+   Session dirs GC after 7 days. Keep the branch until merge, then
+   prune per RB-007 (`RUNBOOKS.md`).
 
 ## Release-prep brief template (incident 2026-11-20)
 

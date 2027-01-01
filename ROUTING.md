@@ -9,7 +9,6 @@
 - **Orchestrator seat (default: `dsh` (DeepSeek Harness))** - web/tui session at platform root, started with `scripts/dsh-orchestrator.sh` (applies `dsh/models/orchestrator.yml`).
   - Default loop model: `opencode-go/deepseek-v4.1-flash` (`reasoningEffort: high`).
   - Fallback loop model: `nvidia/minimaxai/minimax-m3.1-flash` (`reasoningEffort: high`) via `scripts/dsh-orchestrator.sh --fallback` (patch `dsh/models/orchestrator-fallback.yml`); then queue.
-  - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
 - **Executor seat (default: `opencode`)** - invoked via the sabo runner (`scripts/sabo.py`; models in `sabo.toml` `[lanes]`, mirrored from JSON lane files in `opencode/models/<lane>.json`).
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
   - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `scripts/sabo.py` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question allowed (review: web denied too), so reviewers navigate via the diff/file list in the prompt; post-run tree-digest integrity check (porcelain + tracked-diff hash) marks a plan run that changed the checkout `unverified`; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
