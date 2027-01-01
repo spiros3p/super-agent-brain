@@ -23,14 +23,13 @@
 #     keyfile temp (0600) in the key dir and back up the current .enc,
 #     then swap .enc and install the keyfile. Any failure after staging
 #     restores the backup .enc and stays on the old key (die 64).
-# State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec} (same as
-# opencode-exec.sh); registry <state>/secrets.tsv, always mode 0600,
+# State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}; registry <state>/secrets.tsv, always mode 0600,
 # flock-guarded append (secrets.lock sibling, in its sibling ledger pattern).
 # Encrypted mode: if <state>/secrets.tsv.enc exists the registry is
 # encrypted at rest (openssl enc AES-256-CBC, -pbkdf2 -iter 200000 -salt,
 # pass via -pass file:<keyfile>, never argv; requires OpenSSL >= 1.1.1).
 # Keyfile: ${XDG_CONFIG_HOME:-$HOME/.config}/<slug>/registry.key, slug via
-# conf-lib workspace_slug mirroring gh-agent.env resolution (WORKSPACE_SLUG
+# conf-lib workspace_slug resolution (WORKSPACE_SLUG
 # env wins). Keyfile creation is an OPERATOR action: this tool never
 # creates it silently; missing keyfile/openssl in encrypted mode dies 64
 # with creation instructions (add and redact alike). Without a .enc file
@@ -47,7 +46,7 @@
 # - openssl enc is unauthenticated (no MAC): tampering yields garbage
 #   plaintext (rows the parser skips) or a decrypt failure (fail-closed
 #   die 64) -- there is no tamper detection guarantee.
-# - Session storage at rest: opencode-exec.sh post-run sweep redacts text
+# - Session storage at rest: the runner's post-run handling redacts text
 #   transcripts/logs under the per-ticket state dir (*.txt *.md *.jsonl
 #   *.log, --all, temp+mv) and the ticket dir is 0700; remaining gap =
 #   sqlite/open session DB files (.db etc.) excluded from the sweep --

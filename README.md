@@ -17,7 +17,7 @@ Project-agnostic, plug-and-play **multi-repository platform orchestrator workspa
 
 ```mermaid
 flowchart LR
-    A["Intake<br/>dsh orchestrator"] --> B["dispatch-guard<br/>dsh orchestrator"]
+    A["Intake<br/>dsh orchestrator"] --> B["sabo run<br/>orchestrator"]
     B --> C["Executor<br/>opencode build"]
     C --> D["Review<br/>opencode plan"]
     D --> E["Merge to dev"]
@@ -35,7 +35,7 @@ cd sabo
 ./scripts/sabo init
 ```
 
-`sabo init` (existing repos): detects child repos, writes `scripts/workspace.conf` + `.gitignore` (`.bak` on change, idempotent; `--dry-run` prints plan), scaffolds `.opencode-scope.json` per child repo lacking one (commit it to the base branch), activates the tracked pre-push gate (direct pushes to `main` run the local suite first), and offers a print-only ruleset payload (protects `main`+`dev`); details: `scripts/README.md` `init.sh` row. Manual alternative: move/clone platform repos into workspace dir first, then `./scripts/sabo init`.
+`sabo init` (existing repos): detects child repos, writes `sabo.toml` (repos + verify cmds, `[lanes]`, state DB `.sabo/state.db` created; refuses overwrite without `--force`; `--dry-run` prints plan). Set lane models in `sabo.toml`, then `sabo add`/`sabo run`/`sabo worker`. Manual alternative: move/clone platform repos into workspace dir first, then `./scripts/sabo init --dir <ws>`.
 
 ### 2. Run interactive User–Agent Setup (`SETUP.md` path)
 
@@ -79,15 +79,15 @@ Every claim above maps to evidence path below, or marked `roadmap` — no bare c
 | Swappable seats `dsh`/`opencode`, `build` edits / `plan` read-only review | `ROUTING.md` §Routing table + §Seats; `scripts/check-model-routing.sh` |
 | Routing table/lane parity; richer slugs opt-in until verified | `scripts/check-model-routing.sh`; `ROUTING.md` §Verified-minimal profile |
 | Deterministic guardrails in `scripts/`; offline suite, zero keys/network | `scripts/README.md`; `scripts/run-tests.sh` |
-| Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md` step 4; `scripts/main-dir.sh` |
-| Front door `sabo doctor|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/init.test.sh` |
+| Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md`; `scripts/sabo.py` |
+| Front door `sabo doctor|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `tests/blackbox/test_runner_parity.py` (init parity) |
 | Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md`; doctor `placeholders` (`roadmap`: no full setup-completeness checker) |
 | Bundled skills ship in `.agents/skills/` | `.agents/skills/`; `.agents/SKILL_SOURCES.md` |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |
 | Attention economy act/speak rules | `ORCHESTRATOR.md` §The attention constitution (`roadmap`: policy doc, no automated guard) |
 | Orchestrator direct-action allowlist (closed); dispatch = executor only | `ORCHESTRATOR.md` §Hard boundary |
-| Pre-dispatch gate, never bypass | `ORCHESTRATOR.md` §Mandatory dispatch preflight; `scripts/dispatch-guard.sh` |
-| PRs = interface; production merges human-only | `scripts/pr-merge.sh` refuses `production` base; `REVIEW.md` |
+| Pre-dispatch check, never bypass | `ORCHESTRATOR.md` §Mandatory dispatch preflight; `.agents/skills/executor-dispatch/SKILL.md` |
+| PRs = interface; production merges human-only | `REVIEW.md`; owner-only merge (PR-only through v1) |
 | Website fork stage gates (no scaffold before approved spec/roadmap) | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md` (`roadmap`: documented gate, no automated fork-gate checker) |
 | License AGPL-3.0-only + commercial | `LICENSE`; `DECISIONS/ADR-014-license-agpl-commercial.md` (ADR-012 superseded) |
 

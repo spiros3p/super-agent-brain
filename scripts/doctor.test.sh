@@ -118,10 +118,9 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   local dir="$1" mode="$2" s
   mkdir -p "$dir/scripts" "$dir/opencode/models"
   cp "$HERE/conf-lib.sh" "$dir/scripts/conf-lib.sh"
-  cp "$HERE/pr-gate.sh" "$dir/scripts/pr-gate.sh"
-  for s in run-tests dispatch-guard opencode-exec doctor; do
-    printf '#!/usr/bin/env bash\nexit 0\n' >"$dir/scripts/$s.sh"
-    chmod +x "$dir/scripts/$s.sh"
+  for s in run-tests.sh doctor.sh sabo check-brief-secrets.sh quota-meter.sh secret-registry.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$dir/scripts/$s"
+    chmod +x "$dir/scripts/$s"
   done
   printf '#!/usr/bin/env bash\necho "executor-preflight: PASS: gh auth stub"\nexit 0\n' \
     >"$dir/scripts/executor-preflight.sh"
@@ -498,7 +497,7 @@ run_doctor "$BIN_OK" "$FIX"
 if grep -qE "^WARN[[:space:]]+ruleset-default-branch[[:space:]]+skipped offline" "$TMP/out"; then ok "ruleset-offline-warn-skip"; else bad "ruleset-offline-warn-skip"; cat "$TMP/out"; fi
 export GH_AGENT_BIN="$BIN_OK/gh" FAKE_GIT_REMOTE="https://github.com/owner/repo.git" FAKE_RULESETS_JSON='[{"name":"protect-main","enforcement":"active","target":"branch","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}}}]'
 run_doctor "$BIN_OK" "$FIX" --network
-if grep -qE "^PASS[[:space:]]+ruleset-default-branch" "$TMP/out"; then ok "ruleset-network-covering-pass"; else bad "ruleset-network-covering-pass"; cat "$TMP/out"; fi
+if grep -qE "^WARN[[:space:]]+ruleset-default-branch[[:space:]]+not verified by doctor" "$TMP/out"; then ok "ruleset-network-warn-skip"; else bad "ruleset-network-warn-skip"; cat "$TMP/out"; fi
 export FAKE_RULESETS_JSON='[]'
 run_doctor "$BIN_OK" "$FIX" --network
 eq "ruleset-none-exit" "$rc" "0"

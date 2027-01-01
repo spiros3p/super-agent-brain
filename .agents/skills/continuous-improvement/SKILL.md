@@ -32,8 +32,7 @@ arsenal.
    and why), evidence citation (before/after PR or commit, reviewer
    finding, or fresh `run-tests.sh`
    output), contrast-or-defer (what differed, or defer as unproven).
-   `dispatch-log.tsv` is dispatch metadata, not outcome evidence;
-   `.opencode-exec/runs/<queue_slug(repo)>__<ticket>` state is ephemeral/gitignored, not a ledger.
+   Runner state DB (`.sabo/state.db`, `sabo log`) is dispatch metadata, not outcome evidence, and is ephemeral/gitignored, not a ledger.
    No contrast evidence -> defer; v1 spends no extra probe dispatches.
 4. **Adopt lessons**: lesson candidates noted in PR/review/ticket text at
    merge become rows in `LESSONS.md` in this run's brain-updates PR

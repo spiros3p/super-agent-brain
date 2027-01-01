@@ -1,6 +1,6 @@
 """Offline pytest suite for ticket_lib / ticket / tickets_remind (audit-p0 B4).
 
-Covers: load_env parity vs env-lib rules (shared scripts/env-fixtures/),
+Covers: load_env rules (shared scripts/env-fixtures/),
 reminder pure helpers, and failed-send classification/counting/exit codes.
 All sends stubbed; no network.
 """
@@ -33,7 +33,7 @@ def full_row(ticket_id, status, opened="2026-01-01 00:00", **overrides):
     return row
 
 
-# --- load_env parity (shared fixtures with scripts/env-lib.test.sh) ---
+# --- load_env (shared fixtures) ---
 
 def test_good_fixture_values_quote_strip_and_no_expansion():
     vals = ticket_lib._parse_env_file(FIXTURES / "good.fixture")
@@ -66,8 +66,8 @@ def test_lone_cr_is_data_not_separator():
 
 
 @pytest.mark.parametrize("name,key,leak", [
-    ("bad-substitution.fixture", "BAD_SUB", "touch env-lib-pwned-marker"),
-    ("bad-backtick.fixture", "BAD_BT", "touch env-lib-pwned-marker"),
+    ("bad-substitution.fixture", "BAD_SUB", "touch env-pwned-marker"),
+    ("bad-backtick.fixture", "BAD_BT", "touch env-pwned-marker"),
     ("bad-key-space.fixture", "BAD KEY", "value-marker-space"),
     ("bad-key-digit.fixture", "1BAD", "value-marker-digit"),
 ])

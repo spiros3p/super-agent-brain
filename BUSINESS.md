@@ -46,10 +46,10 @@ Keep entries 1–3 lines. Add domain terms during `SETUP.md` and when `continuou
 ### Models / harnesses
 - **dsh** - DeepSeek Harness; default orchestrator seat (web/tui/headless).
 - **opencode** - default executor seat; runs `build` agent for implementation and read-only `plan` agent for review, audit, planning, decisions.
-- **opencode-exec** - deterministic wrapper (`scripts/opencode-exec.sh`) isolates evidence state per (repo,ticket) (`runs/<queue_slug(repo)>__<ticket>/`), runs persistent per-(repo×role) model sessions, verifies clean git base, safe-attaches `opencode/<ticket>`, runs selected lane model.
+- **sabo runner** - `scripts/sabo.py` (via `scripts/sabo`): one SQLite state DB per workspace, per-ticket session, verifies clean git base, safe-attaches `opencode/<id>`, runs lane model, verify+review gates, guarded commit/push/PR.
 - **queue-on-exhaustion** - lane + fallbacks exhausted → ticket parks in queue; never switch to unauthorized paid route.
 
 ### Infrastructure
 - **main dir** - repo main checkout (or platform root for brain tickets). Zero worktrees: executors run directly in main checkout on branch `opencode/<ticket>`; no global cap, max 1 active task per repo, parallel across repos (`DECISIONS/ADR-015-local-only-execution.md`).
-- **repo-queue** - per-repo waiting room (`scripts/repo-queue.sh`), drained review-first by `scripts/queue-pump.sh`.
+- **task queue** - runner `tasks` table (`sabo run`/`sabo worker`); busy repo = task waits `queued`, never fails blocked.
 - **oracle** - CI (e.g. GitHub Actions): objective judge of every PR.

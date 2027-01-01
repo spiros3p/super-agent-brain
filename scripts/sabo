@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
-# sabo - SABO (Super Agent Brain Orchestrating Platform); front door only,
-# logic lives in scripts/*.sh; install contract per epic decision (no installer):
-# use the clone-local ./scripts/sabo, or optionally symlink it onto PATH
-# (e.g. ln -s <clone>/scripts/sabo ~/bin/sabo).
+# sabo - front door: runner subcommands route to scripts/sabo.py,
+# doctor routes to scripts/doctor.sh (kept bash). Clone-local use:
+# ./scripts/sabo, or symlink onto PATH (ln -s <clone>/scripts/sabo ~/bin/sabo).
+# Runner commands use sabo.toml in the current directory.
 set -euo pipefail
-
 SCRIPT_SRC="${BASH_SOURCE[0]}"
-# Resolve symlinks (e.g. ~/bin/sabo -> <clone>/scripts/sabo) so ROOT
-# points at the real clone root; fall back to the plain dirname form.
 if command -v readlink >/dev/null 2>&1; then
   RESOLVED="$(readlink -f "$SCRIPT_SRC" 2>/dev/null || true)"
-  if [ -n "$RESOLVED" ]; then
-    SCRIPT_SRC="$RESOLVED"
-  fi
+  [ -n "$RESOLVED" ] && SCRIPT_SRC="$RESOLVED"
 fi
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SRC")" && pwd)"
 ROOT="$(dirname "$SCRIPT_DIR")"
-
 usage() {
   cat <<'EOF'
 SABO (Super Agent Brain Orchestrating Platform)
@@ -24,7 +18,13 @@ SABO (Super Agent Brain Orchestrating Platform)
 Usage: sabo <subcommand> [args...]
 
 Subcommands:
-  init     Initialize a workspace (scripts/init.sh)
+  init     Initialize a workspace: write sabo.toml + state DB (sabo.py)
+  add      Register a repo (sabo.py)
+  run      Queue a task (sabo.py)
+  status   Task states (sabo.py)
+  log      Task evidence (sabo.py)
+  retry    Re-queue a task (sabo.py)
+  worker   Foreground worker loop (sabo.py)
   doctor   Operator readiness check (scripts/doctor.sh)
   version  Print the VERSION file content
   help     Show this usage (-h, --help)
@@ -33,43 +33,16 @@ Install SABO: clone-local ./scripts/sabo; no installer.
 Optional symlink: ln -s <clone>/scripts/sabo ~/bin/sabo
 EOF
 }
-
-if [ "$#" -eq 0 ]; then
-  usage >&2
-  exit 2
-fi
-
-SUBCOMMAND="$1"
-shift
-
+[ "$#" -eq 0 ] && { usage >&2; exit 2; }
+SUBCOMMAND="$1"; shift
 case "$SUBCOMMAND" in
-  help|-h|--help)
-    usage
-    exit 0
-    ;;
+  help|-h|--help) usage; exit 0 ;;
   version)
-    VERSION_FILE="$ROOT/VERSION"
-    if [ ! -f "$VERSION_FILE" ]; then
-      echo "sabo: VERSION file not found: $VERSION_FILE" >&2
-      exit 2
-    fi
-    version="$(head -n 1 "$VERSION_FILE")"
-    version="${version#"${version%%[![:space:]]*}"}"
-    version="${version%"${version##*[![:space:]]}"}"
-    printf '%s\n' "$version"
-    exit 0
-    ;;
-  init|doctor)
-    TARGET="$ROOT/scripts/$SUBCOMMAND.sh"
-    if [ ! -f "$TARGET" ]; then
-      echo "sabo: missing target script: $TARGET" >&2
-      exit 2
-    fi
-    exec "$TARGET" "$@"
-    ;;
-  *)
-    echo "sabo: unknown subcommand: $SUBCOMMAND" >&2
-    usage >&2
-    exit 2
-    ;;
+    [ -f "$ROOT/VERSION" ] || { echo "sabo: VERSION file not found: $ROOT/VERSION" >&2; exit 2; }
+    version="$(head -n 1 "$ROOT/VERSION")"
+    version="${version#"${version%%[![:space:]]*}"}"; version="${version%"${version##*[![:space:]]}"}"
+    printf '%s\n' "$version" ;;
+  doctor) exec "$SCRIPT_DIR/doctor.sh" "$@" ;;
+  init|add|run|status|log|retry|worker) exec python3 "$SCRIPT_DIR/sabo.py" "$SUBCOMMAND" "$@" ;;
+  *) echo "sabo: unknown subcommand: $SUBCOMMAND" >&2; usage >&2; exit 2 ;;
 esac

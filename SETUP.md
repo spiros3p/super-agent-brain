@@ -40,7 +40,7 @@ Follow script phase by phase.
 5. **Prompt the user with our default Harness & Model architecture**:
    - Present pre-configured default setup clearly:
      - **Orchestrator Harness**: `dsh` (DeepSeek Harness, launched via `scripts/dsh-orchestrator.sh`)
-     - **Executor Harness**: `opencode` (per-(repo,ticket) evidence state + persistent per-(repo×role) model sessions (review lanes ephemeral per-run since sonnet-audit-2 P2-2), via `scripts/opencode-exec.sh`, using `build` agent for edits and read-only `plan` agent for reviews/audits/decisions)
+     - **Executor Harness**: `opencode` via the sabo runner (`scripts/sabo.py`): per-ticket session (review lanes ephemeral), `build` agent edits, read-only `plan` agent reviews; register repos with `sabo init`/`sabo add`, queue with `sabo run`, drain with `sabo worker`
      - **Default Providers**: per `ROUTING.md` intro (`opencode-go`, free `opencode` Zen, free `nvidia` NIM by default).
      - **Default Per-Lane Model Table**: `ROUTING.md` §Routing table + §Seats (single home — present, do not copy).
    - Ask user:
@@ -84,7 +84,7 @@ Follow script phase by phase.
 ## Phase 5 - Materialize Brain, Onboard Child Repo Skills & Boot
 
 11. **Write all workspace files**:
-    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); for each non-Node repo also declare `# VERIFY_CMD_<SLUG>=<command>` (slug = dir basename uppercased, non-alnum→`_`) so `scripts/executor-preflight.sh` and the post-build verify gate run the repo's own command instead of npm/`package.json` defaults.
+    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); register repos with `sabo add <repo> --verify "<cmd>"` so the runner's post-build verify gate runs the repo's own command (sabo.toml `verify=`; auto-detected for package.json/Makefile/pyproject repos).
     - Update `.gitignore` to ignore every child repo directory at the workspace root.
     - Populate `AGENTS.md`, `INIT.md`, `PLATFORM.md` (§Service index, §Current state and orchestration topology), `BUSINESS.md` (incl. §Vocabulary), `OPERATIONS.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled FILL markers remain in active sections (doctor.sh `placeholders` check).
     - Initialize `TICKETS.json` from `TICKETS.example.json` (verify `git check-ignore TICKETS.json` succeeds).
@@ -92,10 +92,9 @@ Follow script phase by phase.
     - If `~/.agents/SKILL_DIRECTORY.md` is present, offer to run `.agents/skills/project-skill-picker/SKILL.md` and `.agents/skills/project-agent-skills-onboard/SKILL.md` on each child repository that lacks an `AGENTS.md` managed skills section.
     - For website forks: copy `templates/` docs into the fork, run `.agents/skills/project-lifecycle/SKILL.md` stage-start checklist, and record the template commit SHA. Vendored skills (`frontend-design`, `webapp-testing`, `qa-only`, `i18n-localization`) are listed in `.agents/SKILL_DIRECTORY.md` with sources in `.agents/SKILL_SOURCES.md`.
 13. **Commit, smoke-test, and hand off to `FIRST_BOOT.md`**:
-    - Commit the configured brain files to the workspace repository with a clear commit message (a clean working tree is required before running `scripts/opencode-exec.sh`).
+    - Commit the configured brain files to the workspace repository with a clear commit message (a clean working tree is required before runner dispatch).
     - If `opencode` is installed and authenticated, run a quick smoke test on the clean tree:
-      `scripts/opencode-exec.sh --lane smoke --ticket setup-smoke --dir "$PWD" --task-class unknown -- "Reply with exactly: OK"`
-      then clean up `.opencode-exec/setup-smoke/` and delete the temporary branch (`git branch -D opencode/setup-smoke`).
+      `sabo run <repo> "Reply with exactly: OK"` + `sabo worker --once`, then clean up the temporary task branch.
     - Execute `FIRST_BOOT.md` (or prompt the user to run `Read FIRST_BOOT.md and execute it. Go.`) and propose one small, low-risk first task to verify the orchestrator -> executor -> review -> PR loop end to end.
 
 

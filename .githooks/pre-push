@@ -6,8 +6,8 @@
 # Scope: only refs/heads/main pushes are gated; all other refs pass through
 # (feature/epic branches are verified locally per house workflow and in CI
 # at the PR-to-main stage). Activation: `git config core.hooksPath .githooks`
-# in this clone — `scripts/init.sh` (via `./scripts/sabo init`) sets it
-# automatically; `scripts/doctor.sh` verifies it. Emergency bypass:
+# in this clone — activate manually (`git config core.hooksPath .githooks`);
+# `scripts/doctor.sh` verifies it. Emergency bypass:
 # `git push --no-verify` (deliberate only).
 set -u
 

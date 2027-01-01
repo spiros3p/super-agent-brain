@@ -266,7 +266,7 @@ fi
 rm -rf "$CORRUPT_TMP"
 
 # 7. Env-as-data shared fixtures (scripts/env-fixtures/, same files asserted
-#    by env-lib.test.sh shell side): good values intact/unexpanded, bad lines
+#    shell side): good values intact/unexpanded, bad lines
 #    rejected with line+key only, setdefault precedence preserved, and the
 #    notify-token reader uses the same validated parser.
 FIXDIR="$HERE/env-fixtures"
@@ -297,8 +297,8 @@ assert os.environ["DOUBLE_QUOTED"] == "hello world"
 del os.environ["PLAIN"]
 # Bad fixtures: ValueError names line 2 + key, never the value.
 for name, key, leak in [
-    ("bad-substitution.fixture", "BAD_SUB", "touch env-lib-pwned-marker"),
-    ("bad-backtick.fixture", "BAD_BT", "touch env-lib-pwned-marker"),
+    ("bad-substitution.fixture", "BAD_SUB", "touch env-pwned-marker"),
+    ("bad-backtick.fixture", "BAD_BT", "touch env-pwned-marker"),
     ("bad-key-space.fixture", "BAD KEY", "value-marker-space"),
     ("bad-key-digit.fixture", "1BAD", "value-marker-digit"),
 ]:
@@ -311,7 +311,7 @@ for name, key, leak in [
         assert leak not in msg, msg
     else:
         raise SystemExit(f"{name} should have raised ValueError")
-# Parser parity (shared fixtures, mirrored by env-lib.test.sh 3b):
+# Parser parity (shared fixtures):
 # file-internal duplicates last-wins; lone CR is data, not a separator
 # (lines split on LF only, one trailing CR stripped per line).
 dup = ticket_lib._parse_env_file(fix / "duplicate.fixture")

@@ -3,8 +3,8 @@
 # Usage: executor-preflight.sh --dir <main-dir>
 # Checks: gh auth, node, npm, main-dir node_modules presence.
 # Prints PASS/FAIL per check; never prints secrets.
-# Ticket-blind by design: branch/ticket assertions live in the wrapper
-# (opencode-exec.sh). Still opt-in via --preflight / OPENCODE_EXEC_PREFLIGHT.
+# Ticket-blind by design: branch/ticket assertions live in the runner
+# (scripts/sabo.py). Opt-in via doctor.sh --network.
 set -euo pipefail
 
 fail() {

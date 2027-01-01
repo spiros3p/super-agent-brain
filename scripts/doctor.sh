@@ -60,11 +60,6 @@ if [ -r "$SCRIPT_DIR/conf-lib.sh" ]; then
   # shellcheck disable=SC1091
   . "$SCRIPT_DIR/conf-lib.sh"
 fi
-if [ -r "$SCRIPT_DIR/pr-gate.sh" ]; then
-  # shellcheck source=pr-gate.sh
-  . "$SCRIPT_DIR/pr-gate.sh"
-fi
-
 NAMES=()
 STATUSES=()
 DETAILS=()
@@ -111,8 +106,8 @@ done
 # supervisorctl/setsid/curl are used opportunistically (WARN when
 # absent); timeout is tiered separately below (FAIL while
 # EXEC_TIMEOUT_SEC enabled incl. the 3600 default, WARN when explicitly
-# 0, PASS when present); gitleaks is REQUIRED fail-closed for scripted-commit
-# scanner 2 (audit-fixes S1, FAIL tier with flock/pgrep). Presence
+# 0, PASS when present); gitleaks is REQUIRED fail-closed for the runner
+# scanner (audit-fixes S1, FAIL tier with flock/pgrep). Presence
 # only — no --version probe beyond the core list above. ---
 for bin in flock pgrep gitleaks; do
   if command -v "$bin" >/dev/null 2>&1; then
@@ -166,7 +161,7 @@ else
   _hp="$(git -C "$ROOT" config --get core.hooksPath 2>/dev/null || true)"
   case "$_hp" in
     "$ROOT/.githooks"|".githooks") add_check PASS "prepush-hook" "core.hooksPath=$_hp (direct main pushes gated locally)" ;;
-    "") add_check WARN "prepush-hook" "core.hooksPath unset: direct main pushes ungated; run scripts/init.sh or git config core.hooksPath .githooks" ;;
+    "") add_check WARN "prepush-hook" "core.hooksPath unset: direct main pushes ungated; run sabo init or git config core.hooksPath .githooks" ;;
     *) add_check FAIL "prepush-hook" "core.hooksPath=$_hp (want $ROOT/.githooks)" ;;
   esac
   unset _hp
@@ -259,7 +254,7 @@ else
 fi
 
 # --- Core entry scripts executable. ---
-for s in run-tests.sh dispatch-guard.sh opencode-exec.sh doctor.sh; do
+for s in run-tests.sh doctor.sh sabo check-brief-secrets.sh quota-meter.sh secret-registry.sh; do
   if [ -x "$ROOT/scripts/$s" ]; then
     add_check PASS "exec-scripts/$s" "executable"
   elif [ -e "$ROOT/scripts/$s" ]; then
@@ -318,7 +313,7 @@ fi
 # present alone -> encrypted (keyfile must exist); plaintext without
 # .enc -> WARN naming the encrypt migration command. Keyfile path mirrors secret-registry.sh:
 # ${XDG_CONFIG_HOME:-$HOME/.config}/<slug>/registry.key, slug via conf-lib
-# workspace_slug (WORKSPACE_SLUG env wins, like gh-agent.env resolution).
+# workspace_slug (WORKSPACE_SLUG env wins).
 sr_state="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 sr_slug="${WORKSPACE_SLUG:-}"
 if [ -z "$sr_slug" ] && command -v workspace_slug >/dev/null 2>&1; then
@@ -377,20 +372,9 @@ EOF
     *://*) _ruleset_repo="${_ruleset_repo#*://*/}" ;;
     *@*:*) _ruleset_repo="${_ruleset_repo##*:}" ;;
   esac
-  if ! declare -F prgate_ruleset_covers >/dev/null 2>&1; then
-    add_check WARN "ruleset-default-branch" "pr-gate.sh helpers unavailable; cannot verify"
-  elif [ -z "$_ruleset_repo" ]; then
-    add_check WARN "ruleset-default-branch" "cannot determine origin repo; skipped"
-  else
-    _ddb="$(prgate_default_branch "$_ruleset_repo" 2>/dev/null || true)"
-    if [ -z "$_ddb" ]; then
-      add_check WARN "ruleset-default-branch" "cannot detect default branch for $_ruleset_repo (gh api + origin/HEAD unavailable); unverifiable"
-    elif prgate_ruleset_covers "$_ruleset_repo" "$_ddb" "$_ddb"; then
-      add_check PASS "ruleset-default-branch" "active ruleset covers default branch $_ddb"
-    else
-      add_check WARN "ruleset-default-branch" "no active ruleset covers default branch $_ddb (run the init.sh ruleset offer once as owner; GitHub Free cannot enforce rulesets on private repos)"
-    fi
-  fi
+  # Wave-3 deleted the bash merge-gate helpers; ruleset verification is
+  # owner-side now. WARN-only informational, never FAILs doctor.
+  add_check WARN "ruleset-default-branch" "not verified by doctor (set up a protect-main ruleset as repo owner; GitHub Free cannot enforce rulesets on private repos)"
 else
   add_check WARN "ruleset-default-branch" "skipped offline (run doctor.sh --network)"
 fi
