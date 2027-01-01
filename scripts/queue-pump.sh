@@ -13,15 +13,13 @@
 # not consume budget, and a finalize rc=1 stops the drain.
 # Zero-worktree rule (ADR-009): executors run in the repo main checkout on
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
-# safe-attaches before exec. ensure-local runs ONCE before the drain loop
-# (failure exits 1 before anything spawns); per ready repo, in order:
+# safe-attaches before exec. Per ready repo, in order:
 # repo-queue start, dispatch-guard re-run
 # (best-effort, record-only: failure warns and the spawn continues), the
 # recorded dispatch (opencode-exec.sh with the stored brief), then
-# queue finish/block. stop-local runs ONCE
-# after the final barrier when >=1 ticket spawned (failure warns).
-# Fail closed at every step (guard/exec failure blocks the ticket;
-# ensure-local failure stops the pump exit 1). Post-run critics stop
+# queue finish/block.
+# Fail closed at every step (guard/exec failure blocks the ticket).
+# Post-run critics stop
 # exit-0 runs claiming done with no landed work.
 # A guard re-run quota (M1c) refusal parks the ticket
 # back to queued instead of blocking it, and this drain skips it thereafter
@@ -73,7 +71,6 @@ QUEUE_BIN="$ROOT/scripts/repo-queue.sh"
 GUARD_BIN="$ROOT/scripts/dispatch-guard.sh"
 EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
 SUP_BIN="$ROOT/scripts/queue-supervisor.sh"
-MODE_BIN="$ROOT/scripts/executor-mode.sh"
 # shellcheck disable=SC2034 # read by run_one_prepare (pump-prepare.sh)
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
@@ -110,7 +107,7 @@ declare -A QP_PARKED_SKIP=()
 # shellcheck disable=SC2034 # read by next_queued (pump-queue.sh)
 declare -A QP_TRIED_SKIP=()
 
-for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN"; do
+for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 
@@ -178,13 +175,7 @@ fi
 
 main() {
   bash "$QUEUE_BIN" stale-sweep >/dev/null
-  # ensure-local ONCE before the drain loop (R2; S3 infra exit retained):
-  # failure exits 1 before anything spawns, queued rows stay queued.
-  if ! bash "$MODE_BIN" ensure-local; then
-    echo "queue-pump: ensure-local failed; stopping before any spawn" >&2
-    exit 1
-  fi
-  local processed=0 spawned_total=0 next repo ticket rc remaining batch_stop
+  local processed=0 next repo ticket rc remaining batch_stop
   local bi fin_rc key
   while true; do
     if [ "$MAX" != "0" ] && [ "$processed" -ge "$MAX" ]; then
@@ -219,7 +210,6 @@ main() {
         B_DIRS+=("$PREP_HAVE_DIR"); B_TIPS+=("$PREP_TIP_BEFORE")
         B_PIDFILES+=("$PREP_PIDFILE"); B_JOB_IDS+=("$PREP_JOB_ID")
         B_EXEC_PIDS+=("$PREP_EXEC_PID"); B_STARTS+=("$PREP_START_TS")
-        spawned_total=$((spawned_total + 1))
       else
         # rc==2: ticket consumed without spawn (blocked/parked/busy-skip);
         # does NOT count toward --max (pre-R2 semantics), and is never
@@ -297,12 +287,6 @@ main() {
       break
     fi
   done
-  # stop-local ONCE after the final barrier, only when >=1 ticket spawned;
-  # failure warns and never changes the drain outcome.
-  if [ "$spawned_total" -ge 1 ]; then
-    bash "$MODE_BIN" stop-local >/dev/null 2>&1 \
-      || echo "queue-pump: WARN: stop-local failed; continuing" >&2
-  fi
   echo "queue-pump: queue drained (done: $processed)"
 }
 

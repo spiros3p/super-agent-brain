@@ -125,8 +125,6 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
     return 2
   fi
 
-  # ensure-local runs ONCE in main before the drain loop (R2); never here.
-
   # Record the ticket-branch tip BEFORE spawning: the post-run critic must
   # prove THIS run moved it (a reused branch's old commits must not pass a
   # no-op run on whole-history evidence alone).

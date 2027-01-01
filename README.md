@@ -26,13 +26,12 @@ flowchart LR
 
 ## Plug-and-Play Quickstart
 
-### 1. Clone, doctor, demo, init
+### 1. Clone, doctor, init
 
 ```sh
 git clone https://github.com/spiros3p/super-agent-brain.git sabo
 cd sabo
 ./scripts/sabo doctor
-./scripts/sabo demo
 ./scripts/sabo init
 ```
 
@@ -81,7 +80,7 @@ Every claim above maps to evidence path below, or marked `roadmap` — no bare c
 | Routing table/lane parity; richer slugs opt-in until verified | `scripts/check-model-routing.sh`; `ROUTING.md` §Verified-minimal profile |
 | Deterministic guardrails in `scripts/`; offline suite, zero keys/network | `scripts/README.md`; `scripts/run-tests.sh` |
 | Zero worktrees, main-checkout queued execution | `DECISIONS/ADR-009-zero-worktree-queued-execution.md`; `.agents/skills/executor-dispatch/SKILL.md` step 4; `scripts/main-dir.sh` |
-| Front door `sabo doctor|demo|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/demo.test.sh`, `scripts/init.test.sh` |
+| Front door `sabo doctor|init` works offline / non-interactive | `scripts/sabo.test.sh`, `scripts/doctor.test.sh`, `scripts/init.test.sh` |
 | Setup discovers repos, wires conf/brain files; first boot preflight | `SETUP.md` Phases 1–5; `FIRST_BOOT.md`; doctor `placeholders` (`roadmap`: no full setup-completeness checker) |
 | Bundled skills ship in `.agents/skills/` | `.agents/skills/`; `.agents/SKILL_SOURCES.md` |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |

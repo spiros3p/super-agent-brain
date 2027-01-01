@@ -26,7 +26,6 @@ Usage: sabo <subcommand> [args...]
 Subcommands:
   init     Initialize a workspace (scripts/init.sh)
   doctor   Operator readiness check (scripts/doctor.sh)
-  demo     Run the offline two-repo demo (scripts/demo.sh)
   version  Print the VERSION file content
   help     Show this usage (-h, --help)
 
@@ -60,7 +59,7 @@ case "$SUBCOMMAND" in
     printf '%s\n' "$version"
     exit 0
     ;;
-  init|doctor|demo)
+  init|doctor)
     TARGET="$ROOT/scripts/$SUBCOMMAND.sh"
     if [ ! -f "$TARGET" ]; then
       echo "sabo: missing target script: $TARGET" >&2
