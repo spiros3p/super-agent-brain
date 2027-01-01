@@ -2,7 +2,7 @@
 """sabo - Python+SQLite runner (v1 steps 9a/9b). Stdlib only; one sabo.toml + one SQLite DB.
 CLI: init/add/run/status/log/retry/worker. No env seams (F23) except gh-agent.env load.
 Verdict = last non-empty line (padding-strict); diffs from merge-base; finalize cleanup all paths.
-States queued->running->verifying->reviewing->pushing->done; terminal failed/unverified/pushed_no_pr/interrupted.
+States queued->running->verifying->pushing->reviewing->pushing->done; terminal failed/unverified/pushed_no_pr/interrupted.
 Local-only repos end done+local_only=1 (PF5), the only done-without-PR path.
 """
 
@@ -718,8 +718,8 @@ class Executor:
             if rc != 0:
                 return "fail"
             c2_precheck(self.repo, self.branch, pre_head)
-    def review_once(self, merge_base_sha):
-        head_before = git_out(self.repo, "rev-parse", "HEAD")
+    def review_once(self, merge_base_sha, bound_head):
+        head_before = bound_head  # bound to pushed head; never uncommitted/unpushed work
         rng = f"{merge_base_sha}..{head_before}"
         diff = git(self.repo, "diff", rng).stdout if head_before else ""
         files = git(self.repo, "diff", "--name-only", rng).stdout if head_before else ""
@@ -926,15 +926,17 @@ class Executor:
                 self.finish_notify("failed")
                 return
             no_review = bool(self.task.get("no_review"))
-            cas(self.conn, tid, {"verifying", "running"}, "reviewing", verify="pass")
             message = f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}"
-            head = commit_local(self.cfg, self.repo, self.branch, self.ticket, message,
-                                merge_base_sha, platform=self.is_platform)
+            # commit+push BEFORE review (scanner/path gates + remote==local in commit_push)
+            cas(self.conn, tid, {"verifying", "running"}, "pushing", verify="pass")
+            head = self.commit_push(message, merge_base_sha, has_origin)
+            pre_head = head
             review_state = "skipped"
             if not no_review:
+                cas(self.conn, tid, {"pushing"}, "reviewing")
                 rounds = 0
                 while True:
-                    verdict, findings = self.review_once(merge_base_sha)
+                    verdict, findings = self.review_once(merge_base_sha, head)
                     rounds += 1
                     if verdict == "approved":
                         review_state = "approved"
@@ -958,14 +960,17 @@ class Executor:
                         cas(self.conn, tid, {"reviewing"}, "failed", verify="fail")
                         self.finish_notify("failed")
                         return
-                    head = commit_local(self.cfg, self.repo, self.branch, self.ticket, message,
-                                        merge_base_sha, platform=self.is_platform)
-            cas(self.conn, tid, {"reviewing", "verifying"}, "pushing", review=review_state)
-            self.push_and_pr(base_name, base_sha, has_origin, head, review_state)
+                    cas(self.conn, tid, {"reviewing"}, "pushing")
+                    head = self.commit_push(message, merge_base_sha, has_origin)
+                    pre_head = head
+                    cas(self.conn, tid, {"pushing"}, "reviewing")
+            cas(self.conn, tid, {"reviewing", "pushing"}, "pushing", review=review_state)
+            self.create_pr(base_name, has_origin, head, review_state)
         finally:
             self.finalize_cleanup()
-    def push_and_pr(self, base_name, base_sha, has_origin, head, review_state):
-        tid = self.task["id"]
+    def commit_push(self, message, empty_at, has_origin):
+        head = commit_local(self.cfg, self.repo, self.branch, self.ticket, message,
+                            empty_at, platform=self.is_platform)
         if has_origin:
             gitleaks_range_scan(self.cfg, self.repo, self.branch)
             res = git(self.repo, "push", "origin", self.branch)
@@ -974,24 +979,28 @@ class Executor:
             remote = remote_branch_sha(self.repo, self.branch)
             if remote != head:
                 raise Fail(f"push guarantee violated: remote {remote or 'unknown'} != local {head}")
-            cas(self.conn, tid, {"pushing"}, "pushing", pushed_sha=head)
-            gh = self.cfg["lanes"].get("gh_bin") or "gh"
-            res = run_cmd([gh, "pr", "create", "--head", self.branch, "--base", base_name,
-                           "--title", f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}",
-                           "--body", f"sabo task {self.ticket} verify=pass review={review_state} pushed={head}"],
-                          cwd=self.repo)
-            url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
-            if res.returncode != 0 or not url:
-                cas(self.conn, tid, {"pushing"}, "pushed_no_pr", pushed_sha=head, pr_url="")
-                merge_evidence(self.conn, self.last_run_id(), local_only=0, pushed_no_pr=1)
-                self.finish_notify("pushed_no_pr")
-                return
-            cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=url)
-            self.finish_notify("done")
-        else:
+        cas(self.conn, self.task["id"], {"pushing"}, "pushing", pushed_sha=head)
+        return head
+    def create_pr(self, base_name, has_origin, head, review_state):
+        tid = self.task["id"]
+        if not has_origin:
             cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url="")
             merge_evidence(self.conn, self.last_run_id(), local_only=1)
             self.finish_notify("done")
+            return
+        gh = self.cfg["lanes"].get("gh_bin") or "gh"
+        res = run_cmd([gh, "pr", "create", "--head", self.branch, "--base", base_name,
+                       "--title", f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}",
+                       "--body", f"sabo task {self.ticket} verify=pass review={review_state} pushed={head}"],
+                      cwd=self.repo)
+        url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
+        if res.returncode != 0 or not url:
+            cas(self.conn, tid, {"pushing"}, "pushed_no_pr", pushed_sha=head, pr_url="")
+            merge_evidence(self.conn, self.last_run_id(), local_only=0, pushed_no_pr=1)
+            self.finish_notify("pushed_no_pr")
+            return
+        cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=url)
+        self.finish_notify("done")
     def last_run_id(self):
         row = self.conn.execute("SELECT MAX(id) AS m FROM runs WHERE task_id = ?", (self.task["id"],)).fetchone()
         return row["m"] if row and row["m"] else 0
