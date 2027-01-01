@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
 """sabo - Python+SQLite runner (v1 step 9a).
 
-Stdlib only. CLI: add / run / status / log / retry / worker.
-Mirrors the Bash steps 2/3/7 semantics (branch attach order, C2 agent-commit
-rescue, verify gate with same-session repairs, C4 review-repair loop, E4
-provider fallback, PF5 local-only repos, guarded scan/commit/push, PR create)
-behind one SQLite state file and one sabo.toml. Bash runners stay untouched
-this dispatch; wave-3 deletion follows after black-box parity.
-
-Config (sabo.toml, read with tomllib, written minimally by hand):
-  state_db (top level, default ".sabo/state.db" relative to the config dir)
-  [[repos]] name / path / verify
-  [lanes] build / review / plan / build_fallback models, opencode_bin,
-          gh_bin, gitleaks_bin passthrough keys
-  [worker] poll_seconds (5), run_timeout_seconds (3600),
-           verify_timeout_seconds (900), notify_url (optional webhook)
-No env-var seams (F23): binaries/state are toml keys only.
-Spawn mirrors bash build_spawn_args (--session/--auto, plan/review deny
-OPENCODE_CONFIG_CONTENT, build strips inherited cfg). Every terminal
-path runs finalize cleanup (scan -> stash/patch/quarantine -> restore
-starting branch, clean verified). Verdict = last non-empty line only;
-review/push diffs from merge-base at attach.
+Stdlib only. CLI: add / run / status / log / retry / worker. Mirrors Bash
+steps 2/3/7 (attach order, C2 rescue, verify gate, C4 review-repair, E4
+fallback, PF5 local-only, guarded scan/commit/push/PR) behind one SQLite
+state file + one sabo.toml. Config: state_db, [[repos]] name/path/verify,
+[lanes] models + opencode_bin/gh_bin/gitleaks_bin, [worker] poll_seconds
+(5), run_timeout_seconds (3600), verify_timeout_seconds (900), notify_url.
+No env-var seams (F23). Spawn mirrors build_spawn_args (--session/--auto,
+plan/review deny OPENCODE_CONFIG_CONTENT). Finalize cleanup on all paths.
+Verdict = last non-empty line only (padding-strict); diffs from merge-base.
 
 States: queued -> running -> verifying -> reviewing -> pushing -> done.
 Terminal: failed, unverified (never done), pushed_no_pr (NOT done),
@@ -210,23 +199,25 @@ def merge_evidence(conn, run_id, **extra):
 
 
 def run_cmd(argv, cwd=None, timeout=0, env=None, input_text=None):
+    """Tracked subprocess (new session, in _ACTIVE_PROCS for signal stop)."""
     try:
-        return subprocess.run(argv, cwd=str(cwd) if cwd else None, timeout=timeout or None,
-                              env=env, input=input_text, capture_output=True, text=True)
-    except subprocess.TimeoutExpired as exc:
-        def _txt(v):
-            return v.decode(errors="replace") if isinstance(v, bytes) else (v or "")
-        class R:  # minimal CompletedProcess stand-in
-            returncode = 124
-            stdout = _txt(exc.stdout)
-            stderr = _txt(exc.stderr)
-        return R()
+        proc = subprocess.Popen(argv, cwd=str(cwd) if cwd else None, env=env,
+                                stdin=subprocess.PIPE if input_text is not None else None,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
     except OSError as exc:
-        class R:
-            returncode = 127
-            stdout = ""
-            stderr = str(exc)
-        return R()
+        return subprocess.CompletedProcess(argv, 127, "", str(exc))
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS[proc.pid] = (proc, "")
+    try:
+        out, err = proc.communicate(input=input_text, timeout=timeout or None)
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        _rc, out, err = _kill_proc_group(proc, 124)
+        return subprocess.CompletedProcess(argv, 124, out or "", err or "")
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCS.pop(proc.pid, None)
 
 
 def git(repo, *args, check=False):
@@ -863,8 +854,8 @@ class Executor:
         rc, out, _err, run_id = self.spawn("review", self.cfg["lanes"].get("review", ""), "plan", prompt)
         last = ""
         for line in out.splitlines():
-            if line.strip():
-                last = line.strip().rstrip("\r")
+            if line.strip():  # selection only; compare below is padding-strict (C5 strips CR only)
+                last = line.rstrip("\r\n")
         verdict = "unverified"
         if last == "SABO_RESULT status=approved":
             verdict = "approved"
@@ -1011,9 +1002,7 @@ class Executor:
 
     # -- main pipeline -----------------------------------------------------
     def execute(self):
-        tid = self.task["id"]
-        if not cas(self.conn, tid, {"queued"}, "running", pid=os.getpid()):
-            return
+        tid = self.task["id"]  # already claimed queued->running by execute_task
         try:
             self.start_branch = git_out(self.repo, "branch", "--show-current")
             session_dir = self.state_dir / "sessions" / self.session_id
@@ -1136,10 +1125,14 @@ class Executor:
 
 
 def _fallback_fail(conn, task_id, reason):
-    """Terminal marking when Executor construction itself died."""
+    """Construction died: CAS only queued or OUR running row (pid guard)."""
     run_id = journal_start(conn, task_id, "build", {"error": reason, "setup": True})
     journal_end(conn, run_id, 1, {"error": reason, "setup": True})
-    cas(conn, task_id, ACTIVE_STATES, "failed")
+    marks = ",".join("?" for _ in ACTIVE_STATES)
+    conn.execute(f"UPDATE tasks SET state = 'failed', updated = ? WHERE id = ? AND "
+                 f"(state = 'queued' OR (state IN ({marks}) AND pid = ?))",
+                 (now_iso(), task_id, *ACTIVE_STATES, os.getpid()))
+    conn.commit()
 
 
 def execute_task(cfg, config_path, db_path, task_id):
@@ -1160,6 +1153,9 @@ def execute_task(cfg, config_path, db_path, task_id):
         # task row only implicitly via repos; re-reading at execution keeps
         # `sabo add --verify` edits effective. tasks.verify column holds
         # pass/fail/none outcome, never the command.
+        # Claim BEFORE Executor construction: constructor failure then hits our own running row.
+        if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid()):
+            return
         ex = None
         try:
             ex = Executor(cfg, config_path, conn, task)

@@ -832,3 +832,98 @@ def test_scanner_secret_path_quarantine(fx):
     assert ev.get("quarantine") and not ev.get("stash_ref")
     assert git(work, "branch", "--show-current") == f"opencode/{tid}"
     assert ".env" in git(work, "status", "--porcelain")
+
+
+def test_constructor_failure_no_spin(fx):
+    """MUST: bad run_timeout_seconds kills Executor construction; the
+    pre-claimed task must fail terminally (worker --once exits promptly,
+    no relaunch spin, runs rows do not grow)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    toml = (fx.ws / "sabo.toml").read_text()
+    (fx.ws / "sabo.toml").write_text(toml.replace("run_timeout_seconds = 60", 'run_timeout_seconds = "bad"'))
+    tid = fx.enqueue("bad config task", no_review=True)
+    t0 = time.monotonic()
+    res = subprocess.run([sys.executable, str(SABO), "worker", "--once"], cwd=str(fx.ws),
+                         capture_output=True, text=True, timeout=20)
+    assert res.returncode == 0 and time.monotonic() - t0 < 15
+    row = fx.task_row(tid)
+    assert row["state"] == "failed"
+    conn = fx.db()
+    n1 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
+    ev = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? ORDER BY id", (tid,)).fetchone()[0]
+    conn.close()
+    assert n1 == 1 and "invalid literal" in ev
+    fx.worker()  # terminated task: no relaunch, no runs growth
+    assert fx.task_row(tid)["state"] == "failed"
+    conn = fx.db()
+    n2 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
+    conn.close()
+    assert n2 == n1
+
+
+def test_sigterm_during_verify(fx):
+    """SHOULD: verify subprocesses are tracked like spawns — SIGTERM during
+    a sleeping verify kills it, worker exits bounded, repo lock is free,
+    and the task recovers as interrupted on the next worker start."""
+    import fcntl
+    work, _bare = fx.make_repo(origin=True)
+    (work / "verify-sleep.py").write_text(
+        "import os, pathlib, time\n"
+        "pathlib.Path('verify.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(30)\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "sleeping verify")
+    git(work, "push", "-q", "origin", "main")
+    fx.sabo("add", str(work), "--verify", "python3 verify-sleep.py")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("verify sleeps", no_review=True)
+    proc = subprocess.Popen([sys.executable, str(SABO), "worker"], cwd=str(fx.ws),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        pid_file = work / "verify.pid"
+        deadline = time.time() + 15
+        while time.time() < deadline and not pid_file.exists():
+            time.sleep(0.1)
+        assert pid_file.exists(), "verify script never started"
+        verify_pid = int(pid_file.read_text())
+        proc.send_signal(15)
+        rc = proc.wait(timeout=25)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert rc == 130
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(verify_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"verify child {verify_pid} survived the signal stop")
+    mod = load_sabo_module()
+    lock_path = mod.repo_lock_path(fx.ws / ".sabo", work)
+    fd = open(lock_path, "a+")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # lock free: no raise
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "interrupted"
+
+
+def test_verdict_padded_marker_unverified(fx):
+    """SHOULD: padded SABO_RESULT line is malformed (C5 strips CR only)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "raw_stdout": "findings\n  SABO_RESULT status=approved  "},
+    ])
+    tid = fx.enqueue("padded verdict")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"
