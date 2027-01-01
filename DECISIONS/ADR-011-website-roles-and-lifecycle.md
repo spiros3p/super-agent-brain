@@ -41,7 +41,7 @@
    - Agent production access is read-only, scoped: orchestrator-only custody, stored separately from executor-accessible files; inventory with scope + rotation date.
    - `build`, `designer`, and `tester` get zero production credentials; dev/staging only.
    - Readable knowledge stays current in each fork: what / where / why / fallback / processor notes.
-6. **Review**: external `review` lane, different model family (ADR-005); PR footer `## Agents & models` fail-closed; platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to build as fix work, then orchestrator merges `dev`.
+6. **Review**: external `review` lane, different model family (ADR-005); runner PR body notes `verify=pass review=<state> pushed=<sha>` (REVIEW.md §Provenance footer); platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to build as fix work, then orchestrator merges `dev`.
 
 **Consequences**: Designer/tester scope and test ownership are brief + wrapper-bound review-diff discipline (no script gate/verdict ledger since v1 step 8a — a reviewer miss can widen silently, recorded residual); stage advancement is owner-gated and evidenced; production credentials never reach editing executors.
 

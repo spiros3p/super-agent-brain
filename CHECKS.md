@@ -1,6 +1,6 @@
 # CHECKS.md - Upkeep & proactive check catalog
 
-> **Every check ships DISABLED by default.** Human enables checks (+ sets cadence) in `SETUP.md` or anytime after. Orchestrator may propose new checks, retire stale, tune budgets — always as PR to this file. Human merges.
+> **Check status lives in the Status column below** (single home; ADR-004 defers here). Ships disabled unless a row says enabled (U13 is the standing exception). Human enables checks (+ sets cadence) in `SETUP.md` or anytime after. Orchestrator may propose new checks, retire stale, tune budgets — always as PR to this file. Human merges.
 
 ## Lifecycle rules
 

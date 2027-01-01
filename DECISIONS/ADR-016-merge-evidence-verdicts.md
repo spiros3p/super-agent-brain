@@ -1,6 +1,6 @@
 # ADR-016 - Merge-evidence verdicts: unverified rows, evidence class, latest-row revocation
 
-**Status**: accepted
+**Status**: accepted (amended)
 **Date**: 2026-12-29
 **Related**: ADR-005 (reviewer diversity), ADR-009, port guide `IDEAS/raw/2026-12-29-glm5.3-sabo-port-guide-consolidated.md §1.2`, `epics/deerflow-port/PLAN.md` S1 (IDEA-095)
 
