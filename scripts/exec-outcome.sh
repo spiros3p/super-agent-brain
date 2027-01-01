@@ -200,7 +200,7 @@ _c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail;
     fi
   fi
 }
-run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim, approval never re-consumed); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
+run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
   local _vc="" _slug="" _top="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg="" _vto_sec="" _raw=""
   _top="$(git -C "$REAL_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$REAL_DIR")"
   if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
