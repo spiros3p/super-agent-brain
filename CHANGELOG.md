@@ -4,6 +4,12 @@ All notable changes to this repo recorded here. Format: [Keep a Changelog](https
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
 
+## [1.0.1] - 2027-01-02
+
+### Fixed
+
+- GLM whole-epic review follow-ups: `check-model-routing.sh` now also mirrors `sabo.toml [lanes]` against lane files (missing toml = WARN, mismatch = FAIL) with ROUTING/ORCHESTRATOR doctrine notes; doctor timeout tier re-keyed off the dead `EXEC_TIMEOUT_SEC` key and `pgrep` dropped to WARN; runner `tree_digest` hashes untracked file contents again (bash parity, symlink-safe, size-capped); `sabo` shim accepts the documented leading `--config <path>` form; worker prunes finished threads each poll and runs session GC hourly. [1.0.0] entry wording corrected (46 parity scenarios; quota timeouts described without the deleted pump).
+
 ## [1.0.0] - 2027-01-01
 
 ### Added
