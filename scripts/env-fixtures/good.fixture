@@ -1,4 +1,4 @@
-# shared env-lib fixture (good): asserted by env-lib.test.sh + ticket-lib.test.sh
+# shared env fixture (good): asserted by ticket-lib.test.sh
 
 PLAIN=plain-value
 export EXPORTED=exported-value

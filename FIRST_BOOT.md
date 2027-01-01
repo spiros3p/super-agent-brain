@@ -29,7 +29,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 - Verify orchestrator model config in `dsh/models/orchestrator.yml` (or configured orchestrator harness config).
 - Verify executor credentials exist (e.g. `jq 'keys' ~/.local/share/opencode/auth.json` without printing secret values).
 - Smoke-test executor once:
-  `scripts/opencode-exec.sh --lane smoke --ticket boot-smoke --dir "$PWD" --task-class unknown -- "Reply with exactly: OK"`. Must print `OK`. Clean up `.opencode-exec/boot-smoke/` and branch `opencode/boot-smoke` afterwards.
+  via the runner: `sabo init`, `sabo add "$PWD"`, `sabo run <repo> "Reply with exactly: OK"`, `sabo worker --once`, then `sabo log <id>` must show the reply. Clean up the task branch afterwards.
 - Verify `gh auth status` succeeds. If unauthenticated, STOP and ask human to run `gh auth login` themselves — never ask for or paste token.
 
 ### 2.3 Quota and routing health
@@ -39,7 +39,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 
 ### 2.4 Schedule (optional)
 
-- Check `crontab -l` (if cron used) for `scripts/queue-pump.sh` entries.
+- Check the worker is running (`sabo worker` foreground / container entrypoint); no cron pump since wave-3.
 
 ### 2.5 Operational state
 
@@ -59,7 +59,7 @@ Confirm in one line: "Boot: <orchestrator-harness> orchestrator; <executor-harne
 
 ## STEP 6 - Propose the first supervised task
 
-- Propose one small, low-risk first task (e.g. docs sync or dependency patch check) to validate brief -> `dispatch-guard.sh` -> executor -> `review` lane -> PR loop end to end. Wait for explicit approval before dispatching.
+- Propose one small, low-risk first task (e.g. docs sync or dependency patch check) to validate brief -> `sabo run` -> worker -> verify/review -> PR loop end to end. Wait for explicit approval before dispatching.
 
 ## CONSTRAINTS
 

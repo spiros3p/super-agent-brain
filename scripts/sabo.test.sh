@@ -73,25 +73,25 @@ else
   fail=$((fail+1)); printf 'FAIL %s\n' "doctor-json-parses"
 fi
 
-# init passthrough: one git child in a tmp fixture, --dry-run plan markers.
+# init (sabo.py): one git child; writes sabo.toml + state DB; re-init refuses.
 FIX="$TMP/ws"
 mkdir -p "$FIX/svc"
 git init -q "$FIX/svc"
-printf '{}\n' >"$FIX/svc/package.json"
+printf '{"scripts":{"test":"x"}}\n' >"$FIX/svc/package.json"
 rc=0
-bash "$SABO" init --dir "$FIX" --dry-run >"$TMP/init.out" 2>"$TMP/init.err" || rc=$?
+bash "$SABO" init --dir "$FIX" >"$TMP/init.out" 2>"$TMP/init.err" || rc=$?
 check init-exit "$rc" "0"
-assert_present init-plan-child "svc" "$TMP/init.out"
-assert_present init-plan-conf "workspace.conf" "$TMP/init.out"
-assert_present init-plan-dryrun "Dry run" "$TMP/init.out"
-
-# init --non-interactive (productize review fix1): PLAN/README promise the
-# flag; exits 0 with the dry-run plan (documented no-op in init.sh).
+assert_present init-wrote-toml "sabo.toml" "$TMP/init.out"
+assert_present init-child "svc" "$TMP/init.out"
+if [ -f "$FIX/sabo.toml" ] && [ -f "$FIX/.sabo/state.db" ]; then pass=$((pass+1)); printf 'ok   %s\n' "init-files"; else fail=$((fail+1)); printf 'FAIL %s\n' "init-files"; fi
+assert_present init-verify-detect "npm test" "$FIX/sabo.toml"
 rc=0
-bash "$SABO" init --non-interactive --dir "$FIX" --dry-run >"$TMP/init-ni.out" 2>"$TMP/init-ni.err" || rc=$?
-check init-noninteractive-exit "$rc" "0"
-assert_present init-noninteractive-plan "workspace.conf" "$TMP/init-ni.out"
-assert_present init-noninteractive-dryrun "Dry run" "$TMP/init-ni.out"
+bash "$SABO" init --dir "$FIX" >"$TMP/init2.out" 2>"$TMP/init2.err" || rc=$?
+check init-reinit-refused "$rc" "1"
+assert_present init-refuse-msg "refusing to overwrite" "$TMP/init2.err"
+rc=0
+bash "$SABO" init --dir "$FIX" --force --non-interactive >"$TMP/init3.out" 2>"$TMP/init3.err" || rc=$?
+check init-force-exit "$rc" "0"
 
 # symlink: ROOT resolution through a ~/bin-style symlink in a tmp bin dir.
 mkdir -p "$TMP/bin"

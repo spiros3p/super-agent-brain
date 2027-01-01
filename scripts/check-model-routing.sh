@@ -9,8 +9,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=conf-lib.sh
 . "$SCRIPT_DIR/conf-lib.sh"
-# shellcheck disable=SC1091
-. "$SCRIPT_DIR/dispatch-rules.sh"
 cd "$(dirname "$0")/.."
 
 bad=0
@@ -26,7 +24,7 @@ command -v rg >/dev/null 2>&1 || {
 
 # routing.json is the single routing home: missing/malformed fails closed
 # here (runtime getters return empty; the checker gate must not pass).
-# See dispatch-rules.sh routing section.
+# See conf-lib.sh routing section.
 if ! dr_routing_config_ok; then
   err "routing.json: missing or malformed at $(dr_routing_config_path) (single routing home required)"
 fi
@@ -56,7 +54,7 @@ fi
 
 CUSTOM_PROVIDERS="${ALLOWED_PROVIDERS:-$(custom_providers "$PWD")}"
 # Provider allowlist + free-smoke exception come from routing.json
-# (dispatch-rules.sh cached getters; empty when config is missing).
+# (conf-lib.sh cached getters; empty when config is missing).
 provider_allowed() {
   local p="$1" _allowed
   for _allowed in $(dr_routing_allowed_providers); do

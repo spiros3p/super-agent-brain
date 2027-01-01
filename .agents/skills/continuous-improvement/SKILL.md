@@ -33,7 +33,7 @@ arsenal.
    finding, or fresh `run-tests.sh`
    output), contrast-or-defer (what differed, or defer as unproven).
    `dispatch-log.tsv` is dispatch metadata, not outcome evidence;
-   `.opencode-exec/runs/<queue_slug(repo)>__<ticket>` state is ephemeral/gitignored, not a ledger.
+   Runner state (`.sabo/`) is ephemeral/gitignored, not a ledger.
    No contrast evidence -> defer; v1 spends no extra probe dispatches.
 4. **Adopt lessons**: lesson candidates noted in PR/review/ticket text at
    merge become rows in `LESSONS.md` in this run's brain-updates PR

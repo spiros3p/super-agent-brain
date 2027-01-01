@@ -21,7 +21,6 @@ reset() {
   cp "$HERE/check-model-routing.sh" "$TMP/scripts/check-model-routing.sh"
   cp "$HERE/generate-routing-table.sh" "$TMP/scripts/generate-routing-table.sh"
   cp "$HERE/conf-lib.sh" "$TMP/scripts/conf-lib.sh"
-  cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
   rm -f "$TMP/scripts/workspace.conf"
 }
 reset
@@ -285,8 +284,8 @@ jq '.allowed_providers = "opencode-go"' "$TMP/routing.json" >"$TMP/rc.json"
 mv "$TMP/rc.json" "$TMP/routing.json"
 expect_fail "routing-json-string-providers" "routing.json" "missing or malformed"
 # No fallback literals may remain in the lib (routing.json is the only home).
-if grep -q '_DR_FB_' "$TMP/scripts/dispatch-rules.sh"; then
-  echo "NOT OK: no-fallback-literals (_DR_FB_ present in dispatch-rules.sh)"; FAIL_COUNT=$((FAIL_COUNT+1))
+if grep -q '_DR_FB_' "$TMP/scripts/conf-lib.sh"; then
+  echo "NOT OK: no-fallback-literals (_DR_FB_ present in conf-lib.sh)"; FAIL_COUNT=$((FAIL_COUNT+1))
 else
   echo "ok: no-fallback-literals"; PASS=$((PASS+1))
 fi
@@ -333,9 +332,9 @@ for t in python3 dirname; do ln -s "$(command -v "$t")" "$NOPY/$t"; done
 _schema_rc() { # <cfg> <jq|python>
   local cfg="$1" mode="$2" rc=0
   if [ "$mode" = "jq" ]; then
-    ROUTING_JSON="$cfg" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+    ROUTING_JSON="$cfg" bash -c '. "$1/conf-lib.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
   else
-    ROUTING_JSON="$cfg" PATH="$NOPY" "$(command -v bash)" -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
+    ROUTING_JSON="$cfg" PATH="$NOPY" "$(command -v bash)" -c '. "$1/conf-lib.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || rc=$?
   fi
   printf '%s' "$rc"
 }
@@ -356,13 +355,12 @@ reset
 sed -i 's#| Build | opencode `build` | `opencode-go/muse-ember-1.1` high |#| Build | opencode `build` | `opencode-go/muse-spark-1.3-contributor` high |#' "$TMP/ROUTING.md"
 expect_fail "generated-table-drift" "routing table drift" "first difference"
 
-# 19. lib-level: getters follow routing.json (ROUTING_JSON seam); pr-create /
-# opencode-exec resolution flows through these getters.
+# 19. lib-level: getters follow routing.json (ROUTING_JSON seam) via conf-lib.sh.
 jq '.orchestrator.model = "alt-model" | .flagship_models = ["alt-flagship"]' "$ROOT/routing.json" >"$TMP/alt-routing.json"
-_alt_model="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
-_alt_flag="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/Alt-Flagship-X"' _ "$TMP/scripts" 2>/dev/null)"
+_alt_model="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/conf-lib.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_alt_flag="$(ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/conf-lib.sh"; dr_needs_reason build "opencode-go/Alt-Flagship-X"' _ "$TMP/scripts" 2>/dev/null)"
 _alt_ok=0
-ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null && _alt_ok=1
+ROUTING_JSON="$TMP/alt-routing.json" bash -c '. "$1/conf-lib.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null && _alt_ok=1
 if [ "$_alt_model" = "opencode-go/alt-model" ] && [ "$_alt_flag" = "1" ] && [ "$_alt_ok" = "1" ]; then
   echo "ok: routing-getters-follow-config"; PASS=$((PASS+1))
 else
@@ -372,12 +370,12 @@ fi
 # 19b. lib-level missing config (no fallback): getters return empty,
 # dr_needs_reason with an empty flagship list triggers only for architect
 # lanes (documented tradeoff), config_ok reports failure (checker gate).
-_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
-_fb_smoke="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_smoke_model' _ "$TMP/scripts" 2>/dev/null)"
-_fb_flag="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason build "opencode-go/gemini-4-argon"' _ "$TMP/scripts" 2>/dev/null)"
-_fb_arch="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_needs_reason architect "opencode-go/kimi-k3.2-flash"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_out="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/conf-lib.sh"; dr_routing_orchestrator_model' _ "$TMP/scripts" 2>/dev/null)"
+_fb_smoke="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/conf-lib.sh"; dr_routing_smoke_model' _ "$TMP/scripts" 2>/dev/null)"
+_fb_flag="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/conf-lib.sh"; dr_needs_reason build "opencode-go/gemini-4-argon"' _ "$TMP/scripts" 2>/dev/null)"
+_fb_arch="$(ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/conf-lib.sh"; dr_needs_reason architect "opencode-go/kimi-k3.2-flash"' _ "$TMP/scripts" 2>/dev/null)"
 _fb_ok=1
-ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/dispatch-rules.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || _fb_ok=0
+ROUTING_JSON="$TMP/does-not-exist.json" bash -c '. "$1/conf-lib.sh"; dr_routing_config_ok' _ "$TMP/scripts" 2>/dev/null || _fb_ok=0
 if [ -z "$_fb_out" ] && [ -z "$_fb_smoke" ] && [ "$_fb_flag" = "0" ] && [ "$_fb_arch" = "1" ] && [ "$_fb_ok" = "0" ]; then
   echo "ok: routing-missing-config-empty"; PASS=$((PASS+1))
 else

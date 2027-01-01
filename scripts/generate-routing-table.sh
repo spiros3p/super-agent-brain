@@ -71,7 +71,7 @@ def yml_field(path, key):
 
 # Single resolution rule: ROUTING_JSON env overrides the config path,
 # else routing.json at the repo root (this script cd's there above) —
-# same rule as dispatch-rules.sh dr_routing_config_path.
+# same rule as conf-lib.sh dr_routing_config_path.
 ROUTING_PATH = os.environ.get("ROUTING_JSON") or "routing.json"
 cfg = load_json(ROUTING_PATH)
 try:

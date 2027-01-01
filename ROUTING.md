@@ -10,9 +10,9 @@
   - Default loop model: `opencode-go/deepseek-v4.1-flash` (`reasoningEffort: high`).
   - Fallback loop model: `nvidia/minimaxai/minimax-m3.1-flash` (`reasoningEffort: high`) via `scripts/dsh-orchestrator.sh --fallback` (patch `dsh/models/orchestrator-fallback.yml`); then queue.
   - Headless read-only digest: `dsh --profile headless` via `dsh/models/digest.yml`.
-- **Executor seat (default: `opencode`)** - invoked via `scripts/opencode-exec.sh`. Each routing rung uses JSON lane file in `opencode/models/<lane>.json`.
+- **Executor seat (default: `opencode`)** - invoked via the sabo runner (`scripts/sabo.py`; models in `sabo.toml` `[lanes]`, mirrored from JSON lane files in `opencode/models/<lane>.json`).
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
-  - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `opencode-exec.sh` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question + webfetch/websearch allowed, so reviewers navigate via the brief's diff/file list; post-run HEAD/content-digest integrity check (tracked diff + untracked contents) fails a plan run that changed the checkout; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
+  - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `scripts/sabo.py` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question allowed (review: web denied too), so reviewers navigate via the diff/file list in the prompt; post-run tree-digest integrity check (porcelain + tracked-diff hash) marks a plan run that changed the checkout `unverified`; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
   - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both local-only.
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
@@ -85,10 +85,10 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
   - `architecture|planning` -> try `build` / `decisions` first; escalate to `architect` / `planning` only with `--flagship-reason "<named build blocker>"`
   - `unknown` -> cheapest fit, default `build`
 - Designer and tester: editing roles — designer writes only design blueprints/tokens/mockup notes under repo designer paths, zero code/HTML; tester only role creates/edits/deletes tests, test config, fixtures, snapshots. Both gated by committed `.opencode-scope.json` (designer/tester PRs fail closed without it) and `- Role:` PR footer line. Pipeline: build -> tester -> review -> merge.
-- Preflight every dispatch with `scripts/dispatch-guard.sh`.
+- Preflight every dispatch per `ORCHESTRATOR.md` §Mandatory dispatch preflight (lane/scope/quota check by orchestrator; no script guard since wave-3).
 - **Architect** always requires `--architect-reason/--flagship-reason` naming blocker normal build cannot solve (regardless which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — supplied reason never launders routine work into flagship run.
 - **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), needs no reason flag. If resolves to `gemini-4-argon`, gemini reason guard applies.
-- **Concurrency** (`DECISIONS/ADR-015-local-only-execution.md`): no global cap; max 1 active task per repo, parallel across repos; pump singleton + batch barrier; zero worktrees.
+- **Concurrency** (`DECISIONS/ADR-015-local-only-execution.md`): no global cap; max 1 active task per repo (per-repo lock in runner), parallel across repos; busy repo = task waits `queued`; zero worktrees.
 
 ## Effort notation
 
@@ -109,5 +109,5 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
 - Rolling windows: 5-hour, weekly, monthly. Warn at 80% (exit 2), critical at 95% (exit 3).
 - Default endpoints subscription/free only (OpenCode Go Plus, free OpenCode Zen, NVIDIA NIM free); never pay-as-you-go unless owner explicitly enables here.
 - Snapshot cache: `scripts/quota-meter.sh --snapshot <path>` writes `${QUOTA_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/quota-snapshot.tsv}` (atomic TSV). Refresh when stale (default max age 3600s, `QUOTA_SNAPSHOT_MAX_AGE_SEC`).
-- `dispatch-guard.sh` reads the snapshot only (never fetches): warn 80 (`QUOTA_WARN`) = flagship demote-or-fail / standard warn; crit 95 (`QUOTA_CRIT`) = nvidia-only; stale/missing = fail-closed flagship, warn standard. Refusals append `quota-switch.tsv` beside the snapshot.
+- Orchestrator reads the snapshot before flagship/upgraded dispatches (warn 80 = demote-or-wait; crit 95 = wait; stale/missing = refresh via `quota-meter.sh --snapshot` or wait). Runner itself never fetches quota (no network under any lock).
 - Minimum classic set is `{repo}` (+`workflow` only for `.github/workflows` pushes); `admin*`/`*org*`/`delete_repo` scopes FAIL; fine-grained/App tokens (no `X-OAuth-Scopes` header) WARN unverifiable.

@@ -48,9 +48,9 @@ _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
-    """Parse an env file as data (mirror of scripts/env-lib.sh load_env_file).
+    """Parse an env file as data.
 
-    Canonical rules (see env-lib.sh header): skip blank/leading-space and
+    Canonical rules: skip blank/leading-space and
     comment lines; strip one optional "export " prefix; key must match
     ^[A-Za-z_][A-Za-z0-9_]*$; split at the first '=' only; strip one
     trailing CR; strip one matching outer quote layer iff first+last chars
@@ -58,11 +58,11 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     or a backtick (literal dollars and ${...} text pass unexpanded).
     Lines split on LF only (a lone CR is data, not a separator); the
     last occurrence of a duplicate key in the file wins.
-    Environ precedence (intentional divergence from env-lib.sh, pinned
+    Environ precedence (pinned
     by ticket-lib tests): this parser returns the file's last-wins dict,
     but _load_file applies it via setdefault, so a pre-existing environ
     value wins over the file. Shell loaders instead let the file win
-    (gh-agent.env must override the harness env).
+    (the operator env file must override the harness env).
     Raises ValueError naming line number + key only, never the value.
     Caller decides whether a missing file is ok (see _load_file).
     """

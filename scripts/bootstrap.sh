@@ -36,9 +36,9 @@ else
   echo "doctor.sh not present yet (skipping doctor)"
 fi
 
-if [[ -x "$HERE/scripts/init.sh" ]]; then
-  echo "init.sh plan (dry-run, informational):"
-  "$HERE/scripts/init.sh" --dir "$HERE" --dry-run || echo "WARN: init.sh dry-run failed (continuing)"
+if [[ -x "$HERE/scripts/sabo" ]]; then
+  echo "sabo init plan (dry-run, informational):"
+  "$HERE/scripts/sabo" init --dir "$HERE" --dry-run || echo "WARN: sabo init dry-run failed (continuing)"
 fi
 
 echo "Next steps:"

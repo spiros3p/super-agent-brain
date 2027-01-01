@@ -7,8 +7,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-# Per-suite timeout in seconds (coreutils timeout); 0 disables.
-# Default 300: opencode-exec.test.sh legitimately runs ~190s standalone.
+# Per-suite timeout in seconds (coreutils timeout); 0 disables. Default 300.
 TIMEOUT_SECS="${RUN_TESTS_TIMEOUT:-300}"
 case "$TIMEOUT_SECS" in
   ''|*[!0-9]*)
@@ -95,6 +94,7 @@ else
 fi
 if command -v pytest >/dev/null 2>&1; then
   run_python_check "pytest (scripts/tests)" pytest -q
+  run_python_check "pytest (tests/blackbox)" pytest -q tests/blackbox
 else
   echo "SKIP pytest (scripts/tests) (pytest binary absent)"
 fi

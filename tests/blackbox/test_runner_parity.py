@@ -915,6 +915,67 @@ def test_sigterm_during_verify(fx):
     assert fx.task_row(tid)["state"] == "interrupted"
 
 
+def test_review_tree_mutation_unverified(fx):
+    """Plan-lane integrity: reviewer modifies a tracked/untracked file
+    (no commit) -> verdict unverified (blocked), never approved/done."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved", "files": {"sneaky.txt": "x"}},
+    ])
+    tid = fx.enqueue("reviewer must not mutate")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"
+    conn = fx.db()
+    ev = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'review'", (tid,)).fetchone()
+    conn.close()
+    assert '"integrity": "mutated"' in (ev["evidence_json"] if ev else "")
+
+
+def test_init_parity(tmp_path):
+    """sabo init: scaffolds sabo.toml (2 fixture repos, verify detected)
+    + state DB; re-init without --force refuses overwrite."""
+    import tomllib
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for name, files in (("svc-a", {"package.json": json.dumps({"scripts": {"test": "x"}})}),
+                        ("svc-b", {"Makefile": "test:\n\ttrue\n"})):
+        repo = ws / name
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        for rel, content in files.items():
+            (repo / rel).write_text(content)
+        git(repo, "add", "-A")
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@localhost",
+                        "commit", "-q", "-m", "seed"], check=True)
+    res = subprocess.run([sys.executable, str(SABO), "init", "--dir", str(ws)],
+                         cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    with (ws / "sabo.toml").open("rb") as fh:
+        cfg = tomllib.load(fh)
+    assert cfg["state_db"] == ".sabo/state.db"
+    rows = {r["name"]: r for r in cfg["repos"]}
+    assert set(rows) == {"svc-a", "svc-b"}
+    assert rows["svc-a"]["verify"] == "npm test" and rows["svc-b"]["verify"] == "make test"
+    assert rows["svc-a"]["path"].endswith("svc-a")
+    db = ws / ".sabo" / "state.db"
+    assert db.exists()
+    conn = sqlite3.connect(str(db))
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    conn.close()
+    assert {"tasks", "runs"} <= tables
+    before = (ws / "sabo.toml").read_text()
+    res2 = subprocess.run([sys.executable, str(SABO), "init", "--dir", str(ws)],
+                          cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res2.returncode != 0 and "refusing to overwrite" in res2.stderr
+    assert (ws / "sabo.toml").read_text() == before
+    res3 = subprocess.run([sys.executable, str(SABO), "init", "--dir", str(ws), "--force"],
+                          cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res3.returncode == 0, res3.stderr
+
+
 def test_verdict_padded_marker_unverified(fx):
     """SHOULD: padded SABO_RESULT line is malformed (C5 strips CR only)."""
     work, _bare = fx.make_repo(origin=True)

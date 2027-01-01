@@ -1,20 +1,13 @@
 #!/usr/bin/env python3
-"""sabo - Python+SQLite runner (v1 step 9a).
-
-Stdlib only. CLI: add / run / status / log / retry / worker. Mirrors Bash
-steps 2/3/7 (attach order, C2 rescue, verify gate, C4 review-repair, E4
-fallback, PF5 local-only, guarded scan/commit/push/PR) behind one SQLite
-state file + one sabo.toml. Config: state_db, [[repos]] name/path/verify,
-[lanes] models + opencode_bin/gh_bin/gitleaks_bin, [worker] poll_seconds
-(5), run_timeout_seconds (3600), verify_timeout_seconds (900), notify_url.
-No env-var seams (F23). Spawn mirrors build_spawn_args (--session/--auto,
-plan/review deny OPENCODE_CONFIG_CONTENT). Finalize cleanup on all paths.
-Verdict = last non-empty line only (padding-strict); diffs from merge-base.
-
-States: queued -> running -> verifying -> reviewing -> pushing -> done.
-Terminal: failed, unverified (never done), pushed_no_pr (NOT done),
-interrupted (worker-startup recovery; retry re-queues). Local-only
-repos end done + local_only=1 (PF5), the only done-without-PR path.
+"""sabo - Python+SQLite runner (v1 steps 9a/9b). Stdlib only.
+CLI: init / add / run / status / log / retry / worker. One sabo.toml
+(state_db, [[repos]], [lanes], [worker]) + one SQLite state file.
+No env-var seams (F23). Spawn mirrors build_spawn_args (--session/--auto;
+plan/review deny OPENCODE_CONFIG_CONTENT). Verdict = last non-empty line
+only (padding-strict); diffs from merge-base; finalize cleanup all paths.
+States: queued->running->verifying->reviewing->pushing->done; terminal
+failed/unverified(never done)/pushed_no_pr/interrupted. Local-only repos
+end done+local_only=1 (PF5), the only done-without-PR path.
 """
 
 import fcntl
@@ -47,18 +40,13 @@ PROVIDER_RE = re.compile(
 )
 JUNK_SEGMENTS = {"node_modules", "__pycache__", ".ds_store"}
 DIFF_CAP_BYTES = 61440
-# Lane env injection ported verbatim from exec-spawn.sh _plan_cfg (S7):
-# plan lanes deny shell/edit/grep + env reads but keep web tools;
-# review lanes additionally deny webfetch/websearch.
 PLAN_CFG = ('{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny",'
             '"*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow",'
             '"question":"allow","webfetch":"allow","websearch":"allow","shell":"deny","edit":"deny"}}}}')
 REVIEW_CFG = ('{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny",'
               '"*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow",'
               '"question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}')
-# Worker stop (SHOULD 8): SIGINT/SIGTERM handler sets _STOP; spawn slices
-# and the poll loop poll it (launches stop, child groups terminated).
-_STOP = threading.Event()
+_STOP = threading.Event()  # SIGINT/SIGTERM stop flag (spawn slices + poll loop)
 _ACTIVE_PROCS = {}
 _ACTIVE_LOCK = threading.Lock()
 SCHEMA = """
@@ -131,7 +119,6 @@ def load_config(path):
             if key in raw.get("worker", {}):
                 cfg["worker"][key] = raw["worker"][key]
         cfg["repos"] = [r for r in raw.get("repos", []) if isinstance(r, dict)]
-    # Neutralize empty passthrough keys back to real binary defaults.
     defaults = {"opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"}
     for key in defaults:
         val = cfg["lanes"].get(key) or cfg.get(key) or ""
@@ -318,10 +305,7 @@ def kill_tagged_leftovers(tag):
 
 
 def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, lane_kind="build"):
-    """Mirror build_spawn_args: run --standalone --agent <a> -m <m> --auto
-    --session <id> <prompt> (v2 rejects --session-id). stderr separate;
-    GH_TOKEN stripped; SABO_RUN_ID tagged. Plan/review lanes get the
-    OPENCODE_CONFIG_CONTENT deny cfg; build lanes strip inherited cfg."""
+    """opencode run --standalone --agent <a> -m <m> --auto --session <id> <prompt>; GH_TOKEN stripped, SABO_RUN_ID tagged."""
     argv = [cfg["lanes"]["opencode_bin"], "run", "--standalone"]
     if agent:
         argv += ["--agent", agent]
@@ -397,6 +381,14 @@ def _kill_proc_group(proc, rc):
     return rc, out, err
 
 
+def tree_digest(repo):
+    # Fidelity limit vs bash plan_snapshot_digest: porcelain + tracked-diff hash only (bash also hashed untracked contents; appends to pre-existing untracked files are a blind spot here).
+    h = hashlib.sha256(git_out(repo, "rev-parse", "HEAD").encode())
+    h.update(git(repo, "diff", "--binary", "HEAD").stdout.encode(errors="replace"))
+    h.update(git(repo, "status", "--porcelain").stdout.encode(errors="replace"))
+    return h.hexdigest()
+
+
 def provider_match(stderr_text):
     tail = "\n".join((stderr_text or "").splitlines()[-50:])
     return bool(PROVIDER_RE.search(tail))
@@ -409,11 +401,7 @@ def resolve_gitleaks(cfg):
     return shutil.which(val)
 
 
-# --- Scanner parity with scripts/scripted-commit.sh (SHOULD 5) -----------
-# Faithful port: segment matchers (lowercased; pub/example carve-outs),
-# -z R/C destination gating (D ungated), junk on NEW paths only.
-# Unsupported subset: warn-only COMMIT_MAX_* guards (v1 step 2); resumed
-# ranges get the gitleaks-only range scan at push (scripted_push_range).
+# Scanner: segment matchers (pub/example carve-outs), -z R/C gating (D ungated), junk on NEW paths only.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbe4904"
 
 
@@ -481,9 +469,7 @@ def check_staged_paths(repo):
 
 
 def resolve_scan_base(repo, branch):
-    """Bash scan-base resolution order (recorded origin/<rec> or <rec>,
-    then @{upstream}, then origin/<branch>, then origin/HEAD, else the
-    empty tree). Returns a ref string usable with git show/diff."""
+    """Scan-base order: recorded origin/<rec> or <rec>, @{upstream}, origin/<branch>, origin/HEAD, else empty tree."""
     recorded = git_out(repo, "config", "--get", f"branch.{branch}.opencodeBase")
     if recorded:
         if has_ref(repo, f"refs/remotes/origin/{recorded}"):
@@ -502,8 +488,7 @@ def resolve_scan_base(repo, branch):
 
 
 def brief_secrets_scan(cfg, repo, branch, diff_u0):
-    """Scanner 1: per-file hunk-aware added lines via checker
-    --exceptions <base-ref copy> --label <path>."""
+    """Scanner 1: per-file hunk-aware added lines via checker --exceptions/--label."""
     checker = Path(__file__).resolve().parent / "check-brief-secrets.sh"
     if not checker.exists():
         raise Fail(f"missing sibling credential checker: {checker}")
@@ -541,8 +526,7 @@ def brief_secrets_scan(cfg, repo, branch, diff_u0):
 
 
 def gitleaks_detect_scan(cfg, diff_text, label):
-    """Scanner 2 (staged): REQUIRED gitleaks detect on the diff text with
-    version-defensive flags probed from `gitleaks detect --help`."""
+    """Scanner 2: REQUIRED gitleaks detect on diff text (flags probed from --help)."""
     gl = resolve_gitleaks(cfg)
     if not gl:
         raise Fail(f"credential scan blocked ({label}): gitleaks not on PATH; scanner required "
@@ -564,9 +548,7 @@ def gitleaks_detect_scan(cfg, diff_text, label):
 
 
 def gitleaks_range_scan(cfg, repo, branch):
-    """Pre-push range scan, gitleaks only (bash): `gitleaks git
-    --log-opts=<base>..HEAD` when help advertises it, else detect on the
-    range diff. Empty range skips."""
+    """Pre-push range scan, gitleaks only; empty range skips."""
     base = resolve_scan_base(repo, branch)
     rng = f"{base}..HEAD"
     if not git_out(repo, "rev-list", "-n", "1", rng):
@@ -591,8 +573,7 @@ def scan_staged(cfg, repo, branch, staged_text, staged_u0):
 
 
 def commit_local(cfg, repo, branch, ticket, message, empty_at, platform=False):
-    """Guarded stage/scan/commit (no push). Returns HEAD sha; empty patch
-    means HEAD == empty_at (merge-base of the branch point)."""
+    """Guarded stage/scan/commit (no push); empty patch means HEAD == empty_at."""
     git(repo, "add", "-A", check=True)
     if platform:
         git(repo, "reset", "-q", "--", "ATTENTION.md", "RISK-LOG.md")
@@ -614,8 +595,7 @@ def commit_local(cfg, repo, branch, ticket, message, empty_at, platform=False):
 
 
 def c2_precheck(repo, branch, pre_head):
-    """Agent-committed work on the ticket branch: reset --soft to pre-spawn
-    HEAD so the normal scan/commit path owns it. Stranded/diverged fails."""
+    """Agent-committed work: reset --soft to pre-spawn HEAD; stranded/diverged fails."""
     cur_branch = git_out(repo, "branch", "--show-current")
     cur_head = git_out(repo, "rev-parse", "HEAD")
     if not pre_head or not cur_head or cur_head == pre_head:
@@ -628,11 +608,7 @@ def c2_precheck(repo, branch, pre_head):
 
 
 def attach_branch(repo, branch, platform=False):
-    """local -> origin -> base order; divergence stops pre-spawn.
-    Returns (base_name, base_sha, pre_head, has_origin, merge_base_sha);
-    merge_base_sha = git merge-base <resolved base ref> HEAD at attach
-    (the recorded-base branch point used for review/push diffs, so a
-    base that advanced after branching never leaks into the diff)."""
+    """local -> origin -> base; divergence stops pre-spawn. Returns (base_name, base_sha, pre_head, has_origin, merge_base_sha at attach)."""
     has_origin = git(repo, "remote", "get-url", "origin").returncode == 0
     recorded = git_out(repo, "config", "--get", f"branch.{branch}.opencodeBase")
     if has_origin:
@@ -717,8 +693,7 @@ def notify(cfg, task_row, state):
 
 
 def gc_sessions(state_dir):
-    """Session GC: delete per-session dirs under <state>/sessions older
-    than 7 days by newest-entry mtime. Best-effort, startup only."""
+    """Session GC: delete <state>/sessions dirs older than 7 days (startup)."""
     root = state_dir / "sessions"
     if not root.is_dir():
         return
@@ -737,8 +712,7 @@ def gc_sessions(state_dir):
 
 
 def recover_interrupted(conn):
-    """F18: active tasks with dead/absent/own pid -> interrupted (never
-    auto-resumed; completed tasks untouched)."""
+    """F18: active tasks with dead/absent/own pid -> interrupted."""
     marks = ",".join("?" for _ in ACTIVE_STATES)
     rows = conn.execute(f"SELECT id, pid FROM tasks WHERE state IN ({marks})", ACTIVE_STATES).fetchall()
     for row in rows:
@@ -777,7 +751,6 @@ class Executor:
         self.is_platform = self.repo.resolve() == self.config_dir
         self.run_timeout = int(cfg["worker"].get("run_timeout_seconds") or 0)
         self.verify_timeout = int(cfg["worker"].get("verify_timeout_seconds") or 900)
-        # finalize-cleanup state (set as the pipeline progresses)
         self.start_branch = ""
         self.base_name = ""
         self.merge_base_sha = ""
@@ -785,7 +758,6 @@ class Executor:
         self.spawned = False
         self.review_round = 0
 
-    # -- spawn helpers -------------------------------------------------
     def spawn(self, lane_label, model, agent, prompt):
         lane_kind = "review" if lane_label.startswith("review") else "build"
         session_id = self.session_id
@@ -807,7 +779,6 @@ class Executor:
     def spawn_build(self, model, prompt, lane_label="build"):
         return self.spawn(lane_label, model, "build", prompt)
 
-    # -- verify gate ---------------------------------------------------
     def run_verify(self, verify_cmd, pre_head):
         """Returns pass|fail|none. Fail -> same-session repair, max 2 turns."""
         if not verify_cmd:
@@ -834,11 +805,8 @@ class Executor:
                 return "fail"
             c2_precheck(self.repo, self.branch, pre_head)
 
-    # -- review ----------------------------------------------------------
     def review_once(self, merge_base_sha):
-        """C5 wrapper-bound verdict: ONLY the last non-empty line counts
-        (trailing prose after the marker = malformed/unverified, bash
-        record_review_verdict parity). Diff is merge-base..head."""
+        """C5: ONLY last non-empty line counts (trailing prose = unverified); diff merge-base..head."""
         head_before = git_out(self.repo, "rev-parse", "HEAD")
         rng = f"{merge_base_sha}..{head_before}"
         diff = git(self.repo, "diff", rng).stdout if head_before else ""
@@ -851,7 +819,9 @@ class Executor:
                   f"Scope: {self.task['repo']}\nChanged files:\n{files}{trunc}\nDiff:\n{diff}\n"
                   "End with exactly one verdict line as the last non-empty line:\n"
                   "SABO_RESULT status=approved\nor\nSABO_RESULT status=rejected")
+        pre_digest = tree_digest(self.repo)
         rc, out, _err, run_id = self.spawn("review", self.cfg["lanes"].get("review", ""), "plan", prompt)
+        mutated = tree_digest(self.repo) != pre_digest
         last = ""
         for line in out.splitlines():
             if line.strip():  # selection only; compare below is padding-strict (C5 strips CR only)
@@ -862,16 +832,14 @@ class Executor:
         elif last == "SABO_RESULT status=rejected":
             verdict = "rejected"
         head_after = git_out(self.repo, "rev-parse", "HEAD")
-        if rc != 0 or head_after != head_before:
+        if rc != 0 or head_after != head_before or mutated:
             verdict = "unverified"
-        merge_evidence(self.conn, run_id, verdict=verdict, bound_head=head_before)
+        merge_evidence(self.conn, run_id, verdict=verdict, bound_head=head_before, integrity="mutated" if mutated else "ok")
         findings = "\n".join(l for l in out.splitlines() if not l.strip().startswith("SABO_"))
         return verdict, findings[-4000:]
 
-    # -- provider fallback ----------------------------------------------
     def try_provider_fallback(self, rc, stderr, pre_head):
-        """E4 once: provider signature on stderr + nonzero + no commits ->
-        stash partial work, apply it back guarded, spawn fallback model."""
+        """E4 once: provider signature + nonzero + no commits -> stash/apply guarded, spawn fallback."""
         model_fb = self.cfg["lanes"].get("build_fallback", "")
         if not model_fb or rc == 0 or not provider_match(stderr):
             return None
@@ -903,10 +871,8 @@ class Executor:
             raise Fail(f"provider fallback failed rc={rc2} for {self.ticket}")
         return rc2, out2, err2
 
-    # -- finalize cleanup (F04) -------------------------------------------
-    def finalize_cleanup(self):
-        """Finally cleanup (all paths): scan -> stash/patch/quarantine ->
-        restore starting/base branch, verify clean. Never raises."""
+    def finalize_cleanup(self):  # F04
+        """Finally cleanup: scan -> stash/patch/quarantine -> restore branch, verify clean. Never raises."""
         ev = {}
         run_id = None
         try:
@@ -1000,7 +966,6 @@ class Executor:
         else:
             ev["stash_failed"] = (res.stderr or "").strip()[:200]
 
-    # -- main pipeline -----------------------------------------------------
     def execute(self):
         tid = self.task["id"]  # already claimed queued->running by execute_task
         try:
@@ -1149,11 +1114,7 @@ def execute_task(cfg, config_path, db_path, task_id):
         task = dict(row)
         task["no_review"] = bool(row["no_review"])
         task["verify_cmd"] = verify_cmd
-        # verify cmd comes from the repo row in sabo.toml at execution time:
-        # task row only implicitly via repos; re-reading at execution keeps
-        # `sabo add --verify` edits effective. tasks.verify column holds
-        # pass/fail/none outcome, never the command.
-        # Claim BEFORE Executor construction: constructor failure then hits our own running row.
+        # Verify cmd re-read at execution; claim BEFORE Executor construction (constructor failure hits our row).
         if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid()):
             return
         ex = None
@@ -1172,9 +1133,7 @@ def execute_task(cfg, config_path, db_path, task_id):
         conn.close()
 
 
-# --------------------------------------------------------------------------
 # CLI commands
-# --------------------------------------------------------------------------
 
 def find_repo(cfg, name):
     for repo in cfg.get("repos", []):
@@ -1200,7 +1159,50 @@ def detect_verify(repo_path):
         for target in ("verify", "test"):
             if re.search(rf"^{target}\s*:", text, re.MULTILINE):
                 return f"make {target}"
+    pp = Path(repo_path) / "pyproject.toml"
+    if pp.exists() and "pytest" in pp.read_text(encoding="utf-8", errors="replace"):
+        return "python3 -m pytest -q"
     return ""
+
+
+def cmd_init(cfg, config_path, args):
+    ws, force, dry, given = None, False, False, False
+    i = 0
+    while i < len(args):
+        if args[i] == "--dir" and i + 1 < len(args):
+            ws, given, i = Path(args[i + 1]), True, i + 2
+        elif args[i] == "--force":
+            force, i = True, i + 1
+        elif args[i] == "--dry-run":
+            dry, i = True, i + 1
+        elif args[i] == "--non-interactive":
+            i += 1
+        else:
+            print(f"sabo init: unknown arg {args[i]}", file=sys.stderr); return 2
+    ws = (ws or Path.cwd()).resolve()
+    if not ws.is_dir():
+        print(f"sabo init: workspace dir not found: {ws}", file=sys.stderr); return 1
+    dest = ws / "sabo.toml" if given else Path(config_path)
+    if dest.resolve().parent != ws:
+        dest = ws / "sabo.toml"
+    if dest.exists() and not force and not dry:
+        print(f"sabo init: refusing to overwrite existing {dest} (use --force)", file=sys.stderr); return 1
+    repos = [{"name": c.name, "path": str(c.resolve()), "verify": detect_verify(c)}
+             for c in sorted(ws.iterdir()) if c.is_dir() and not c.name.startswith(".") and c.name not in (".sabo", "scripts") and (c / ".git").exists()]
+    print(f"Workspace: {ws}\nDetected service repos:")
+    for r in repos:
+        print(f"  {r['name']} verify={r['verify'] or '(none detected; set verify in sabo.toml)'}")
+    if not repos:
+        print("  (none)")
+    if dry:
+        print(f"Dry run: would write {dest} and create state DB; nothing written."); return 0
+    new = load_config(dest)
+    new.update(repos=repos, state_db=new.get("state_db") or ".sabo/state.db")
+    write_toml(dest, new)
+    connect(state_db_path(new, dest)).close()
+    print(f"wrote {dest}\ncreated state DB at {state_db_path(new, dest)}")
+    print("Next: set [lanes] models in sabo.toml, then `sabo add <repo>` / `sabo run <repo> \"<task>\"`; run `sabo doctor` if present.")
+    return 0
 
 
 def cmd_add(cfg, config_path, args):
@@ -1424,8 +1426,7 @@ def cmd_worker(cfg, config_path, args):
             _STOP.wait(poll)
     finally:
         if _STOP.is_set():
-            # Stop launches done; terminate active child groups, kill
-            # tagged orphans, bounded join, then restore handlers.
+            # Stop launches; terminate child groups, kill tagged orphans, bounded join.
             tags = []
             with _ACTIVE_LOCK:
                 procs = list(_ACTIVE_PROCS.values())
@@ -1446,9 +1447,10 @@ def cmd_worker(cfg, config_path, args):
     return rc
 
 
-USAGE = """sabo - Python runner (v1 step 9a)
+USAGE = """sabo - Python runner (v1 steps 9a/9b)
 
 Usage: sabo [--config sabo.toml] <subcommand> [args...]
+  init [--dir <workspace>] [--force] [--dry-run]
   add <git-url-or-path> [--verify "<cmd>"] [--name <name>]
   run <repo> "<task>" [--no-review]
   status
@@ -1475,6 +1477,8 @@ def main(argv=None):
         return 0 if rest else 2
     cmd, args = rest[0], rest[1:]
     cfg = load_config(config_path)
+    if cmd == "init":
+        return cmd_init(cfg, config_path, args)
     if cmd == "add":
         return cmd_add(cfg, config_path, args)
     if cmd == "run":
