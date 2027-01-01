@@ -15,15 +15,15 @@
 # branch opencode/<ticket>; the wrapper (opencode-exec.sh) fetches +
 # safe-attaches before exec. ensure-local runs ONCE before the drain loop
 # (failure exits 1 before anything spawns); per ready repo, in order:
-# repo-queue start, dispatch-guard re-run, orchestrator-jobs record
+# repo-queue start, dispatch-guard re-run
 # (best-effort, record-only: failure warns and the spawn continues), the
 # recorded dispatch (opencode-exec.sh with the stored brief), then
-# orchestrator-jobs clear + queue finish/block. stop-local runs ONCE
+# queue finish/block. stop-local runs ONCE
 # after the final barrier when >=1 ticket spawned (failure warns).
 # Fail closed at every step (guard/exec failure blocks the ticket;
 # ensure-local failure stops the pump exit 1). Post-run critics stop
 # exit-0 runs claiming done with no landed work.
-# A guard re-run quota (M1c) or token-scope (G4) refusal parks the ticket
+# A guard re-run quota (M1c) refusal parks the ticket
 # back to queued instead of blocking it, and this drain skips it thereafter
 # (see run_one).
 # The queue lock is held for mark
@@ -74,7 +74,6 @@ GUARD_BIN="$ROOT/scripts/dispatch-guard.sh"
 EXEC_BIN="$ROOT/scripts/opencode-exec.sh"
 SUP_BIN="$ROOT/scripts/queue-supervisor.sh"
 MODE_BIN="$ROOT/scripts/executor-mode.sh"
-JOBS_BIN="$ROOT/scripts/orchestrator-jobs.sh"
 # shellcheck disable=SC2034 # read by run_one_prepare (pump-prepare.sh)
 MAIN_DIR_BIN="$ROOT/scripts/main-dir.sh"
 QUOTA_BIN="$ROOT/scripts/quota-meter.sh"
@@ -111,7 +110,7 @@ declare -A QP_PARKED_SKIP=()
 # shellcheck disable=SC2034 # read by next_queued (pump-queue.sh)
 declare -A QP_TRIED_SKIP=()
 
-for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN" "$JOBS_BIN"; do
+for b in "$QUEUE_BIN" "$GUARD_BIN" "$EXEC_BIN" "$SUP_BIN" "$MODE_BIN"; do
   [ -x "$b" ] || { echo "queue-pump: ERROR: missing $b" >&2; exit 1; }
 done
 

@@ -14,17 +14,7 @@
 #   --json     emit {"checks":[{name,status,detail}...],
 #              "summary":{pass,fail,warn}} (+ jq must be on PATH, else exit 2)
 #   --network  opt-in: also run scripts/executor-preflight.sh --dir <root>
-#              and report its lines as checks, plus the token-scope check
-#              (scripts/token-scope-check.sh --snapshot
-#              ${OPENCODE_EXEC_STATE:-<root>/.opencode-exec}/token-scope.tsv;
-#              TOKEN_SCOPE_CHECK_BIN overrides the writer binary;
-#              TOKEN_SCOPE_SNAPSHOT_FILE overrides the snapshot path,
-#              honoured identically by dispatch-guard.sh). Minimum
-#              token set is {repo} (+workflow only if pushing
-#              .github/workflows changes); fine-grained/App tokens have no
-#              X-OAuth-Scopes header and are unverifiable -> WARN. Writer
-#              exit 4 (transport/no token) maps to WARN, never FAIL.
-#              Endpoint probing proper lives in
+#              and report its lines as checks (step 8a). Endpoint probing proper lives in
 #              scripts/check-model-routing.sh (ALLOW_NETWORK=1,
 #              landed S4); doctor fabricates no probes of its own.
 #   Default is offline: no network calls. Token-scope reports WARN
@@ -196,23 +186,6 @@ else
   else
     add_check FAIL "workspace-conf" "WORKSPACE_SLUG empty/missing in scripts/workspace.conf"
   fi
-fi
-
-# --- Owner approver configured (audit-fixes S2/U1): resolved via
-# conf_value_local (gitignored workspace.local.conf first, tracked
-# workspace.conf fallback); FAIL when unresolved anywhere. ---
-if command -v conf_value_local >/dev/null 2>&1; then
-  _approver_local="$(conf_value "$ROOT/scripts/workspace.local.conf" OWNER_CONFIRM_USER)"
-  _approver="$(conf_value_local "$ROOT/scripts/workspace.conf" OWNER_CONFIRM_USER)"
-  if [ -z "$_approver" ]; then
-    add_check FAIL "approver-owner" "unresolved: set via init --owner-confirm-user <login> (writes gitignored scripts/workspace.local.conf) or tracked OWNER_CONFIRM_USER in scripts/workspace.conf"
-  elif [ -n "$_approver_local" ]; then
-    add_check PASS "approver-owner" "resolved from scripts/workspace.local.conf"
-  else
-    add_check PASS "approver-owner" "resolved from scripts/workspace.conf"
-  fi
-else
-  add_check FAIL "approver-owner" "conf-lib.sh conf_value_local unavailable"
 fi
 
 # --- Sandbox executor user (sonnet-audit-2 P2-6a): EXEC_SANDBOX_USER
@@ -475,53 +448,7 @@ EOF
     add_check FAIL "network-preflight" "missing: scripts/executor-preflight.sh"
   fi
 
-  # Token-scope verdict via the writer script (audit-p0 G4): the writer
-  # makes the one network call and atomically caches the verdict snapshot
-  # that dispatch-guard.sh later reads (read-only). Map its outcome:
-  # exit 0 -> PASS/WARN from the snapshot row, exit 1 -> FAIL from the
-  # snapshot row, exit 4 (transport/no token/write) -> WARN unavailable,
-  # never FAIL on transport.
-  token_bin="${TOKEN_SCOPE_CHECK_BIN:-$ROOT/scripts/token-scope-check.sh}"
-  token_state="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
-  token_snap="${TOKEN_SCOPE_SNAPSHOT_FILE:-$token_state/token-scope.tsv}"
-  token_snap_dir="$(dirname "$token_snap")"
-  if [ ! -f "$token_bin" ]; then
-    add_check WARN "token-scope" "token-scope check unavailable: missing writer $token_bin"
-  elif ! mkdir -p "$token_snap_dir" 2>/dev/null; then
-    add_check WARN "token-scope" "token-scope check unavailable: cannot create state dir $token_snap_dir"
-  else
-    ts_rc=0
-    ts_out="$(bash "$token_bin" --snapshot "$token_snap" 2>&1)" || ts_rc=$?
-    ts_row=""
-    if [ -r "$token_snap" ]; then
-      ts_row="$(awk -F'\t' '/^#/ { next } $1 == "ts_epoch" { next } NF >= 4 { print $2 "\t" $3 "\t" $4; exit }' "$token_snap" 2>/dev/null || true)"
-    fi
-    ts_verdict="${ts_row%%	*}"
-    case "$ts_verdict" in
-      PASS|WARN)
-        if [ "$ts_rc" -eq 0 ]; then
-          add_check "$ts_verdict" "token-scope" "verdict=$ts_row"
-        else
-          add_check WARN "token-scope" "token-scope check unavailable: writer exit $ts_rc (${ts_out%%$'\n'*})"
-        fi
-        ;;
-      FAIL)
-        if [ "$ts_rc" -eq 1 ]; then
-          add_check FAIL "token-scope" "verdict=$ts_row"
-        else
-          add_check WARN "token-scope" "token-scope check unavailable: writer exit $ts_rc (${ts_out%%$'\n'*})"
-        fi
-        ;;
-      *)
-        ts_reason="${ts_out%%$'\n'*}"
-        [ -n "$ts_reason" ] || ts_reason="writer exit $ts_rc with no verdict snapshot"
-        add_check WARN "token-scope" "token-scope check unavailable: $ts_reason"
-        ;;
-    esac
-  fi
-
-  # Default-branch ruleset (sonnet-audit S6): WARN-only here (merge-time
-  # refusal lives in pr-merge.sh). Needs gh api; never FAILs doctor.
+  # Default-branch ruleset (sonnet-audit S6): WARN-only informational (step 8a E7: not a merge blocker). Needs gh api; never FAILs doctor.
   _ruleset_repo="$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)"
   _ruleset_repo="${_ruleset_repo%.git}"
   _ruleset_repo="${_ruleset_repo%/}"
@@ -544,7 +471,6 @@ EOF
     fi
   fi
 else
-  add_check WARN "token-scope" "skipped (offline); run doctor.sh --network"
   add_check WARN "ruleset-default-branch" "skipped offline (run doctor.sh --network)"
 fi
 

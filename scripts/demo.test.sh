@@ -39,7 +39,7 @@ check_run() { # <label> <logfile>
   assert_present "$label-prefix-fail" "pre-fix cli tests FAIL as expected" "$log"
   assert_present "$label-postfix-pass" "post-fix cli tests PASS" "$log"
   assert_present "$label-summary" "[demo] SUMMARY: 7/7 steps PASS" "$log"
-  assert_present "$label-risk-low" "risk: LOW" "$log"
+  assert_present "$label-risk-low" "step 3 PASS: brief clean" "$log"
   elapsed="$(grep -o 'elapsed=[0-9]*s' "$log" | head -n 1 | cut -d= -f2 | tr -d s)"
   if [ -n "$elapsed" ] && [ "$elapsed" -lt 60 ]; then
     pass=$((pass+1)); printf 'ok   %s elapsed=%ss (<60s)\n' "$label-elapsed" "$elapsed"

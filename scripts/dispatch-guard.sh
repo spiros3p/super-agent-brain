@@ -41,8 +41,6 @@ TASK_CLASS="unknown"
 DIR=""
 BATCH=0
 ARCHITECT_REASON=""
-OWNER_CONFIRMATION=""
-OWNER_CONFIRMATION_SET=0
 MODEL_OVERRIDE=""
 AGENT_OVERRIDE=""
 ALLOW_LARGE_DIFF=0
@@ -51,7 +49,7 @@ PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
 usage() {
   cat <<EOF >&2
 usage: $(basename "$0") --lane <lane> --ticket <short> --task-class <class> [--dir <main-dir>] [--architect-reason <text>|--flagship-reason <text>] [--batch] [--preflight] [--allow-large-diff] [--owner-confirmation <reference>]
-  --owner-confirmation <reference> verified GitHub reference for a HIGH-risk brief (scripts/check-brief-risk.sh): https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#...) or <owner>/<repo>#<n>; this guard checks the shape offline only (no network call, existence unverified), the executors verify it exists
+  --owner-confirmation <reference> accepted no-op (step 8a: approval protocol deleted)
   --preflight runs scripts/executor-preflight.sh --dir <main-dir> (local only, opt-in; same as OPENCODE_EXEC_PREFLIGHT=1)
   --allow-large-diff permits a ticket branch that differs from refs/remotes/origin/<base> by more than the sanity threshold (3000 changed lines, counting only the branch's own changes against the merge base; not a wrong-base guard - the recorded-base check catches a wrong base)
 EOF
@@ -69,7 +67,7 @@ while [ "$#" -gt 0 ]; do
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
     --model) MODEL_OVERRIDE="${2:?--model needs a value}"; shift 2 ;;
     --agent) AGENT_OVERRIDE="${2:?--agent needs a value}"; shift 2 ;;
-    --owner-confirmation) [ "$#" -ge 2 ] || fail "--owner-confirmation needs a value"; OWNER_CONFIRMATION="$2"; OWNER_CONFIRMATION_SET=1; shift 2 ;;
+    --owner-confirmation) [ "$#" -ge 2 ] || fail "--owner-confirmation needs a value"; shift 2 ;; # accepted no-op (step 8a)
     --preflight) PREFLIGHT=1; shift ;;
     --allow-large-diff) ALLOW_LARGE_DIFF=1; shift ;;
     -h|--help) usage; exit 64 ;;
@@ -80,18 +78,8 @@ done
 
 [ -n "$LANE" ] || fail "--lane is required"
 [ -n "$TICKET" ] || fail "--ticket is required"
-# --owner-confirmation shape check only (offline, no network call here):
-# a supplied value must match one verified-reference format; existence is
-# verified by the executors (scripts/owner-confirm.sh), never here. The
-# HIGH-risk brief gate itself is enforced by the executors, never here.
-if [ "$OWNER_CONFIRMATION_SET" = "1" ]; then
-  if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-    fail "--owner-confirmation needs a non-empty value"
-  fi
-  if ! [[ "$OWNER_CONFIRMATION" =~ ^(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(issues|pull)/[1-9][0-9]*#issuecomment-[1-9][0-9]*|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[1-9][0-9]*)$ ]]; then
-    fail "--owner-confirmation must be a verified GitHub reference: https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id> (or .../pull/<n>#issuecomment-<id>) or <owner>/<repo>#<n>; free text refused (got: $OWNER_CONFIRMATION)"
-  fi
-fi
+# --owner-confirmation is an accepted no-op since step 8a (approval
+# protocol deleted); a supplied value gates nothing here or in the wrapper.
 [[ "$TICKET" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$ ]] || fail "ticket must be kebab-case, dots allowed for versions: $TICKET"
 
 # Lane-derived model/agent: lane file is the source. --agent/--model rejected.
@@ -312,51 +300,6 @@ elif [ "$_quota_max" -ge "$QUOTA_WARN_PCT" ]; then
     fail "quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% on flagship lane (ticket=$TICKET lane=$LANE model=$MODEL): demote to $_quota_fb (nvidia) or queue"
   fi
   echo "dispatch-guard: WARN: quota max=${_quota_max}% >= warn ${QUOTA_WARN_PCT}% (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
-fi
-
-# Token-scope snapshot enforcement (audit-p0 G4, IDEA-058): read-only parse
-# of the cached verdict snapshot only — this guard never calls the network
-# or the scope-writer script. Fresh FAIL hard-fails every lane; stale,
-# missing, malformed or WARN verdicts warn only and every lane passes.
-# No switch-log write for token-scope refusals. Pairing (G4, extends M1c):
-# fresh-FAIL refusals exit 64 via fail() with a line starting
-# 'dispatch-guard: FAIL: token-scope ' — queue-pump.sh parks tickets whose
-# guard re-run emits that line; keep the prefix stable.
-TOKEN_SCOPE_MAX_AGE_SEC="${TOKEN_SCOPE_MAX_AGE_SEC:-86400}"
-case "$TOKEN_SCOPE_MAX_AGE_SEC" in ''|*[!0-9]*) TOKEN_SCOPE_MAX_AGE_SEC=86400 ;; esac
-TOKEN_SCOPE_PATH="${TOKEN_SCOPE_SNAPSHOT_FILE:-${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}/token-scope.tsv}"
-_token_ts=""
-_token_verdict=""
-_token_kind=""
-_token_bad=""
-if [ -r "$TOKEN_SCOPE_PATH" ]; then
-  _token_parsed="$(awk -F'\t' '
-    /^#/ { next }
-    $1 == "ts_epoch" { next }
-    NF >= 4 && $1 ~ /^[0-9]+$/ && ($2 == "PASS" || $2 == "WARN" || $2 == "FAIL") {
-      printf "%s %s %s %s\n", $1, $2, $3, $4; exit
-    }
-  ' "$TOKEN_SCOPE_PATH" 2>/dev/null || true)"
-  { read -r _token_ts _token_verdict _token_kind _token_bad <<<"$_token_parsed" || true; }
-fi
-_token_fresh=0
-if [ -n "$_token_ts" ]; then
-  case "$_token_ts" in
-    *[!0-9]*|'') ;;
-    *)
-      _token_age=$(( $(date +%s) - _token_ts ))
-      if [ "$_token_age" -le "$TOKEN_SCOPE_MAX_AGE_SEC" ]; then
-        _token_fresh=1
-      fi
-      ;;
-  esac
-fi
-if [ "$_token_fresh" = "0" ]; then
-  echo "dispatch-guard: WARN: token-scope snapshot stale/missing/malformed; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
-elif [ "$_token_verdict" = "FAIL" ]; then
-  fail "token-scope verdict=FAIL kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)"
-elif [ "$_token_verdict" = "WARN" ]; then
-  echo "dispatch-guard: WARN: token-scope verdict=WARN kind=${_token_kind:-unknown} bad_scopes=${_token_bad:--}; refresh: scripts/doctor.sh --network (ticket=$TICKET lane=$LANE model=$MODEL)" >&2
 fi
 
 echo "dispatch-guard: PASS: lane=$LANE agent=$AGENT model=$MODEL ticket=$TICKET task_class=$TASK_CLASS mode=local dir=$DIR batch=$BATCH"

@@ -29,7 +29,6 @@ cp "$HERE/dispatch-rules.sh" "$TMP/scripts/dispatch-rules.sh"
 cp "$HERE/scripted-commit.sh" "$TMP/scripts/scripted-commit.sh"
 cp "$HERE/check-brief-secrets.sh" "$TMP/scripts/check-brief-secrets.sh"
 cp "$HERE/../routing.json" "$TMP/routing.json"
-cp "$HERE/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh"
 printf 'svc-a|git@example.com:org/svc-a.git\nsvc-b|git@example.com:org/svc-b.git\n' >"$TMP/scripts/workspace.conf"
 cat >"$TMP/opencode/models/build.json" <<'EOF'
 {"agent": "build", "model": "opencode-go/muse-spark-1.3-contributor"}
@@ -206,16 +205,6 @@ fi
 if [ -n "${PUMP_STUB_TOUCH_FLAG:-}" ]; then : >"$PUMP_STUB_TOUCH_FLAG"; fi
 exit 0
 EOF
-# Logging jobs-ledger wrapper: record argv, delegate to the real ledger.
-# Refuses record when $PUMP_REFUSE_FILE exists (record-refusal test).
-cat >"$TMP/scripts/orchestrator-jobs.sh" <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"${PUMP_JOBS_LOG:?missing PUMP_JOBS_LOG}"
-if [ -n "${PUMP_REFUSE_FILE:-}" ] && [ -f "$PUMP_REFUSE_FILE" ] && [ "${1:-}" = "record" ]; then
-  echo "orchestrator-jobs stub: refused (second local)" >&2; exit 64
-fi
-exec bash "$(dirname "${BASH_SOURCE[0]}")/orchestrator-jobs.real.sh" "$@"
-EOF
 # Stub quota-meter (S3 quota refresh): writes a fresh low-percent
 # snapshot to --snapshot FILE; fails (writes nothing) when
 # $QUOTA_METER_FAIL_FILE exists.
@@ -255,9 +244,8 @@ PUMP="$TMP/scripts/queue-pump.sh"
 export REPO_QUEUE_STATE="$TMP/state"
 export DISPATCH_GUARD_ROOT="$TMP"
 export PUMP_EXEC_LOG="$TMP/exec.log"
-export PUMP_JOBS_LOG="$TMP/jobs.log"
 export PUMP_EXEC_ARGS_LOG="$TMP/exec-args.log"
-: >"$PUMP_EXEC_LOG"; : >"$PUMP_JOBS_LOG"; : >"$PUMP_EXEC_ARGS_LOG"
+: >"$PUMP_EXEC_LOG"; : >"$PUMP_EXEC_ARGS_LOG"
 
 PASS=0; FAIL_COUNT=0
 expect_pass() { # <name> <args...>
@@ -285,11 +273,6 @@ if grep -q -- "--ticket b1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran b
 # 2. second pass drains the build.
 expect_pass "pump-two" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a b1)" = "done" ] || { echo "NOT OK: build b1 should be done (got [$(row_status svc-a b1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-# 3. --pid reaches the jobs ledger on record (numeric, so prune_stale can
-# reap killed pump runs instead of wedging the queue).
-grep -q -- "--pid" "$PUMP_JOBS_LOG" || { echo "NOT OK: jobs record missing --pid"; cat "$PUMP_JOBS_LOG"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-pid_val="$(grep -o -- '--pid [0-9]*' "$PUMP_JOBS_LOG" | head -n 1 | awk '{ print $2 }')"
-case "$pid_val" in ''|*[!0-9]*) echo "NOT OK: jobs --pid not numeric (got [$pid_val])"; FAIL_COUNT=$((FAIL_COUNT+1)) ;; *) echo "ok: jobs-pid-numeric ($pid_val)"; PASS=$((PASS+1)) ;; esac
 # 4. guard failure -> blocked (dirty tree), exec not re-run.
 bash "$Q" enqueue --repo svc-a --ticket g1 --lane build --task-class build --dir "$TMP/svc-a" --brief "guard me" >/dev/null
 printf 'dirty\n' >>"$TMP/svc-a/file.txt"
@@ -418,42 +401,19 @@ grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/sta
 [ ! -f "$TMP/state/queue/svc-a__fin1.running" ] \
   || { echo "NOT OK: fin1 sidecar must be gone after sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
-# 9b. done,0 sweep must clear the ticket's REAL job-ledger row (pins the
-# 4-field sidecar parse: a 3-var read put "<job_id>\tdone,0" in cj and the
-# clear silently failed). Live pid ($$) so ledger pruning cannot mask it.
+# 9b. done,0 sweep blocks the ticket (pins the 4-field sidecar parse).
 bash "$Q" enqueue --repo svc-a --ticket fin2 --lane build --task-class build --dir "$TMP/svc-a" --brief "finish clears job" >/dev/null
 bash "$Q" start --repo svc-a --ticket fin2 --pid 999996 >/dev/null
-bash "$TMP/scripts/orchestrator-jobs.sh" record --job-id realjob1 --ticket fin2 --lane build --pid "$$" >/dev/null
 printf '999996\t1\trealjob1\tdone,0\n' >"$TMP/state/queue/svc-a__fin2.running"
 bash "$Q" stale-sweep >/dev/null 2>&1
 [ "$(row_status svc-a fin2)" = "blocked" ] || { echo "NOT OK: fin2 not blocked by sweep (got [$(row_status svc-a fin2)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/state/queue/svc-a__fin2.blocked" 2>/dev/null || { echo "NOT OK: fin2 block reason wrong"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ -f "$TMP/state/queue/svc-a__fin2.brief" ] && [ -f "$TMP/state/queue/svc-a__fin2.args" ] || { echo "NOT OK: fin2 payloads must survive sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ ! -f "$TMP/state/queue/svc-a__fin2.running" ] || { echo "NOT OK: fin2 sidecar must be gone after sweep-block"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-jobs_now="$(bash "$TMP/scripts/orchestrator-jobs.sh" list 2>/dev/null)"
-case "$jobs_now" in
-  *realjob1*) echo "NOT OK: realjob1 row survived done,0 sweep clear"; FAIL_COUNT=$((FAIL_COUNT+1)) ;;
-  *) echo "ok: sweep-clears-real-job-row"; PASS=$((PASS+1)) ;;
-esac
 
 # Drain pr1 left queued by section 8 so later sections see an empty queue.
 expect_pass "pump-drain-pr1" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a pr1)" = "done" ] || { echo "NOT OK: pr1 not drained (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-
-# 10. jobs record failure continues (R2 record-only): the stub refuses
-#     record -> pump WARNs, the spawn is NOT killed/requeued, ticket finishes.
-bash "$Q" enqueue --repo svc-a --ticket rr1 --lane build --task-class build --dir "$TMP/svc-a" --brief "record fails" >/dev/null
-export PUMP_REFUSE_FILE="$TMP/refuse-record"
-: >"$PUMP_REFUSE_FILE"
-refuse_rc=0
-PUMP_EXEC_SLEEP=1 bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-record-fail-continues.err" || refuse_rc=$?
-[ "$refuse_rc" = "0" ] || { echo "NOT OK: pump-record-fail-continues want rc0 (got $refuse_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if [ "$refuse_rc" = "0" ]; then echo "ok: pump-record-fail-exit0"; PASS=$((PASS+1)); fi
-[ "$(row_status svc-a rr1)" = "done" ] || { echo "NOT OK: rr1 should finish done despite record failure (got [$(row_status svc-a rr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -q -- "--ticket rr1" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec stub never ran rr1 (spawn killed?)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if grep -qF "WARN: jobs record failed for rr1" "$TMP/pump-record-fail-continues.err"; then echo "ok: pump-record-fail-warns-continues"; PASS=$((PASS+1)); else echo "NOT OK: record-fail WARN line missing:"; cat "$TMP/pump-record-fail-continues.err"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-rm -f "$PUMP_REFUSE_FILE"
-unset PUMP_REFUSE_FILE
 
 # 10b. ensure-local failure (S3 infra exit): stub executor-mode refuses
 # ensure-local -> pump requeues the ticket and exits 1; after the stub
@@ -814,41 +774,8 @@ grep -q -- "--ticket quota-samerepo-b" "$PUMP_EXEC_LOG" || { echo "NOT OK: exec 
 [ ! -e "$TMP/state/queue/svc-a__quota-samerepo-b.blocked" ] || { echo "NOT OK: quota-samerepo-b .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 echo "ok: pump-quota-same-repo-drain-outcome"; PASS=$((PASS+1))
 
-# 14c. token-scope park-on-refusal (G4, extends §14): a fresh FAIL token
-# snapshot makes the guard re-run refuse (exit 64, 'FAIL: token-scope ');
-# the pump parks the ticket back to queued (no .blocked, exec never runs).
-# Drain the §14b leftover first under quota-low (token missing = warn-only).
 expect_pass "pump-drain-samerepo-leftover" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a quota-samerepo-a)" = "done" ] || { echo "NOT OK: quota-samerepo-a leftover not drained before token case (got [$(row_status svc-a quota-samerepo-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-bash "$Q" enqueue --repo svc-a --ticket token-1 --lane build --task-class build --dir "$TMP/svc-a" --brief "token work" >/dev/null
-{
-  printf '# token-scope\t1\n'
-  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
-  printf '%s\tFAIL\tclassic\tadmin:org\n' "$(date +%s)"
-} >"$TMP/token-fail.tsv"
-exec_lines_before="$(wc -l <"$PUMP_EXEC_LOG")"
-expect_pass "pump-token-park" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" TOKEN_SCOPE_SNAPSHOT_FILE="$TMP/token-fail.tsv" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a token-1)" = "queued" ] || { echo "NOT OK: token-1 should be parked back to queued (got [$(row_status svc-a token-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ -f "$TMP/state/queue/svc-a__token-1.parked" ] || { echo "NOT OK: token-1 .parked missing after token refusal"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF "token-scope" "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null || { echo "NOT OK: token-1 .parked reason lacks token-scope ([$(cat "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF "admin:org" "$TMP/state/queue/svc-a__token-1.parked" 2>/dev/null || { echo "NOT OK: token-1 .parked reason lacks bad-scope detail"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 wrote .blocked (must park, not block)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -e "$TMP/state/queue/svc-a__token-1.running" ] || { echo "NOT OK: token-1 .running sidecar survived park"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ "$(wc -l <"$PUMP_EXEC_LOG")" = "$exec_lines_before" ] || { echo "NOT OK: exec ran despite token refusal"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if grep -q -- "--ticket token-1" "$PUMP_EXEC_LOG"; then echo "NOT OK: exec stub ran token-1 under FAIL token verdict"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-grep -qF "parked token-1 (token-scope):" "$TMP/pump-token-park.err" 2>/dev/null || { echo "NOT OK: pump-token-park missing loud parked line:"; cat "$TMP/pump-token-park.err"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-grep -qF "continuing" "$TMP/pump-token-park.err" 2>/dev/null || { echo "NOT OK: pump-token-park parked line lacks 'continuing'"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-echo "ok: pump-token-park-outcome"; PASS=$((PASS+1))
-{
-  printf '# token-scope\t1\n'
-  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
-  printf '%s\tPASS\tclassic\t-\n' "$(date +%s)"
-} >"$TMP/token-pass.tsv"
-expect_pass "pump-token-second-drain" env QUOTA_SNAPSHOT_FILE="$TMP/quota-low.tsv" TOKEN_SCOPE_SNAPSHOT_FILE="$TMP/token-pass.tsv" bash "$PUMP" --root "$TMP"
-[ "$(row_status svc-a token-1)" = "done" ] || { echo "NOT OK: token-1 should dispatch on second drain (got [$(row_status svc-a token-1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -e "$TMP/state/queue/svc-a__token-1.parked" ] || { echo "NOT OK: token-1 .parked survived guard-pass dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-[ ! -e "$TMP/state/queue/svc-a__token-1.blocked" ] || { echo "NOT OK: token-1 .blocked exists after dispatch"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-echo "ok: pump-token-second-drain-outcome"; PASS=$((PASS+1))
+[ "$(row_status svc-a quota-samerepo-a)" = "done" ] || { echo "NOT OK: quota-samerepo-a leftover not drained (got [$(row_status svc-a quota-samerepo-a)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
 # 15. Uncapped parallel drain (local-only-sessions R2): tickets in
 #     DIFFERENT repos overlap (3 repos, proven by stub start/end marks),
@@ -1174,8 +1101,8 @@ unset PUMP_STUB_REVIEW_DIR
 # pump restores the stash into the fallback checkout (committed) ->
 # fallback stub SEES partial.txt, completes -> done (local-only commit).
 REAL="$TMP/realroot"; mkdir -p "$REAL/scripts" "$REAL/opencode/models" "$REAL/svc-real"
-for _f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh brief-fence.sh trust-preamble.txt check-review-model.sh delivery-receipt.sh conf-lib.sh model-proxy.py dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh repo-queue.sh queue-supervisor.sh dispatch-guard.sh; do cp "$HERE/$_f" "$REAL/scripts/$_f"; done
-cp "$TMP/scripts/executor-mode.sh" "$TMP/scripts/orchestrator-jobs.sh" "$TMP/scripts/orchestrator-jobs.real.sh" "$TMP/scripts/quota-meter.sh" "$REAL/scripts/"
+for _f in opencode-exec.sh main-dir.sh check-brief-secrets.sh trust-preamble.txt conf-lib.sh model-proxy.py dispatch-rules.sh secret-registry.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh repo-queue.sh queue-supervisor.sh dispatch-guard.sh; do cp "$HERE/$_f" "$REAL/scripts/$_f"; done
+cp "$TMP/scripts/executor-mode.sh" "$TMP/scripts/quota-meter.sh" "$REAL/scripts/"
 cp "$TMP/routing.json" "$REAL/routing.json"
 cp "$TMP/opencode/models/build.json" "$TMP/opencode/models/build-fallback.json" "$TMP/opencode/models/review.json" "$REAL/opencode/models/"
 printf 'svc-real|bare.git\n# VERIFY_CMD_SVC_REAL=true\n' >"$REAL/scripts/workspace.conf"

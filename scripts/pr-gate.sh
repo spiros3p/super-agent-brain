@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# pr-gate.sh - shared merge-gate library sourced by pr-merge.sh and
-# auto-merge-deps.sh (audit-p0 G1, P0-1). Sourced only: function definitions,
-# no exec side effects. One PR-detail definition and one CI-rollup definition
-# for both merge paths, so they cannot diverge.
+# pr-gate.sh - shared merge-gate library sourced by pr-merge.sh. Sourced
+# only: function definitions, no exec side effects. One PR-detail
+# definition for the merge path (step 8a: CI rollup is informational only;
+# merge evidence is wrapper-bound review + local verify at head, E7).
 #
 # prgate_fetch_detail <repo> <pr> <outfile-json> [extra-fields-csv]
 #   ONE gh call fetching number,title,body,headRefName,headRefOid,
 #   baseRefName,baseRefOid,statusCheckRollup (plus caller-requested extra fields,
-#   comma-separated, e.g. auto-merge-deps.sh additions/deletions/
+#   comma-separated, e.g. additions/deletions/
 #   reviewDecision/files/url). Empty <repo> omits --repo. Binary resolution:
 #   $GH_AGENT_BIN, else $GH_BIN, else $GH_AGENT, else gh-agent.sh beside
-#   this file (the pr-merge.sh/auto-merge-deps.sh pattern). Env seams
+#   this file (the pr-merge.sh pattern). Env seams
 #   honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib
 #   test_hook_allowed, sonnet-audit-2 P2-1); production falls straight
 #   to the sibling gh-agent.sh.
@@ -49,7 +49,7 @@
 
 _PRGATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # conf-lib (conf_value) for the named-checks config below. pr-merge.sh /
-# auto-merge-deps.sh do not source it themselves, and it is side-effect
+# pr-merge.sh does not source it itself, and it is side-effect
 # free (function definitions only), so sourcing here is safe; the guard
 # avoids re-sourcing when a caller already loaded it.
 if ! declare -F conf_value >/dev/null 2>&1; then
@@ -254,10 +254,10 @@ prgate_builder_model() { # <state-dir> <ticket> <owner/repo> <role> <pr-head-sha
 }
 
 prgate_review_model() { # <state-dir> <ticket> <head-sha>: print "<verdict> <as_run>" of latest matching sidecar row
-  # As-run evidence (deerflow-port S3): reads <state-dir>/review-model-checks.tsv
+  # Legacy as-run evidence (writer deleted step 8a): reads <state-dir>/review-model-checks.tsv
   # (ts_epoch ticket repo head_sha configured as_run verdict) with the
   # same latest-row-wins awk pattern as prgate_review_outcome below;
-  # check-review-model.sh --lookup reads the same file the same way.
+  # the legacy writer read the same file the same way.
   # Missing sidecar/row prints "unknown" and returns 0 so the stamp
   # path in pr-merge.sh is uniform (unknown stamps '(unverified)').
   local _dir="${1:-}" _ticket="${2:-}" _sha="${3:-}" _f _m
@@ -287,10 +287,54 @@ prgate_review_outcome() { # <state-dir> <ticket> <head-sha>: print model iff lat
   printf '%s\n' "$_m"
 }
 
+prgate_verify_evidence() { # <state-dir> <ticket> <head-sha> [owner/repo]: E7 local-verify-at-exact-head (step 8a)
+  # rc0 iff a dispatch-outcomes row binds ticket+head with rc=0 AND the
+  # step-3 verify gate passed for that head. Primary source:
+  # verify-outcomes.tsv (ticket repo lane head verify), written by the
+  # wrapper at dispatch finalize from its per-run verify= line and bound
+  # to the dispatch's final head. Legacy fallback (pre-8a dispatches):
+  # rc=0 dispatch row at head + verify=pass in the per-run last-run.txt
+  # for that repo+ticket. Repo-key filtering (dispatch-log col10/col11
+  # candidates) applies only when derivable from <owner/repo>; stale-head
+  # or missing evidence never passes.
+  local _dir="${1:-}" _ticket="${2:-}" _head="${3:-}" _repo="${4:-}" _keys="" _k10="" _vf="" _df="" _out=""
+  [ -n "$_dir" ] && [ -n "$_ticket" ] && [ -n "$_head" ] || return 1
+  _df="$_dir/dispatch-outcomes.tsv"; [ -r "$_df" ] || return 1
+  if [ -n "$_repo" ]; then _keys="$(prgate_builder_repo_keys "$_repo" 2>/dev/null || true)"; fi
+  _k10="$(printf '%s\n' "$_keys" | cut -f1 | paste -sd "$(printf '\037')" -)"
+  _out="$(awk -F'\t' -v t="$_ticket" -v h="$_head" -v keys="$_k10" '
+    BEGIN { n = split(keys, K, "\037") }
+    $3==t && $7==h && $6==0 { ok=0; if (n==0 || keys=="") ok=1; else for (i=1;i<=n;i++) if (K[i]!="" && $5==K[i]) ok=1; if (ok) found=1 }
+    END { exit(found ? 0 : 1) }' "$_df")" || return 1
+  _vf="$_dir/verify-outcomes.tsv"
+  if [ -r "$_vf" ]; then
+    awk -F'\t' -v t="$_ticket" -v h="$_head" -v keys="$_k10" '
+      BEGIN { n = split(keys, K, "\037") }
+      $1=="ts_epoch" { next }
+      $3==t && $6==h { ok=0; if (n==0 || keys=="") ok=1; else for (i=1;i<=n;i++) if (K[i]!="" && $4==K[i]) ok=1; if (ok && $7=="pass") found=1 }
+      END { exit(found ? 0 : 1) }' "$_vf" && return 0
+  fi
+  # Legacy fallback: per-run last-run.txt verify=pass for repo+ticket.
+  local _kf="" _lf="" _slug=""
+  if [ -n "$_k10" ]; then
+    printf '%s\n' "$_keys" | cut -f1 | while IFS= read -r _kf; do
+      [ -n "$_kf" ] || continue
+      _slug="$(printf '%s' "$_kf" | sed 's|/|__|g')"
+      _lf="$_dir/runs/${_slug}__${_ticket}/last-run.txt"
+      if [ -r "$_lf" ] && grep -q '^verify=pass ' "$_lf" 2>/dev/null; then exit 0; fi
+    done; [ $? -eq 0 ] && return 0
+    return 1
+  fi
+  for _lf in "$_dir"/runs/*__"$_ticket"/last-run.txt; do
+    [ -r "$_lf" ] || continue
+    grep -q '^verify=pass ' "$_lf" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 _prgate_resolve_gh_bin() { # print resolved gh binary (prgate_fetch_detail resolution, P2-1 gating)
   # Internal assignments keep working: a GH_AGENT_BIN set in-shell but
-  # NOT exported is a derived resolved var (e.g. auto-merge-deps.sh
-  # pins GH_AGENT_BIN="$GH_BIN" after its own gated read; pr-merge.sh
+  # NOT exported is a derived resolved var (pr-merge.sh
   # resolves GH_AGENT_BIN from its gated GH_AGENT read), not env input.
   # Env-origin candidates (exported GH_AGENT_BIN/GH_BIN/GH_AGENT) are
   # honored ONLY under ROLE_SCOPE_ALLOW_TESTS=1 (conf-lib

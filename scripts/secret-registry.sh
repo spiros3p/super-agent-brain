@@ -25,7 +25,7 @@
 #     restores the backup .enc and stays on the old key (die 64).
 # State dir: ${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec} (same as
 # opencode-exec.sh); registry <state>/secrets.tsv, always mode 0600,
-# flock-guarded append (secrets.lock sibling, like record-verdict.sh).
+# flock-guarded append (secrets.lock sibling, in its sibling ledger pattern).
 # Encrypted mode: if <state>/secrets.tsv.enc exists the registry is
 # encrypted at rest (openssl enc AES-256-CBC, -pbkdf2 -iter 200000 -salt,
 # pass via -pass file:<keyfile>, never argv; requires OpenSSL >= 1.1.1).

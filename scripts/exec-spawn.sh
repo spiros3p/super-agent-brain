@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# shellcheck disable=SC2034,SC2154 # cross-file globals by design: _confirm_* assigned in entry gates; PLAN_PRE_DIGEST/SESSION_CREATED/spawn_rc assigned here, read in entry
+# shellcheck disable=SC2034,SC2154 # cross-file globals by design; PLAN_PRE_DIGEST/SESSION_CREATED/spawn_rc assigned here, read in entry
 
 # exec-spawn.sh - run-state setup + spawn helpers extracted from
 # opencode-exec.sh (seam-splits S4). Function bodies verbatim from entry
@@ -11,8 +11,7 @@
 #   Read: ROOT, STATE_ROOT, STATE, MODEL_STATE, ROLE_DIR, ROLE_SESSION_ID,
 #     EFFECTIVE_SESSION_ID, SESSION_ID, ROLE, REAL_DIR, AUTH_FILE, BRANCH,
 #     BASE, TASK_CLASS, ARCHITECT_REASON, LANE, MODEL, VARIANT, TITLE, AUTO,
-#     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, BRIEF_SHA256, OWNER_CONFIRMATION,
-#     OPENCODE_BIN, _confirm_key, _confirm_head, _confirm_repo, RISK_LEVEL,
+#     AGENT, TICKET, REPO_LOG, TRUST_BLOCK, OPENCODE_BIN,
 #     WORKSPACE_SLUG, EXEC_TIMEOUT_SEC (entry init, default 3600, 0=off),
 #     EXEC_MODEL_PROXY (entry init, P2-5 gated proxy; 0=off default),
 #     EXEC_SANDBOX_USER/UID/GID + EXEC_RUNTIME_ROOT (entry init, P2-6).
@@ -20,10 +19,8 @@
 #   Written: TASK (setup_run_state assembly rewrites it), RUNTIME_FACTS,
 #     MODEL_STATE, ROLE, ROLE_DIR, ROLE_SESSION_ID,
 #     EFFECTIVE_SESSION_ID, LOG_FILE, TS_EPOCH, TS_ISO, TITLE, REASON_LOG,
-#     _confirm_ledger, args (array), REVIEW_CAPTURE_FILE, SESSION_CREATED,
-#     REVIEW_WIN_START, REVIEW_WIN_END, REVIEW_PRE_MAX, PLAN_PRE_DIGEST,
-#     PLAN_PRE_OK, rc, spawn_rc, _review_checker (spawn_executor window
-#     capture); exported XDG_DATA_HOME, XDG_STATE_HOME,
+#     args (array), REVIEW_CAPTURE_FILE, SESSION_CREATED, PLAN_PRE_DIGEST,
+#     PLAN_PRE_OK, rc, spawn_rc, _review_bound_head; exported XDG_DATA_HOME, XDG_STATE_HOME,
 #     XDG_CACHE_HOME, OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_LANE,
 #     OPENCODE_ROLE, OPENCODE_AGENT, OPENCODE_MODEL, OPENCODE_VARIANT,
 #     OPENCODE_TICKET, OPENCODE_ORCHESTRATOR_MODEL,
@@ -35,13 +32,12 @@
 #     (trap - EXIT) after the consume point, verbatim position.
 #   External commands: git (snapshot git via plan_snapshot_digest),
 #     timeout (GNU coreutils spawn wrap, when EXEC_TIMEOUT_SEC enabled),
-#     mkdir, chmod, ln, date, printf, tee (capture pipelines), env, bash
-#     (checker --pre-max invocation); entry helpers die,
+#     mkdir, chmod, ln, date, printf, tee (capture pipelines), env, git
+#     (C5 review checkout/diff injection); entry helpers die,
 #     dr_routing_orchestrator_model / dr_routing_orchestrator_variant
 #     (dispatch-rules.sh); sourced fns build_runtime_facts (exec-facts.sh),
 #     secret_redact_all (entry), queue_slug (queue-lib.sh),
-#     plan_snapshot_digest (exec-sync.sh), owner_confirm_consumed /
-#     owner_confirm_consume (owner-confirm.sh), ledger_lock_acquire /
+#     plan_snapshot_digest (exec-sync.sh), ledger_lock_acquire /
 #     ledger_lock_release / ledger_rotate_if_needed / ledger_index_upsert /
 #     ledger_close_lock_fds (ledger-lib.sh).
 #     sha256sum/awk/sort/find/mktemp/rm/readlink run inside
@@ -219,6 +215,37 @@ fi
 # REPO_LOG + STATE were derived before the gh block above (single source);
 # the log row below and the persistent session dir/id (R3) reuse REPO_LOG.
 mkdir -p "$STATE"
+# C5 (step 8a): review lanes judge the wrapper-injected diff on the ticket
+# tree. Enforce ticket-branch checkout, record the bound head at dispatch,
+# and inject recorded-base..head diff (cap 61440 bytes; truncated -> marker
+# + complete file list). Plan-lane read-only config unchanged.
+if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
+  _rb_cur="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"
+  if [ "$_rb_cur" != "$BRANCH" ] && git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH^{commit}" >/dev/null 2>&1; then
+    git -C "$REAL_DIR" checkout -q "$BRANCH" || die "review dispatch: cannot check out ticket branch $BRANCH in $REAL_DIR for $TICKET"
+  fi
+  _review_bound_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$_review_bound_head" ] || die "review dispatch: cannot record bound head for $TICKET in $REAL_DIR"
+  printf '%s\n' "$_review_bound_head" >"$STATE/review-bound-head" && chmod 600 "$STATE/review-bound-head" || true
+  _rb_base="$(git -C "$REAL_DIR" config --get "branch.$BRANCH.opencodeBase" 2>/dev/null || true)"; [ -n "$_rb_base" ] || _rb_base="$BASE"
+  _rb_ref=""; if git -C "$REAL_DIR" rev-parse --verify -q "origin/${_rb_base}^{commit}" >/dev/null 2>&1; then _rb_ref="origin/$_rb_base"; elif git -C "$REAL_DIR" rev-parse --verify -q "${_rb_base}^{commit}" >/dev/null 2>&1; then _rb_ref="$_rb_base"; fi
+  _rb_mb=""; [ -n "$_rb_ref" ] && _rb_mb="$(git -C "$REAL_DIR" merge-base "$_rb_ref" "$_review_bound_head" 2>/dev/null || true)"
+  _rb_tmp="$(mktemp "$STATE/.review-diff.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$_rb_mb" ] && [ -n "$_rb_tmp" ] && git -C "$REAL_DIR" diff "$_rb_mb" "$_review_bound_head" >"$_rb_tmp" 2>/dev/null; then
+    _rb_size="$(wc -c <"$_rb_tmp")"; _rb_size="${_rb_size//[[:space:]]/}"
+    if [ "$_rb_size" -gt 61440 ]; then
+      _rb_files="$(git -C "$REAL_DIR" diff --name-only "$_rb_mb" "$_review_bound_head" 2>/dev/null || true)"
+      _rb_diff="$(head -c 61440 "$_rb_tmp" 2>/dev/null || true)"
+      TASK="$TASK"$'\n\n'"[SABO REVIEW DIFF bound_head=$_review_bound_head base=$_rb_base truncated=1 cap_bytes=61440]"$'\n'"$_rb_diff"$'\n'"[SABO_DIFF_TRUNCATED diff exceeded 61440 bytes; complete file list follows:]"$'\n'"$_rb_files"
+    else
+      _rb_diff="$(cat "$_rb_tmp" 2>/dev/null || true)"
+      TASK="$TASK"$'\n\n'"[SABO REVIEW DIFF bound_head=$_review_bound_head base=$_rb_base]"$'\n'"$_rb_diff"
+    fi
+  else
+    TASK="$TASK"$'\n\n'"[SABO REVIEW DIFF bound_head=$_review_bound_head base=$_rb_base unavailable: cannot compute recorded-base diff]"
+  fi
+  [ -z "$_rb_tmp" ] || rm -f "$_rb_tmp"
+fi
 # MODEL_STATE split (R3, ADR-015 as amended v1 step 4; P2-2 carve-out
 # below): smoke keeps the ephemeral per-run XDG trio; every other lane
 # uses the persistent per-(repo x role x ticket) dir (role = lane minus
@@ -353,11 +380,6 @@ export OPENCODE_ORCHESTRATOR_VARIANT
 printf 'lane=%s agent=%s model=%s variant=%s dir=%s ticket=%s session=%s task_class=%s architect_reason=%s\n' \
   "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$REAL_DIR" "$TICKET" "${EFFECTIVE_SESSION_ID:--}" "$TASK_CLASS" "${ARCHITECT_REASON:--}" \
   | secret_redact_all >"$STATE/last-run.txt"
-printf 'risk=%s\n' "$RISK_LEVEL" >>"$STATE/last-run.txt"
-if [ -n "$OWNER_CONFIRMATION" ]; then
-  printf 'owner_confirmation=%s\n' "$OWNER_CONFIRMATION" | secret_redact_all >>"$STATE/last-run.txt"
-  printf 'owner_confirmation_key=%s\n' "$_confirm_key" | secret_redact_all >>"$STATE/last-run.txt"
-fi
 
 LOG_FILE="$STATE_ROOT/dispatch-log.tsv"
 # Ledger rotation + ticket index (audit-p0 B8, ledger-lib.sh): append
@@ -373,13 +395,13 @@ ledger_rotate_if_needed "$LOG_FILE" $'ts_epoch\tts_iso\tlane\tagent\tmodel\tvari
 TS_EPOCH="$(ledger_close_lock_fds; date +%s)"
 TS_ISO="$(ledger_close_lock_fds; date -u +%FT%TZ)"
 REASON_LOG="${ARCHITECT_REASON//$'\t'/ }"
-# Optional trailing columns (10/11/12): repo slug + main dir + brief risk
-# (LOW|MED|HIGH). Readers that join reason from col 9 onward tolerate these;
+# Optional trailing columns (10/11/12): repo slug + main dir + risk
+# (always 'none' since step 8a deleted the brief lint). Readers tolerate these;
 # dispatch-guard --batch binds its smoke row to col 10 when present
 # (legacy 9-col rows: ticket+recency only).
 # (REPO_LOG derived before state setup above; reused here, not re-derived.)
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "$RISK_LEVEL" \
+  "$TS_EPOCH" "$TS_ISO" "$LANE" "$AGENT" "$MODEL" "${VARIANT:--}" "$TICKET" "$TASK_CLASS" "$REASON_LOG" "$REPO_LOG" "$REAL_DIR" "none" \
   | ( ledger_close_lock_fds; secret_redact_all ) >>"$LOG_FILE"
 ledger_index_upsert "$LOG_FILE" "$TICKET" "$LANE" "$TS_EPOCH" local
 ledger_lock_release
@@ -406,7 +428,7 @@ args+=("$TASK")
 return 0
 }
 
-# spawn_executor: snapshot/capture/consume/spawn (globals: rc spawn_rc REVIEW_WIN_START REVIEW_WIN_END REVIEW_PRE_MAX SESSION_CREATED)
+# spawn_executor: snapshot/capture/spawn (globals: rc spawn_rc SESSION_CREATED)
 spawn_executor() {
 # Snapshot BEFORE `trap - EXIT` is cleared: a snapshot failure dies here
 # (exit 64) while the pre-exec EXIT trap is still armed, so the trap
@@ -421,10 +443,9 @@ if [ "$AGENT" = "plan" ]; then
     die "plan pre-run snapshot failed in $REAL_DIR; refusing to spawn plan executor on an unverifiable tree (branch restored by pre-exec trap)"
   fi
 fi
-# NOTE: the pre-exec EXIT trap stays armed past this point until the
-# approval-consume block below has passed (moved clear site) — consume
-# failures die 64 pre-spawn and must restore like other post-attach
-# pre-exec failures. Nothing between snapshot and consume dies.
+# NOTE: the pre-exec EXIT trap is cleared after the snapshot below;
+# snapshot failures die 64 pre-spawn and restore like other post-attach
+# pre-exec failures.
 # Token hygiene + permission injection: GH_TOKEN is stripped from the
 # model child for ALL lanes (the wrapper process keeps its own GH_TOKEN
 # for post-run gh/git); plan spawns only get OPENCODE_CONFIG_CONTENT
@@ -456,7 +477,7 @@ local _spawn_timeout=()
 if [ "${EXEC_TIMEOUT_SEC:-3600}" != "0" ]; then
   _spawn_timeout=(timeout --signal=TERM --kill-after=30s "${EXEC_TIMEOUT_SEC:-3600}s")
 fi
-# S2 capture (review lanes, local exec): tee stdout to the per-run capture file (0600) for machine verdict parsing; stderr goes to errtmp, replayed after the pipeline to spawn-output.err + inserted into review capture before the SABO_FILES block. pipefail preserves child rc.
+# S2 capture (review lanes, local exec): tee stdout to the per-run capture file (0600) for machine verdict parsing; stderr goes to errtmp, replayed after the pipeline to spawn-output.err + inserted into review capture before the verdict block. pipefail preserves child rc.
 # Every other lane tees stdout to spawn-output.txt; pump provider classification scans ONLY spawn-output.err.
 REVIEW_CAPTURE_FILE=""
 case "$LANE" in
@@ -484,36 +505,6 @@ if [ "$LANE" != "smoke" ] && [ "$LANE" != "review" ] && [ "$LANE" != "review-fal
   else
     SESSION_CREATED=1
   fi
-fi
-# As-run review window (deerflow-port S3): review lanes only. Capture
-# the spawn-start epoch and the pre-spawn max session_message id anchor
-# for the session DB (fresh per-run DB since P2-2: pre-max is 0, so the
-# checker slices the whole DB by the run window), so the post-run
-# checker can slice this run's rows out. Best-effort: any gap (no
-# checker/DB/python3) degrades to verdict unknown downstream.
-REVIEW_WIN_START=0; REVIEW_WIN_END=0; REVIEW_PRE_MAX=0
-if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
-  REVIEW_WIN_START="$(date +%s 2>/dev/null || printf '0')"
-  case "$REVIEW_WIN_START" in ''|*[!0-9]*) REVIEW_WIN_START=0 ;; esac
-  _review_checker="$ROOT/scripts/check-review-model.sh"
-  if [ -x "$_review_checker" ]; then
-    REVIEW_PRE_MAX="$(bash "$_review_checker" --pre-max "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" 2>/dev/null || printf '0')"
-  fi
-  case "$REVIEW_PRE_MAX" in ''|*[!0-9-]*) REVIEW_PRE_MAX=0 ;; esac
-fi
-# Approval consumption (ADR-017): immediately before spawn, after every
-# gate (secret/risk/fence/verify/preflight/snapshot all passed above).
-# The key was derived + verified at the pre-exec gate; consume checks
-# the ledger under lock (replay race loses here) and appends atomically.
-# Any supplied confirmation consumes uniformly, HIGH-required or not.
-# Die here restores via the attach EXIT trap; nothing spawns unapproved.
-if [ -n "$OWNER_CONFIRMATION" ]; then
-  _confirm_ledger="$STATE_ROOT/approvals.tsv"
-  if owner_confirm_consumed "$_confirm_ledger" "$_confirm_key"; then
-    die "refusing --owner-confirmation replay for ticket $TICKET: approval key $_confirm_key already consumed in $_confirm_ledger; one comment authorizes one dispatch — get a fresh owner comment"
-  fi
-  owner_confirm_consume "$_confirm_ledger" "$_confirm_key" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" "${_confirm_repo:-}" \
-    || die "refusing dispatch for ticket $TICKET: approval consumption failed for key $_confirm_key (ledger $_confirm_ledger; replay race or unwritable ledger) — nothing spawned"
 fi
 trap - EXIT # exec is about to run; post-run restore below owns the outcome
 # Plan-lane injected config (S7): review lanes deny web tools (untrusted
@@ -586,10 +577,6 @@ if [ -f "$_spawn_errtmp" ]; then # replay stderr (deterministic tmp file, no pro
   rm -f "$_spawn_errtmp"
 fi
 spawn_rc=$rc # raw spawn rc, before plan-integrity rewrite (gates session-created marker)
-if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
-  REVIEW_WIN_END="$(date +%s 2>/dev/null || printf '0')"
-  case "$REVIEW_WIN_END" in ''|*[!0-9]*) REVIEW_WIN_END=0 ;; esac
-fi
 # Proxy stop (P2-5): kill before post-run recording; warn-only (watchdog covers missed stops).
 stop_model_proxy || echo "opencode-exec: WARN: model proxy stop failed; dispatch outcome unchanged (parent-pid watchdog will reap it)" >&2
 sabo_kill_run_orphans || true # PF2a primary: kill tagged leftovers NOW (before verify/commit/restore can be mutated); final sweep in write_dispatch_outcome stays as safety net

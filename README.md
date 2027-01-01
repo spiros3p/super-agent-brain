@@ -56,7 +56,7 @@ All skills ship in `.agents/skills/`; purpose = frontmatter `description`/`Use w
 
 ## Directory Map
 
-Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, governor loop in `ORCHESTRATOR.md` §Governor loop, `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
+Root brain files: `AGENTS.md` §Open on demand. `DECISIONS/` ADRs, `RUNBOOKS.md` ops, direct-action boundary in `ORCHESTRATOR.md` §Hard boundary, `templates/` fork scaffolds, `scripts/` (index `scripts/README.md`), `.agents/skills/`, `.agents/tools/` (`INTEGRATIONS.md`), `dsh/models/`, `opencode/models/`. `TICKETS.example.json` templates gitignored `TICKETS.json`.
 
 ## Verifying the Workspace (Offline Test Suite)
 
@@ -86,7 +86,7 @@ Every claim above maps to evidence path below, or marked `roadmap` — no bare c
 | Bundled skills ship in `.agents/skills/` | `.agents/skills/`; `.agents/SKILL_SOURCES.md` |
 | Cross-family review; reviewer ≠ builder family | `DECISIONS/ADR-005-reviewer-diversity.md`; `scripts/check-model-routing.sh`; `REVIEW.md` §Reviewer selection |
 | Attention economy act/speak rules | `ORCHESTRATOR.md` §The attention constitution (`roadmap`: policy doc, no automated guard) |
-| Orchestrator direct-action allowlist (closed); dispatch = executor only | `ORCHESTRATOR.md` §Hard boundary; `scripts/orchestrator-governor.sh` |
+| Orchestrator direct-action allowlist (closed); dispatch = executor only | `ORCHESTRATOR.md` §Hard boundary |
 | Pre-dispatch gate, never bypass | `ORCHESTRATOR.md` §Mandatory dispatch preflight; `scripts/dispatch-guard.sh` |
 | PRs = interface; production merges human-only | `scripts/pr-merge.sh` refuses `production` base; `REVIEW.md` |
 | Website fork stage gates (no scaffold before approved spec/roadmap) | `DECISIONS/ADR-010-website-product-line.md`, `DECISIONS/ADR-011-website-roles-and-lifecycle.md`, `.agents/skills/project-lifecycle/SKILL.md` (`roadmap`: documented gate, no automated fork-gate checker) |

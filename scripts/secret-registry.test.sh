@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Offline tests for scripts/secret-registry.sh. Tmp state only, no network.
-# record-verdict note redaction is covered here by a direct registry+verdict
-# pipe check (chosen over extending role-scope.test.sh).
+# (verdict-ledger redaction coverage deleted with its writer, step 8a).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,21 +91,6 @@ check tab-add-exit "$rc" "64"
 rc=0; printf 'abcd1234\nsecond1\n' | bash "$SR" add --ticket tick-a >/dev/null 2>&1 || rc=$?
 check embedded-newline-add-exit "$rc" "64"
 
-# 9. record-verdict pipe check: --note secret redacted in verdicts.tsv.
-RV_STATE="$TMP/rv-state"; mkdir -p "$RV_STATE"
-printf 'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\n' >"$RV_STATE/dispatch-log.tsv"
-printf '1700000100\t2026-12-01T00:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-rv\tresearch\t\n' >>"$RV_STATE/dispatch-log.tsv"
-printf '%s\n' 'verdict-secret-42' | OPENCODE_EXEC_STATE="$RV_STATE" bash "$SR" add --ticket tick-rv >/dev/null 2>&1
-rc=0
-ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$RV_STATE" bash "$HERE/record-verdict.sh" \
-  --ticket tick-rv --audit-ref 1700000100 --path 'tests/**' \
-  --note 'leak verdict-secret-42 end' >"$TMP/rv-out" 2>"$TMP/rv-err" || rc=$?
-check record-verdict-exit "$rc" "0"
-assert_present verdict-note-redacted '[REDACTED]' "$RV_STATE/verdicts.tsv"
-assert_absent verdict-note-no-secret 'verdict-secret-42' "$RV_STATE/verdicts.tsv"
-assert_absent record-verdict-out-no-secret 'verdict-secret-42' "$TMP/rv-out"
-assert_absent record-verdict-err-no-secret 'verdict-secret-42' "$TMP/rv-err"
-
 # 10. Forced stage failure (PATH-shim failing awk): fail closed — nonzero
 # rc, empty stdout (no secret passthrough), error on stderr.
 mkdir -p "$TMP/shim"
@@ -136,30 +120,6 @@ check embedded-cr-add-exit "$rc" "64"
 chmod 644 "$STATE/secrets.tsv"
 printf '%s\n' 'loose-mode-secret-1' | bash "$SR" add --ticket tick-a >/dev/null 2>&1
 check loose-mode-tightened "$(stat -c '%a' "$STATE/secrets.tsv")" "600"
-
-# 14. record-verdict redactor failure is fail-closed (audit-p0 A1):
-# selective PATH shim fails awk only for the registry scan (secrets.tsv),
-# so the real redactor exits nonzero while record-verdict's own dispatch-
-# log awk check still passes. Expect die 64 and NO verdict row appended.
-printf '1700000200\t2026-12-01T01:00:00Z\taudits\tplan\topencode-go/muse-ember-1.1\thigh\ttick-rv-fail\tresearch\t\n' >>"$RV_STATE/dispatch-log.tsv"
-printf '%s\n' 'verdict-fail-secret-1' | OPENCODE_EXEC_STATE="$RV_STATE" bash "$SR" add --ticket tick-rv-fail >/dev/null 2>&1
-_rv_rows_before="$(wc -l <"$RV_STATE/verdicts.tsv" | tr -d ' ')"
-mkdir -p "$TMP/rv-shim"
-_real_awk_rv="$(command -v awk)"
-{
-  printf '#!/bin/sh\n'
-  printf 'case " $* " in *secrets.tsv*) echo shim-awk-boom >&2; exit 1;; esac\n'
-  printf 'exec "%s" "$@"\n' "$_real_awk_rv"
-} >"$TMP/rv-shim/awk"
-chmod +x "$TMP/rv-shim/awk"
-rc=0
-PATH="$TMP/rv-shim:$PATH" ROLE_SCOPE_ALLOW_TESTS=1 OPENCODE_EXEC_STATE="$RV_STATE" bash "$HERE/record-verdict.sh" \
-  --ticket tick-rv-fail --audit-ref 1700000200 --path 'tests/**' \
-  --note 'leak verdict-fail-secret-1 end' >"$TMP/rv-fail-out" 2>"$TMP/rv-fail-err" || rc=$?
-check record-verdict-redact-fail-exit "$rc" "64"
-assert_present record-verdict-redact-fail-msg 'secret redaction failed' "$TMP/rv-fail-err"
-check record-verdict-redact-fail-row-count "$(wc -l <"$RV_STATE/verdicts.tsv" | tr -d ' ')" "$_rv_rows_before"
-assert_absent record-verdict-redact-fail-no-row 'tick-rv-fail' "$RV_STATE/verdicts.tsv"
 
 # 15. B1 encrypt roundtrip: plaintext add -> encrypt -> redact redacts ->
 #     plaintext gone; encrypt idempotent; neither-file is a pass.

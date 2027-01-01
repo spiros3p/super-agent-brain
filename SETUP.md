@@ -84,7 +84,7 @@ Follow script phase by phase.
 ## Phase 5 - Materialize Brain, Onboard Child Repo Skills & Boot
 
 11. **Write all workspace files**:
-    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); for each non-Node repo also declare `# VERIFY_CMD_<SLUG>=<command>` / `# RELEASE_CMD_<SLUG>=<command>` (slug = dir basename uppercased, non-alnum→`_`) so `scripts/executor-preflight.sh` and `scripts/release-guard.sh` run the repo's own commands instead of npm/`package.json` defaults.
+    - Update `scripts/workspace.conf` (`# WORKSPACE_SLUG=<slug>` + `<dir>|<remote>` lines); for each non-Node repo also declare `# VERIFY_CMD_<SLUG>=<command>` (slug = dir basename uppercased, non-alnum→`_`) so `scripts/executor-preflight.sh` and the post-build verify gate run the repo's own command instead of npm/`package.json` defaults.
     - Update `.gitignore` to ignore every child repo directory at the workspace root.
     - Populate `AGENTS.md`, `INIT.md`, `PLATFORM.md` (§Service index, §Current state and orchestration topology), `BUSINESS.md` (incl. §Vocabulary), `OPERATIONS.md`, `ROUTING.md`, `AUTONOMY.md`, and `CHECKS.md`. Ensure zero unfilled FILL markers remain in active sections (doctor.sh `placeholders` check).
     - Initialize `TICKETS.json` from `TICKETS.example.json` (verify `git check-ignore TICKETS.json` succeeds).
