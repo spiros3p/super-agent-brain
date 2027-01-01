@@ -146,6 +146,37 @@ Template: every section below contains Trigger / Preconditions / Steps / Verific
 - **Rollback**: recreate the ref from the merged SHA (`git branch <branch> <sha>`, push the ref back) — commits stay in base history regardless.
 - **Limits**: merged branches only, after the merge is recorded; never delete unmerged or closed-without-merge branches under this runbook; one prune pass per merge batch.
 
+## Local dev workflow (super-agent-brain itself)
+
+Answer first: this workflow applies to **this repo only**. Child repos use
+runner tasks + owner merges, never this epic/step branch flow.
+
+- **Trigger**: any change to super-agent-brain itself, docs included.
+- **Preconditions**: roundtable (builder+DeepSeek+Qwen) held before each
+  epic; owner decisions taken via grilling rounds and recorded before
+  dispatch.
+- **Steps**:
+  1. Epic branch `epic/<name>` off `main`.
+  2. Step branches `opencode/<ticket>`; PRs target the epic branch, never
+     `main` directly.
+  3. Each step: DeepSeek standing-reviewer Ship verdict in ponytail-review
+     format before merge into the epic branch.
+  4. Final whole-epic GLM review before the final `epic/<name>` -> `main` PR.
+  5. Final PR left for owner merge/tag/release, unless the owner explicitly
+     delegates that merge in chat.
+- **Verification**: step Ship verdict recorded on the step PR; whole-epic
+  GLM review recorded on the final PR.
+- **Rollback**: unmerged step/epic branch — close it, no history rewrite on
+  `main`.
+- **Limits (ALWAYS)**:
+  - No direct commits to `main`; no orchestrator direct production edits —
+    docs changes go through branch+PR too.
+  - Manual-commit recovery ONLY for wrapper blockers (scanner FP, size
+    guard, session death), with orchestrator spot-verify noted in the PR
+    body. Any other manual commit is out of workflow.
+  - Scope note: child repos are exempt — they use runner tasks + owner
+    merges.
+
 ## Queue pump cron (U13)
 
 Answer first: when `U13` enabled in `CHECKS.md`, install cron entry below on workspace host (replace `/path/to/super-agent-brain` with workspace root path).
