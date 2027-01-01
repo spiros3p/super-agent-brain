@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 rc=0
 adr018_hits="$(grep -rn "ADR-018" --include="*.sh" --include="*.md" --include="*.json" --include="*.yml" --include="*.yaml" --include="*.py" --include="*.txt" "$REPO" \
-  --exclude-dir=.git --exclude-dir=.opencode-exec --exclude-dir=.opencode-exec-sessions --exclude=check-adr-refs.test.sh \
+  --exclude-dir=.git --exclude-dir=.opencode-exec --exclude-dir=.opencode-exec-sessions --exclude=check-adr-refs.test.sh --exclude=CHANGELOG.md \
   | grep -v "/DECISIONS/README.md:" || true)"
 if [ -n "$adr018_hits" ]; then
   echo "FAIL: stale ADR-018 reference found (only the DECISIONS/README.md tombstone may name it):" >&2
@@ -38,7 +38,7 @@ fi
 # or REVIEW.md. Enforcement context = an enforcement verb/gate word on the
 # same line; lines framed as deleted/removed/formerly/historical are exempt,
 # as are superseded ADRs (historical decision text) and CHANGELOG.md.
-deleted_re='dispatch-guard\.sh|opencode-exec\.sh|pr-create\.sh|pr-gate\.sh|pr-merge\.sh|role-scope\.sh|record-verdict|check-pr-provenance\.sh|check-review-model\.sh|release-guard\.sh|owner-confirm\.sh|check-brief-risk\.sh|token-scope-check\.sh|queue-pump\.sh|repo-queue\.sh|init\.sh'
+deleted_re='dispatch-guard\.sh|opencode-exec\.sh|main-dir\.sh|pr-create\.sh|pr-gate\.sh|pr-merge\.sh|role-scope\.sh|record-verdict|check-pr-provenance\.sh|check-review-model\.sh|release-guard\.sh|owner-confirm\.sh|check-brief-risk\.sh|token-scope-check\.sh|queue-pump\.sh|repo-queue\.sh|init\.sh'
 enforcement_re='enforc|gated|gate|refus|reject|fail[ -]closed|validat|prohibit|denied|denies|blocks|required|must'
 for f in "$REPO"/DECISIONS/*.md "$REPO/ROUTING.md" "$REPO/REVIEW.md"; do
   [ -f "$f" ] || continue
