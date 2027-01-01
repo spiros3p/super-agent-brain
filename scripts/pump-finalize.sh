@@ -159,13 +159,19 @@ return 0
 #   local_only=1 in last-run = no-origin repo, done without PR/push.
 _pf_run_dir() { printf '%s/runs/%s__%s' "$STATE" "$(queue_slug "$1")" "$2"; }
 
-_pf_latest_review() { # <repo> <ticket> -> "<outcome> <evidence_class>" (latest review-outcomes row; capture fallback when no row)
-  local _row="" _cap="" _last=""
-  _row="$(awk -F'\t' -v t="$2" 'NR>1 && $3==t && $5!="" {o=$5; e=$8} END {if (o!="") print o" "e}' "$STATE/review-outcomes.tsv" 2>/dev/null || true)"
-  if [ -n "$_row" ]; then printf '%s\n' "$_row"; return 0; fi
+_pf_latest_review() { # <repo> <ticket> <dir> -> "<outcome> <evidence_class>": latest review-outcomes row matched by ticket AND branch head (repo identity via have_dir branch tip, else dispatch-outcomes repo+ticket head join); capture fallback only when no matching row exists
+  local _row="" _cap="" _last="" _head="" _caphead=""
+  _head="$(git -C "$3" rev-parse --verify --quiet "refs/heads/opencode/$2^{commit}" 2>/dev/null || true)"
+  if [ -z "$_head" ]; then _head="$(awk -F'\t' -v t="$2" -v r="$1" 'NR>1 && $3==t && $5==r {h=$7} END {print h}' "$STATE/dispatch-outcomes.tsv" 2>/dev/null || true)"; fi
+  if [ -n "$_head" ]; then
+    _row="$(awk -F'\t' -v t="$2" -v h="$_head" 'NR>1 && $3==t && $4==h && $5!="" {o=$5; e=$8} END {if (o!="") print o" "e}' "$STATE/review-outcomes.tsv" 2>/dev/null || true)"
+    if [ -n "$_row" ]; then printf '%s\n' "$_row"; return 0; fi
+  fi
   _cap="$(_pf_run_dir "$1" "$2")/review-output.txt"
   if [ -r "$_cap" ]; then
     _last="$(awk '{sub(/\r$/,"")} NF {line=$0} END {print line}' "$_cap" 2>/dev/null || true)"
+    _caphead="$(printf '%s' "$_last" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^head=/) {sub(/^head=/,"",$i); print $i}}' 2>/dev/null || true)"
+    if [ -n "$_head" ] && [ -n "$_caphead" ] && [ "$_caphead" != "$_head" ]; then printf 'missing -\n'; return 0; fi
     case "$_last" in
       'SABO_RESULT status=approved head='*) printf 'ok marker\n'; return 0 ;;
       'SABO_RESULT status=rejected head='*) printf 'rejected marker\n'; return 0 ;;
@@ -173,6 +179,11 @@ _pf_latest_review() { # <repo> <ticket> -> "<outcome> <evidence_class>" (latest 
     esac
   fi
   printf 'missing -\n'
+}
+
+_pf_block_unverified() { # <repo> <ticket> <dir> <evidence> <rounds> <repair> <pidfile>: mechanic-loss block (MUST2, never fallback/repair)
+  _pf_evidence "$1" "$2" "review_mechanic_loss=1 outcome=unverified evidence=$4 review_rounds=$5 repair_rounds=$6"
+  _pf_block "$1" "$2" "pump: review outcome unverified for $2 (mechanic loss evidence=$4); queue not done" "$7"
 }
 
 _pf_findings() { # <capture>: Must/Should sections, SABO_* marker lines stripped (fallback: non-marker tail)
@@ -216,10 +227,9 @@ review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-
   case "$lane" in review|review-fallback) ;; *) return 0 ;; esac
   local _repo="$repo" _ticket="$ticket" _lane="$lane" _dir="$have_dir" _pid="$pidfile"
   local _latest="" _outcome="" _ev="" _rounds=1 _repair=0 _rc=0 _findings="" _brief="" _rebrief="" _bp="" _cap=""
-  _latest="$(_pf_latest_review "$_repo" "$_ticket")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
+  _latest="$(_pf_latest_review "$_repo" "$_ticket" "$_dir")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
   if [ "$_outcome" = "unverified" ]; then
-    _pf_evidence "$_repo" "$_ticket" "review_mechanic_loss=1 outcome=unverified evidence=$_ev review_rounds=$_rounds repair_rounds=0"
-    _pf_block "$_repo" "$_ticket" "pump: review outcome unverified for $_ticket (mechanic loss evidence=$_ev); queue not done" "$_pid"
+    _pf_block_unverified "$_repo" "$_ticket" "$_dir" "$_ev" "$_rounds" 0 "$_pid"
     return 2
   fi
   [ "$_outcome" = "rejected" ] || return 0
@@ -244,15 +254,14 @@ review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-
     if [ -n "$_bp" ] && [ -r "$_bp" ]; then _rebrief="$(cat "$_bp")"; else _rebrief="$(printf 'Scope: %s opencode/%s\nRe-review ticket %s after repair round %s.' "$_repo" "$_ticket" "$_ticket" "$_repair")"; fi
     _rc=0; _pf_dispatch "$_lane" "$_ticket" "$_dir" review "$_rebrief" || _rc=$?
     _rounds=$((_rounds + 1))
+    _latest="$(_pf_latest_review "$_repo" "$_ticket" "$_dir")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
+    if [ "$_outcome" = "unverified" ]; then # MUST2: classify BEFORE the rc check (unverified re-review exits 1 by design)
+      _pf_block_unverified "$_repo" "$_ticket" "$_dir" "$_ev" "$_rounds" "$_repair" "$_pid"
+      return 2
+    fi
     if [ "$_rc" -ne 0 ]; then
       _pf_evidence "$_repo" "$_ticket" "outcome=re-review-failed rc=$_rc review_rounds=$_rounds repair_rounds=$_repair"
       _pf_block "$_repo" "$_ticket" "pump: re-review failed rc=$_rc for $_ticket review_rounds=$_rounds repair_rounds=$_repair; queue not done" "$_pid"
-      return 2
-    fi
-    _latest="$(_pf_latest_review "$_repo" "$_ticket")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
-    if [ "$_outcome" = "unverified" ]; then
-      _pf_evidence "$_repo" "$_ticket" "review_mechanic_loss=1 outcome=unverified evidence=$_ev review_rounds=$_rounds repair_rounds=$_repair"
-      _pf_block "$_repo" "$_ticket" "pump: review outcome unverified for $_ticket (mechanic loss evidence=$_ev); queue not done" "$_pid"
       return 2
     fi
   done
@@ -260,35 +269,78 @@ review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-
   return 0
 }
 
-_pf_provider_match() { # <repo> <ticket> <lane>: rc0 iff capture-tail (last 50 lines of spawn/review/last-run/session logs) matches the provider/transport signature
-  local _rd="" _role="${3%-fallback}" _f="" _pat='provider[[:space:][:punct:]]{0,4}(error|unavailable|failed|failure)|rate[ _-]?limit|overloaded|too many requests|(http|status|code)[^0-9]{0,4}(429|502|503|529)([^0-9]|$)|connection (reset|refused|timed out|closed|error)|service unavailable|temporarily unavailable|upstream (error|unavailable)|network (error|unreachable)|api connection|timed out'
+_pf_provider_match() { # <repo> <ticket> <lane>: rc0 iff the LAST 50 lines of the wrapper spawn capture match the provider/transport signature. ONLY spawn-output.txt is scanned (review lanes: their review-output.txt is the same tee capture); session logs/brief prose are never scanned (false matches).
+  local _rd="" _f="" _pat='provider[[:space:][:punct:]]{0,4}(error|unavailable|failed|failure)|rate[ _-]?limit|overloaded|too many requests|(http|status|code)[^0-9]{0,4}(429|502|503|529)([^0-9]|$)|connection (reset|refused|timed out|closed|error)|service unavailable|temporarily unavailable|upstream (error|unavailable)|network (error|unreachable)|api connection|timed out'
   _rd="$(_pf_run_dir "$1" "$2")"
-  for _f in "$_rd/spawn-output.txt" "$_rd/review-output.txt" "$_rd/last-run.txt" "$STATE/sessions/$(queue_slug "$1")__${_role}__$2/data/opencode/log/"*; do
-    [ -f "$_f" ] || continue
-    if tail -n 50 "$_f" 2>/dev/null | grep -qiE "$_pat"; then return 0; fi
+  _f="$_rd/spawn-output.txt"
+  case "$3" in review|review-fallback) _f="$_rd/review-output.txt" ;; esac
+  [ -f "$_f" ] || return 1
+  tail -n 50 "$_f" 2>/dev/null | grep -qiE "$_pat"
+}
+
+_pf_base_tip() { # <dir> <ticket>: tip of the recorded base (branch.opencode/<ticket>.opencodeBase, set by exec-sync) else the resolved base exec-sync would use (origin/HEAD -> origin/dev -> local dev/main/master); empty when unresolvable
+  local _b="" _tip="" _ref="" _hb=""
+  _b="$(git -C "$1" config --get "branch.opencode/$2.opencodeBase" 2>/dev/null || true)"
+  if [ -n "$_b" ]; then
+    for _ref in "refs/remotes/origin/$_b" "refs/heads/$_b"; do
+      _tip="$(git -C "$1" rev-parse --verify --quiet "${_ref}^{commit}" 2>/dev/null || true)"
+      [ -n "$_tip" ] && { printf '%s\n' "$_tip"; return 0; }
+    done
+    return 0
+  fi
+  _hb="$(git -C "$1" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [ -n "$_hb" ]; then
+    _b="${_hb#refs/remotes/origin/}"
+    for _ref in "refs/remotes/origin/$_b" "refs/heads/$_b"; do
+      _tip="$(git -C "$1" rev-parse --verify --quiet "${_ref}^{commit}" 2>/dev/null || true)"
+      [ -n "$_tip" ] && { printf '%s\n' "$_tip"; return 0; }
+    done
+  fi
+  for _ref in refs/remotes/origin/dev refs/heads/dev refs/heads/main refs/heads/master refs/remotes/origin/main refs/remotes/origin/master; do
+    _tip="$(git -C "$1" rev-parse --verify --quiet "${_ref}^{commit}" 2>/dev/null || true)"
+    [ -n "$_tip" ] && { printf '%s\n' "$_tip"; return 0; }
   done
-  return 1
+  return 0
+}
+
+_pf_restore_stash() { # <dir> <ticket> <stash-ref>: apply stash onto the ticket branch and commit it as starting state (fallback wrapper then attaches clean, its dirty gate/crash-recovery never sees restored work as new dirt). rc0 restored; rc1 failed/none with tree left clean on the ticket branch (stash itself preserved). Caller records the ref either way.
+  local _dir="$1" _tk="$2" _ref="$3"
+  case "$_ref" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#_ref}" -eq 40 ] || return 1
+  git -C "$_dir" rev-parse --verify --quiet "${_ref}^{commit}" >/dev/null 2>&1 || return 1
+  [ -z "$(git -C "$_dir" status --porcelain 2>/dev/null || true)" ] || return 1
+  git -C "$_dir" checkout -q "opencode/$_tk" >/dev/null 2>&1 || return 1
+  if ! git -C "$_dir" stash apply "$_ref" >/dev/null 2>&1; then
+    git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; git -C "$_dir" clean -fd -q >/dev/null 2>&1 || true
+    return 1
+  fi
+  git -C "$_dir" add -A >/dev/null 2>&1 || true
+  if git -C "$_dir" diff --cached --quiet 2>/dev/null; then git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; return 1; fi
+  if ! git -C "$_dir" commit -q -m "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>&1; then
+    git -C "$_dir" -c user.name="sabo-fallback" -c user.email="sabo-fallback@localhost" commit -q -m "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>&1 || {
+      git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; git -C "$_dir" clean -fd -q >/dev/null 2>&1 || true; return 1; }
+  fi
+  return 0
 }
 
 provider_fallback_once() { # <exec_code>: E4/F27 (v1 step 7). rc0 fallback succeeded (outcome wins, caller falls through), rc2 handled-blocked, rc1 ineligible (legacy block). Uses caller locals repo/ticket/lane/have_dir/tip_before/pidfile.
-  local _code="$1" _rd="" _fb="" _tclass="" _brief="" _bp="" _af="" _stash="none" _dirty="" _rc=0 _tip_now="ABSENT"
+  local _code="$1" _rd="" _fb="" _tclass="" _brief="" _bp="" _af="" _stash="none" _stash_src="none" _dirty="" _rc=0 _tip_now="ABSENT" _wref="" _latest="" _restored=""
   case "$lane" in ''|*-fallback|smoke) return 1 ;; esac
   _fb="${lane}-fallback"
   [ -f "$ROOT/opencode/models/$_fb.json" ] || return 1
+  case "$lane" in review|review-fallback)
+    _latest="$(_pf_latest_review "$repo" "$ticket" "$have_dir")"
+    if [ "${_latest%% *}" = "unverified" ]; then _pf_block_unverified "$repo" "$ticket" "$have_dir" "${_latest#* }" 1 0 "$pidfile"; return 2; fi ;;
+  esac
   _rd="$(_pf_run_dir "$repo" "$ticket")"
   if [ -f "$_rd/provider-fallback.txt" ] && grep -q '^fallback_attempted=1' "$_rd/provider-fallback.txt" 2>/dev/null; then return 1; fi
   _tip_now="$(git -C "$have_dir" rev-parse --verify --quiet "refs/heads/opencode/$ticket^{commit}" 2>/dev/null || true)"; [ -n "$_tip_now" ] || _tip_now="ABSENT"
   if [ "$tip_before" = "ABSENT" ]; then
     # Branch created at spawn sits AT the base tip: no agent commits iff
-    # tip is absent or equals a base candidate tip (main/dev/master, local or origin).
+    # tip is absent or equals the recorded/resolved base tip (SHOULD6).
     if [ "$_tip_now" != "ABSENT" ]; then
-      local _bc="" _bt="" _base_tip=""
-      for _bc in main dev master; do
-        for _bt in "refs/heads/$_bc" "refs/remotes/origin/$_bc"; do
-          _base_tip="$(git -C "$have_dir" rev-parse --verify --quiet "${_bt}^{commit}" 2>/dev/null || true)"
-          [ -n "$_base_tip" ] && [ "$_base_tip" = "$_tip_now" ] && break 2
-        done
-      done
+      local _base_tip=""
+      _base_tip="$(_pf_base_tip "$have_dir" "$ticket")"
       [ -n "$_base_tip" ] && [ "$_base_tip" = "$_tip_now" ] || return 1 # agent commits on a fresh branch: business outcome, never fallback
     fi
   else
@@ -296,23 +348,42 @@ provider_fallback_once() { # <exec_code>: E4/F27 (v1 step 7). rc0 fallback succe
   fi
   if grep -qE '^verify=(fail|blocked|unverified)' "$_rd/last-run.txt" 2>/dev/null; then return 1; fi # verify/business failure, never fallback
   _pf_provider_match "$repo" "$ticket" "$lane" || return 1
-  _dirty="$(git -C "$have_dir" status --porcelain 2>/dev/null || true)"
-  if [ -n "$_dirty" ]; then # preserve partial work via dirty-finish stash mechanics; never lose tree state
-    if [ "$have_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
-      git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _rc=$?
-    else
-      git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" >/dev/null 2>&1 || _rc=$?
+  # Partial-work stash (MUST4): prefer the wrapper finalize's own
+  # sabo-dirty-finish stash recorded in this run's last-run.txt
+  # (dirty_finish_stash=, exec-outcome) when its ref still resolves to a
+  # commit; otherwise preserve a still-dirty tree (stub-bypass path) via
+  # the same stash mechanics. Never lose tree state either way.
+  _wref="$(grep '^dirty_finish_stash=' "$_rd/last-run.txt" 2>/dev/null | tail -n 1 | cut -d= -f2 || true)"
+  if [ -n "$_wref" ] && git -C "$have_dir" rev-parse --verify --quiet "${_wref}^{commit}" >/dev/null 2>&1; then
+    _stash="$_wref"; _stash_src="wrapper-dirty-finish"
+  else
+    _dirty="$(git -C "$have_dir" status --porcelain 2>/dev/null || true)"
+    if [ -n "$_dirty" ]; then
+      if [ "$have_dir" = "$(cd "$ROOT" && pwd -P)" ]; then
+        git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" -- ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || _rc=$?
+      else
+        git -C "$have_dir" stash push --include-untracked -m "sabo provider-fallback ticket=$ticket ts=$(date +%s)" >/dev/null 2>&1 || _rc=$?
+      fi
+      if [ "$_rc" -ne 0 ]; then
+        bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: provider fallback stash failed for $ticket (exec rc $_code); partial work preserved dirty, fallback not dispatched" >/dev/null
+        echo "queue-pump: provider fallback stash FAILED for $ticket; blocked, tree preserved, continuing" >&2
+        return 2
+      fi
+      _stash="$(git -C "$have_dir" rev-parse 'stash@{0}' 2>/dev/null || true)"; [ -n "$_stash" ] || _stash="unknown"
+      _stash_src="pump-stash"
     fi
-    if [ "$_rc" -ne 0 ]; then
-      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: provider fallback stash failed for $ticket (exec rc $_code); partial work preserved dirty, fallback not dispatched" >/dev/null
-      echo "queue-pump: provider fallback stash FAILED for $ticket; blocked, tree preserved, continuing" >&2
-      return 2
-    fi
-    _stash="$(git -C "$have_dir" rev-parse 'stash@{0}' 2>/dev/null || true)"; [ -n "$_stash" ] || _stash="unknown"
   fi
   mkdir -p "$_rd" 2>/dev/null || true
-  printf 'fallback_attempted=1 fallback_lane=%s exec_rc=%s stash=%s signature=provider-transport\n' "$_fb" "$_code" "$_stash" >"$_rd/provider-fallback.txt"
-  _pf_evidence "$repo" "$ticket" "fallback_attempted=1 fallback_lane=$_fb exec_rc=$_code stash=$_stash signature=provider-transport"
+  printf 'fallback_attempted=1 fallback_lane=%s exec_rc=%s stash=%s stash_source=%s signature=provider-transport\n' "$_fb" "$_code" "$_stash" "$_stash_src" >"$_rd/provider-fallback.txt"
+  _pf_evidence "$repo" "$ticket" "fallback_attempted=1 fallback_lane=$_fb exec_rc=$_code stash=$_stash stash_source=$_stash_src signature=provider-transport"
+  # Restore partial work into the fallback checkout BEFORE spawn (commit
+  # on the ticket branch = starting state for the fallback wrapper).
+  _restored="none"
+  if [ "$_stash" != "none" ] && [ "$_stash" != "unknown" ]; then
+    if _pf_restore_stash "$have_dir" "$ticket" "$_stash"; then _restored="$_stash"; else _restored="failed:$_stash"; fi
+    printf 'restored_stash=%s\n' "$_restored" >>"$_rd/provider-fallback.txt"
+    _pf_evidence "$repo" "$ticket" "fallback_stash_restored=$_restored stash_source=$_stash_src"
+  fi
   _af="$STATE/queue/$(queue_slug "$repo")__$ticket.args"
   if [ -f "$_af" ]; then _tclass="$(awk 'prev=="--task-class" {print; exit} {prev=$0}' "$_af" 2>/dev/null || true)"; fi
   case "$_tclass" in ''|*[!A-Za-z-]*) _tclass="fix" ;; esac
@@ -359,6 +430,17 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
   # stop-local runs ONCE in main after the final barrier (R2), not here.
 
   if [ "$exec_code" -ne 0 ]; then
+    # MUST2: review lanes classify the latest review outcome FIRST —
+    # unverified (real wrapper exits 1) is a mechanic loss: block with
+    # evidence, never provider-fallback, never the repair loop.
+    case "$lane" in review|review-fallback)
+      local _uv_latest=""
+      _uv_latest="$(_pf_latest_review "$repo" "$ticket" "$have_dir")"
+      if [ "${_uv_latest%% *}" = "unverified" ]; then
+        _pf_block_unverified "$repo" "$ticket" "$have_dir" "${_uv_latest#* }" 1 0 "$pidfile"
+        return 2
+      fi ;;
+    esac
     local _fb_rc=0
     provider_fallback_once "$exec_code" || _fb_rc=$?
     if [ "$_fb_rc" -eq 0 ]; then

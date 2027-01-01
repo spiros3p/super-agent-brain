@@ -167,7 +167,6 @@ case "$LANE" in
 esac
 return 0
 }
-
 # record_as_run_review: as-run record + delivery receipt (globals: _outcome_sha)
 record_as_run_review() {
 # As-run reviewer evidence (S3): record served model into review-model-checks.tsv (latest-wins; gaps -> 'unknown'). Warns only.
@@ -557,6 +556,7 @@ if [ -n "$_restored_dirty" ]; then
   else
     _stash_ref="FAILED"
   fi
+  [[ "$_stash_ref" =~ ^[0-9a-f]{40}$ ]] && printf 'dirty_finish_stash=%s\n' "$_stash_ref" >>"$STATE/last-run.txt" 2>/dev/null || true # v1s7 fix: pump fallback restores this ref
   _df_ledger="$STATE_ROOT/dirty-finishes.tsv"
   if ! ledger_append_locked "$_df_ledger" \
       "$(printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc')" \

@@ -232,9 +232,16 @@ BASE=""
 # Repos WITH origin keep the remote flow below byte-identical.
 if ! git -C "$REAL_DIR" remote get-url origin >/dev/null 2>&1; then
   local _lb=""
-  for _lb in dev main master; do
-    if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_lb" >/dev/null 2>&1; then BASE="$_lb"; break; fi
-  done
+  # Recorded base first (v1s7 fix): a dispatch starting ON the ticket
+  # branch (e.g. restored partial work for a fallback) must reuse the
+  # base exec-sync recorded at branch creation, whatever its name.
+  _lb="$(git -C "$REAL_DIR" config --get "branch.$BRANCH.opencodeBase" 2>/dev/null || true)"
+  if [ -n "$_lb" ] && git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_lb" >/dev/null 2>&1; then BASE="$_lb"; fi
+  if [ -z "$BASE" ]; then
+    for _lb in dev main master; do
+      if git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$_lb" >/dev/null 2>&1; then BASE="$_lb"; break; fi
+    done
+  fi
   if [ -z "$BASE" ]; then BASE="$(git -C "$REAL_DIR" branch --show-current 2>/dev/null || true)"; fi
   case "$BASE" in ''|opencode/*) BASE="main" ;; esac
   if ! git -C "$REAL_DIR" rev-parse --verify --quiet "refs/heads/$BASE" >/dev/null; then

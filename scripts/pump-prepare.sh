@@ -67,6 +67,9 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
     return 2
   fi
   lane="$(arg_value --lane)"
+  # v1s7 fix MUST3: clear the provider-fallback tried-once guard at the
+  # start of each queue run so requeue/reused ticket names can fallback again.
+  rm -f "$STATE/runs/$(queue_slug "$repo")__$ticket/provider-fallback.txt" 2>/dev/null || true
   local owner_confirmation=""
   owner_confirmation="$(arg_value --owner-confirmation)"
 

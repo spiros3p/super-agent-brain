@@ -5182,6 +5182,7 @@ if [ "$pf5_rc" -eq 0 ] && [ -n "$_pf5_tip" ] && [ "$_pf5_msg" = "build(t-localon
     && [ "$(cur "$TMP/svc-local")" = "main" ] \
     && grep -qF "local commit only" "$TMP/pf5-localonly.err" \
     && grep -qF "local_only=1" "$(run_state_dir svc-local t-localonly)/last-run.txt" 2>/dev/null \
+    && [ -f "$(run_state_dir svc-local t-localonly)/spawn-output.txt" ] \
     && ! grep -qF "push failed" "$TMP/pf5-localonly.err" \
     && ! grep -qF "FAIL: post-push" "$TMP/pf5-localonly.err"; then
   echo "ok: pf5-localonly-full-dispatch"; PASS=$((PASS+1))
