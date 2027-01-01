@@ -1,0 +1,22 @@
+state_db = ".sabo/state.db"
+workspace = "super-agent-brain"
+
+[[repos]]
+name = "super-agent-brain"
+path = "/workspace/super-agent-brain-workspace"
+verify = "bash scripts/run-tests.sh"
+
+[lanes]
+build = "opencode-go/muse-ember-1.1"
+review = "opencode-go/glm-5.3-flash"
+plan = "opencode-go/glm-5.3-flash"
+build_fallback = "opencode-go/deepseek-v4.1-flash"
+opencode_bin = "opencode"
+gh_bin = "gh"
+gitleaks_bin = "/home/agent/.local/bin/gitleaks"
+
+[worker]
+poll_seconds = 5
+run_timeout_seconds = 3600
+verify_timeout_seconds = 900
+notify_url = ""
