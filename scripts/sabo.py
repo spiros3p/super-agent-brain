@@ -141,7 +141,8 @@ def cas(conn, task_id, expected, new_state, **fields):
 
 def journal_start(conn, task_id, lane, evidence):
     cur = conn.execute("INSERT INTO runs (task_id, lane, started_at, evidence_json) VALUES (?, ?, ?, ?)",
-                       (task_id, lane, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), json.dumps(redact_ev(evidence))))
+                       (task_id, lane, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        json.dumps(redact_ev(evidence))))
     conn.commit()
     return cur.lastrowid
 
@@ -277,8 +278,7 @@ def kill_tagged_leftovers(tag):
             break
     victims = []
     for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit() or int(entry.name) in skip:
-            continue
+        if not entry.name.isdigit() or int(entry.name) in skip: continue
         try:
             env = (entry / "environ").read_bytes()
         except OSError:
@@ -823,6 +823,10 @@ class Executor:
         run_id = None
         try:
             run_id = journal_start(self.conn, self.task["id"], "finalize", {"phase": "cleanup"})
+        except Exception as exc:  # journal failure never aborts filesystem cleanup
+            ev["journal_error"] = repr(exc)
+            print(f"sabo finalize: journal_start failed ({exc!r}); cleanup still runs", file=sys.stderr, flush=True)
+        try:
             cur = git_out(self.repo, "branch", "--show-current")
             sb = self.start_branch
             restore = sb if sb and not sb.startswith("opencode/") else self.base_name
@@ -836,27 +840,32 @@ class Executor:
                 ev["checkout_rc"] = git(self.repo, "checkout", "-q", restore).returncode
             ev["branch_after"] = git_out(self.repo, "branch", "--show-current")
             ev["clean"] = not dirty_now
-            ev["sweep"] = self._sweep_session_logs()
         except Exception as exc:  # cleanup must never mask the outcome
             ev["cleanup_error"] = repr(exc)
         try:
+            ev["sweep"] = self._sweep_session_logs()
+        except Exception as exc:
+            ev["sweep"] = f"failed: {exc}"
+        try:
             if run_id is not None: journal_end(self.conn, run_id, 0, ev)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"sabo finalize: journal_end failed ({exc!r}); filesystem cleanup completed", file=sys.stderr, flush=True)
+            ev["journal_error"] = repr(exc)
         return ev
     def _sweep_session_logs(self):
         root = self.state_dir / "sessions" / self.session_id
         if not root.is_dir():
             return "no-session-dir"
-        try:
-            for p in sorted(root.rglob("*")):
-                if p.is_file() and p.suffix in (".txt", ".md", ".jsonl", ".log"):
-                    new = redact_text(p.read_text(encoding="utf-8", errors="replace"))
-                    tmp = p.with_name(p.name + ".tmp")
-                    tmp.write_text(new, encoding="utf-8"); tmp.replace(p)
-            return "ok"
-        except Exception as exc:
-            return f"failed: {exc}"
+        quarantined = 0
+        for p in sorted(root.rglob("*")):
+            if not (p.is_file() and p.suffix in (".txt", ".md", ".jsonl", ".log")): continue
+            try:
+                new = redact_text(p.read_text(encoding="utf-8", errors="replace"))
+            except Exception:  # fail-closed: never leave raw session text; delete it
+                p.unlink(missing_ok=True); quarantined += 1; continue
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(new, encoding="utf-8"); tmp.replace(p)
+        return f"ok quarantined-deleted={quarantined}" if quarantined else "ok"
     def _preserve_dirty(self, ev):
         repo = self.repo
         excludes = []
@@ -1144,7 +1153,7 @@ def cmd_init(cfg, config_path, args):
     if dry:
         print(f"Dry run: would write {dest} and create state DB; nothing written."); return 0
     new = load_config(dest)
-    new.update(repos=repos, state_db=new.get("state_db") or ".sabo/state.db")
+    new.update(repos=repos, state_db=new.get("state_db") or ".sabo/state.db", workspace=_conf_slug(ws) or ws.name)
     write_toml(dest, new)
     connect(state_db_path(new, dest)).close()
     print(f"wrote {dest}\ncreated state DB at {state_db_path(new, dest)}")
@@ -1213,22 +1222,35 @@ def brief_gate_error(text):
     return None
 
 
+def _conf_slug(config_dir):
+    conf = Path(config_dir) / "scripts" / "workspace.conf"
+    if conf.is_file():
+        vals = re.findall(r"^\s*#\s*WORKSPACE_SLUG\s*=\s*(\S+)",
+                          conf.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+        if vals: return vals[-1].strip("\"'")
+    return ""
+
+
 def load_gh_agent_env(cfg, config_path):
-    slug = cfg.get("workspace") or os.environ.get("WORKSPACE_SLUG") or config_path.resolve().parent.name
+    cdir = config_path.resolve().parent
+    slug = cfg.get("workspace") or os.environ.get("WORKSPACE_SLUG") or _conf_slug(cdir) or cdir.name
     env_file = Path(os.environ.get("GH_AGENT_ENV") or Path.home() / ".config" / slug / "gh-agent.env")
-    if not env_file.is_file():
-        return
-    for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
+    if not env_file.is_file(): return
+    for lineno, raw in enumerate(env_file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line or line[0] in " \t#": continue
         if line.startswith("export "):
-            line = line[7:].strip()
-        if not line or line.startswith("#") or "=" not in line or "$(" in line or "`" in line:
-            continue
-        key, val = (s.strip() for s in line.split("=", 1))
+            line = line[7:]
+        if "=" not in line:
+            raise Fail(f"gh-agent env {env_file} line {lineno}: missing '=' (no key); refusing to start")
+        key, val = line.split("=", 1)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise Fail(f"gh-agent env {env_file} line {lineno}: invalid key '{key}'; refusing to start")
+        if "$(" in val or "`" in val:
+            raise Fail(f"gh-agent env {env_file} line {lineno}: key {key}: bad value; refusing to start")
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
             val = val[1:-1]
-        if val and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            os.environ[key] = val
+        os.environ[key] = val
 
 
 def cmd_run(cfg, config_path, args):
@@ -1245,6 +1267,9 @@ def cmd_run(cfg, config_path, args):
     gate_err = brief_gate_error(task_text)
     if gate_err:
         print(f"sabo run: {gate_err}", file=sys.stderr); return 2
+    try:
+        task_text = redact_text(task_text)
+    except Fail as exc: print(f"sabo run: {exc}", file=sys.stderr); return 1
     conn = connect(state_db_path(cfg, config_path))
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     cur = conn.execute(
@@ -1315,10 +1340,13 @@ def cmd_retry(cfg, config_path, args):
         return 2
     extra = args[1] if len(args) > 1 else ""
     new_task = task["task"] + (f"\n[retry] {extra}" if extra else "\n[retry]")
-    gate_err = brief_gate_error(extra) if extra else (brief_gate_error(new_task))
+    gate_err = brief_gate_error(new_task)
     if gate_err:
         conn.close()
         print(f"sabo retry: {gate_err}", file=sys.stderr); return 2
+    try:
+        new_task = redact_text(new_task)
+    except Fail as exc: conn.close(); print(f"sabo retry: {exc}", file=sys.stderr); return 1
     marks = ",".join("?" for _ in RETRYABLE_STATES)
     cur = conn.execute(f"UPDATE tasks SET state = 'queued', task = ?, updated = ? WHERE id = ? AND state IN ({marks})",
                        (new_task, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), task["id"], *RETRYABLE_STATES))
@@ -1333,7 +1361,9 @@ def cmd_retry(cfg, config_path, args):
 
 
 def cmd_worker(cfg, config_path, args):
-    load_gh_agent_env(cfg, config_path)
+    try:
+        load_gh_agent_env(cfg, config_path)
+    except Fail as exc: print(f"sabo worker: {exc}", file=sys.stderr); return 1
     once = "--once" in args
     db_path = state_db_path(cfg, config_path)
     old_handlers = {}

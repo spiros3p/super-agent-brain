@@ -1102,6 +1102,135 @@ def test_gh_agent_env_loaded_into_worker(tmp_path):
     assert all(b["gh_token"] is None for b in build_invocations(fx))
 
 
+def test_cleanup_runs_when_registry_breaks_post_spawn(tmp_path):
+    """MUST 1: registry breaks during verify (post-spawn) -> finalize still
+    restores base branch clean, preserves stash, quarantines raw logs."""
+    fx = Fx(tmp_path)
+    probe = "probe-secret-XYZ-12345"
+    env = _register_probe(tmp_path, probe)
+    work, _bare = fx.make_repo(origin=True)
+    (work / "break_verify.py").write_text(
+        "import os, pathlib\n"
+        "state = pathlib.Path(os.environ['OPENCODE_EXEC_STATE'])\n"
+        "(state / 'secrets.tsv').unlink(missing_ok=True)\n"
+        "(state / 'secrets.tsv.enc').write_text('Salted__fake')\n"
+        f"print('{probe}')\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "break verify")
+    git(work, "push", "-q", "origin", "main")
+    fx.add_repo(work, verify="python3 break_verify.py")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}, "stdout": f"echo {probe}\n"}])
+    tid = fx.enqueue("breaks registry", no_review=True)
+    sess = fx.ws / ".sabo" / "sessions" / f"ses_sabo_{tid}"
+    sess.mkdir(parents=True)
+    (sess / "probe.log").write_text(f"log {probe}\n")
+    res = fx.sabo("worker", "--once", expect=None, env_extra=env)
+    assert fx.task_row(tid)["state"] == "failed"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    assert not (sess / "probe.log").exists()
+    assert "journal_start failed" in (res.stdout + res.stderr)
+
+
+def test_retry_combined_size_refused(fx):
+    """MUST 2: retry gates the FULL combined task (90K + 20K > 100K refused)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("x" * 90000)
+    res = fx.sabo("retry", tid, "y" * 20000, expect=None)
+    assert res.returncode != 0 and "100000" in res.stderr
+    row = fx.task_row(tid)
+    assert row["task"] == "x" * 90000 and row["state"] == "queued"
+
+
+def test_task_text_redacted_at_rest(tmp_path):
+    """MUST 3: registered probe inside brief text is redacted before INSERT;
+    state.db bytes hold no raw probe; task still enqueues and runs."""
+    fx = Fx(tmp_path)
+    probe = "probe-secret-XYZ-12345"
+    env = _register_probe(tmp_path, probe)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    res = fx.sabo("run", "app", f"please rotate {probe} now", "--no-review", env_extra=env)
+    tid = res.stdout.split()[0]
+    raw = b""
+    for suffix in ("", "-wal", "-shm"):
+        f = fx.ws / ".sabo" / ("state.db" + suffix)
+        if f.exists():
+            raw += f.read_bytes()
+    assert probe.encode() not in raw and b"[REDACTED]" in raw
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.sabo("worker", "--once", env_extra=env)
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and "[REDACTED]" in row["task"] and probe not in row["task"]
+
+
+def test_gh_agent_slug_from_workspace_conf(tmp_path, monkeypatch):
+    """SHOULD 4: no toml workspace key -> slug from scripts/workspace.conf
+    # WORKSPACE_SLUG -> token loaded at worker startup."""
+    monkeypatch.delenv("WORKSPACE_SLUG", raising=False)
+    monkeypatch.delenv("GH_AGENT_ENV", raising=False)
+    fx = Fx(tmp_path)
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "conftestslug"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "gh-agent.env").write_text("GH_TOKEN=" + "-".join(["conf", "slug", "token", "7"]) + "\n")
+    (fx.ws / "scripts").mkdir()
+    (fx.ws / "scripts" / "workspace.conf").write_text("# WORKSPACE_SLUG=conftestslug\n")
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("conf slug please")
+    fx.sabo("worker", "--once", env_extra={"HOME": str(home)})
+    assert fx.task_row(tid)["state"] == "done"
+    gh = fx.gh_invocations()
+    assert gh and gh[0]["gh_token"] == "conf-slug-token-7"
+
+
+def test_gh_agent_env_malformed_fails_startup(tmp_path, monkeypatch):
+    """SHOULD 4: malformed gh-agent.env line aborts worker start (file+line
+    named, no values), nothing spawns."""
+    monkeypatch.delenv("WORKSPACE_SLUG", raising=False)
+    monkeypatch.delenv("GH_AGENT_ENV", raising=False)
+    fx = Fx(tmp_path)
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "ws"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "gh-agent.env").write_text("GH_TOKEN=" + "-".join(["good", "token", "1"]) + "\nBADLINE\n")
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("never runs")
+    res = fx.sabo("worker", "--once", expect=None, env_extra={"HOME": str(home)})
+    assert res.returncode != 0
+    assert "gh-agent env" in res.stderr and "line 2" in res.stderr
+    assert fx.invocations() == []
+
+
+def test_init_writes_workspace_slug(tmp_path):
+    """SHOULD 4: sabo init writes workspace=<slug> (workspace.conf slug
+    wins, else ws basename) into sabo.toml."""
+    import tomllib
+    ws = tmp_path / "ws"
+    (ws / "scripts").mkdir(parents=True)
+    (ws / "scripts" / "workspace.conf").write_text("# WORKSPACE_SLUG=myslug\n")
+    repo = ws / "svc"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("seed\n")
+    git(repo, "add", "-A")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@localhost",
+                    "commit", "-q", "-m", "seed"], check=True)
+    res = subprocess.run([sys.executable, str(SABO), "init", "--dir", str(ws)],
+                         cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    with (ws / "sabo.toml").open("rb") as fh:
+        assert tomllib.load(fh)["workspace"] == "myslug"
+
+
 def test_verdict_padded_marker_unverified(fx):
     """SHOULD: padded SABO_RESULT line is malformed (C5 strips CR only)."""
     work, _bare = fx.make_repo(origin=True)
