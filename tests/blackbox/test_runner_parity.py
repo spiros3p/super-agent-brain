@@ -1,0 +1,929 @@
+"""Black-box parity suite for scripts/sabo.py (v1 step 9a).
+
+Drives the real CLI against throwaway repos + local bare remotes. The
+opencode/gh/gitleaks binaries are stubs pointed to by sabo.toml keys only
+(opencode_bin / gh_bin / gitleaks_bin - no env seams, F23). The opencode
+stub consumes a scripted plan (stub-plan.json beside the stub): each step
+may write files, commit, choose rc/stderr, or (review steps) emit a
+SABO_RESULT verdict. Every invocation is logged to invocations.jsonl.
+"""
+
+import importlib.util
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SABO = ROOT / "scripts" / "sabo.py"
+
+OPENCODE_STUB = r'''
+import json, os, subprocess, sys, time
+from pathlib import Path
+here = Path(__file__).resolve().parent
+started = time.time()
+argv = sys.argv[1:]
+session = model = agent = None
+for i, a in enumerate(argv):
+    if a in ("--session-id", "--session") and i + 1 < len(argv):
+        session = argv[i + 1]
+    if a == "-m" and i + 1 < len(argv):
+        model = argv[i + 1]
+    if a == "--agent" and i + 1 < len(argv):
+        agent = argv[i + 1]
+prompt = argv[-1] if argv else ""
+with open(here / "started.jsonl", "a") as fh:
+    fh.write(json.dumps({"pid": os.getpid(), "started": started}) + "\n")
+# Allowlist mirroring real `opencode run --help` (v2.7.0): unknown flags
+# (incl. --session-id) are rejected like the real CLI.
+VALUE_FLAGS = {"--session", "-s", "--model", "-m", "--agent", "--format",
+               "--file", "-f", "--title", "--log-level", "--server",
+               "--worktree", "-w", "--completions"}
+BOOL_FLAGS = {"--standalone", "--auto", "--continue", "-c", "--fork",
+              "--archived", "--thinking", "--help", "-h", "--version", "-v",
+              "--print-logs", "--wizard"}
+def valid_argv(a):
+    if not a or a[0] != "run":
+        return False
+    toks = a[1:-1] if len(a) > 1 else []
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if tok in VALUE_FLAGS:
+            i += 2
+        elif tok in BOOL_FLAGS:
+            i += 1
+        elif tok.startswith("-"):
+            return False
+        else:
+            i += 1
+    return True
+rc = 0
+kind = "review" if agent == "plan" else "build"
+step = {}
+if not valid_argv(argv):
+    print(f"error: unknown flag or bad subcommand: {argv}", file=sys.stderr)
+    rc = 2
+else:
+    plan_file = here / "stub-plan.json"
+    plan = json.loads(plan_file.read_text()) if plan_file.exists() else []
+    idx = next((i for i, s in enumerate(plan) if s.get("expect", kind) == kind), None)
+    if idx is not None:
+        step = plan.pop(idx)
+    plan_file.write_text(json.dumps(plan))
+    sleeper_pid = None
+    if step.get("sleeper"):
+        sp = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        sleeper_pid = sp.pid
+        (here / "sleeper.pid").write_text(str(sleeper_pid))
+    for rel, content in step.get("files", {}).items():
+        p = Path(rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    if step.get("commits"):
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "-c", "user.name=stub", "-c", "user.email=stub@localhost",
+                        "commit", "-q", "-m", "stub commit"], check=True)
+    if step.get("sleep"):
+        time.sleep(float(step["sleep"]))
+    if kind == "review":
+        if "raw_stdout" in step:
+            sys.stdout.write(step["raw_stdout"] + "\n")
+        else:
+            print(step.get("stdout", "Must: nothing\n").rstrip("\n"))
+            print(f"SABO_RESULT status={step.get('verdict', 'approved')}")
+    else:
+        print(step.get("stdout", "stub build done"))
+    if step.get("stderr"):
+        print(step["stderr"], file=sys.stderr)
+    rc = int(step.get("rc", 0))
+with open(here / "invocations.jsonl", "a") as fh:
+    fh.write(json.dumps({"argv": argv, "session": session, "model": model,
+                         "agent": agent, "cwd": os.getcwd(), "prompt": prompt[:4000],
+                         "pid": os.getpid(), "started": started, "ended": time.time(),
+                         "opencode_config": os.environ.get("OPENCODE_CONFIG_CONTENT")}) + "\n")
+sys.exit(rc)
+'''
+
+GH_STUB = r'''
+import json, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+with open(here / "invocations-gh.jsonl", "a") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:]}) + "\n")
+plan = {}
+pf = here / "gh-plan.json"
+if pf.exists():
+    plan = json.loads(pf.read_text())
+if plan.get("rc"):
+    print("gh: create failed", file=sys.stderr)
+    sys.exit(int(plan["rc"]))
+print("https://example.invalid/pull/42")
+'''
+
+
+def git(cwd, *args):
+    res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    assert res.returncode == 0, f"git {' '.join(args)}: {res.stderr}"
+    return res.stdout.strip()
+
+
+def write_exe(path, body):
+    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.chmod(0o755)
+
+
+class Fx:
+    def __init__(self, tmp_path, gitleaks_rc=0, build_fallback="", run_timeout=60, notify_url=""):
+        self.tmp = tmp_path
+        self.ws = tmp_path / "ws"
+        self.ws.mkdir()
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        write_exe(self.bin / "opencode-stub", OPENCODE_STUB)
+        (self.bin / "stub-plan.json").write_text("[]")
+        write_exe(self.bin / "gh-stub", GH_STUB)
+        (self.bin / "gh-plan.json").write_text("{}")
+        write_exe(self.bin / "gitleaks-stub", f"import sys\nsys.exit({gitleaks_rc})\n")
+        self.run_timeout = run_timeout
+        self.notify_url = notify_url
+        self.write_config(build_fallback)
+
+    def write_config(self, build_fallback=""):
+        def s(v):
+            return json.dumps(str(v))
+        (self.ws / "sabo.toml").write_text(
+            f'state_db = ".sabo/state.db"\n\n[lanes]\nbuild = "main/model"\n'
+            f'review = "review/model"\nplan = ""\nbuild_fallback = {s(build_fallback)}\n'
+            f'opencode_bin = {s(self.bin / "opencode-stub")}\n'
+            f'gh_bin = {s(self.bin / "gh-stub")}\n'
+            f'gitleaks_bin = {s(self.bin / "gitleaks-stub")}\n\n[worker]\n'
+            f'poll_seconds = 1\nrun_timeout_seconds = {int(self.run_timeout)}\nverify_timeout_seconds = 60\n'
+            f'notify_url = {s(self.notify_url)}\n')
+
+    def make_repo(self, origin=True, name="app"):
+        work = self.tmp / name
+        work.mkdir()
+        git(work, "init", "-q", "-b", "main")
+        git(work, "config", "user.email", "t@localhost")
+        git(work, "config", "user.name", "t")
+        (work / "README.md").write_text("seed\n")
+        (work / "verify.py").write_text(
+            "import pathlib, sys\n"
+            "p = pathlib.Path('hello.txt')\n"
+            "sys.exit(0 if p.exists() and p.read_text().strip() == 'good' else 1)\n")
+        git(work, "add", "-A")
+        git(work, "commit", "-q", "-m", "seed")
+        bare = None
+        if origin:
+            bare = self.tmp / f"{name}.git"
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+            git(work, "remote", "add", "origin", str(bare))
+            git(work, "push", "-q", "origin", "main")
+        return work, bare
+
+    def sabo(self, *args, expect=0, env_extra=None):
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run([sys.executable, str(SABO), *args], cwd=str(self.ws),
+                             capture_output=True, text=True, timeout=180, env=env)
+        if expect is not None:
+            assert res.returncode == expect, f"sabo {args}: rc={res.returncode}\n{res.stdout}\n{res.stderr}"
+        return res
+
+    def add_repo(self, work, verify="python3 verify.py"):
+        args = ["add", str(work)]
+        if verify is not None:
+            args += ["--verify", verify]
+        self.sabo(*args)
+
+    def enqueue(self, task="do the thing", no_review=False, repo="app"):
+        args = ["run", repo, task]
+        if no_review:
+            args.append("--no-review")
+        res = self.sabo(*args)
+        return res.stdout.split()[0]
+
+    def plan(self, steps):
+        (self.bin / "stub-plan.json").write_text(json.dumps(steps))
+
+    def gh_plan(self, plan):
+        (self.bin / "gh-plan.json").write_text(json.dumps(plan))
+
+    def worker(self):
+        return self.sabo("worker", "--once")
+
+    def status(self, tid):
+        res = self.sabo("status")
+        for line in res.stdout.splitlines():
+            if line.split()[0] == str(tid):
+                return line
+        raise AssertionError(f"task {tid} missing from status:\n{res.stdout}")
+
+    def db(self):
+        conn = sqlite3.connect(str(self.ws / ".sabo" / "state.db"))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def task_row(self, tid):
+        conn = self.db()
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+        conn.close()
+        return row
+
+    def invocations(self):
+        f = self.bin / "invocations.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def gh_invocations(self):
+        f = self.bin / "invocations-gh.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def finalize_evidence(self, tid):
+        conn = self.db()
+        rows = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'finalize' ORDER BY id",
+                            (tid,)).fetchall()
+        conn.close()
+        return json.loads(rows[-1]["evidence_json"]) if rows else {}
+
+    def started(self):
+        f = self.bin / "started.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+
+def load_sabo_module():
+    spec = importlib.util.spec_from_file_location("sabo_runner", SABO)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def fx(tmp_path):
+    return Fx(tmp_path)
+
+
+def build_invocations(fx):
+    return [i for i in fx.invocations() if i["agent"] != "plan"]
+
+
+def review_invocations(fx):
+    return [i for i in fx.invocations() if i["agent"] == "plan"]
+
+
+def test_happy_path_done(fx):
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("add hello")
+    fx.worker()
+    line = fx.status(tid)
+    assert " done " in f" {line} " or " done verify=" in line
+    assert "verify=pass" in line and "review=approved" in line
+    assert "pr=https://example.invalid/pull/42" in line
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["pr_url"].endswith("/pull/42")
+    # remote SHA == local/pushed SHA, content landed on origin branch
+    origin_sha = git(bare, "rev-parse", f"refs/heads/opencode/{tid}")
+    assert origin_sha == row["pushed_sha"]
+    assert git(bare, "show", f"opencode/{tid}:hello.txt") == "good"
+    log = fx.sabo("log", tid).stdout
+    assert "stub build done" in log and "SABO_RESULT" in log
+    # MUST 1: real v2 spawn flags (--session/--auto, never --session-id)
+    for inv in fx.invocations():
+        assert "--auto" in inv["argv"] and "--session" in inv["argv"]
+        assert "--session-id" not in inv["argv"]
+    # MUST 2 success path: back on base branch, clean tree
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_verify_fail_repair_pass_same_session(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "bad"}},
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("fix hello")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    builds = build_invocations(fx)
+    assert len(builds) == 2
+    assert builds[0]["session"] and builds[0]["session"] == builds[1]["session"]
+    assert "repair turn" in builds[1]["prompt"]
+
+
+def test_verify_absent_unverified_not_done(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work, verify=None)  # no package.json/Makefile -> detect empty
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("no verify repo")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified"
+    assert "verify=none" in fx.status(tid)
+    assert row["pushed_sha"] == "" and row["pr_url"] == ""
+    # nothing committed: ticket branch sits at the base tip
+    assert git(work, "rev-parse", f"opencode/{tid}") == git(work, "rev-parse", "main")
+    # MUST 2: dirty work stashed, checkout restored clean on base...
+    ev = fx.finalize_evidence(tid)
+    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    # ...so the NEXT task in the same repo runs unblocked
+    fx.add_repo(work)  # now register a verify cmd for the follow-up task
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid2 = fx.enqueue("second task after unverified")
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_review_rejected_repair_approve(fx):
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: add fix.txt\nShould: polish\n"},
+        {"expect": "build", "files": {"fix.txt": "fixed"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("hello plus fix")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done" and row["review"] == "approved"
+    assert len(review_invocations(fx)) == 2
+    builds = build_invocations(fx)
+    assert len(builds) == 2 and builds[0]["session"] == builds[1]["session"]
+    assert "Must: add fix.txt" in builds[1]["prompt"]
+    assert git(bare, "show", f"opencode/{tid}:fix.txt") == "fixed"
+
+
+def test_provider_fail_fallback_once(fx):
+    fx.write_config(build_fallback="fallback/model")
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "rc": 1, "stderr": "provider error: connection reset by peer",
+         "files": {"partial.txt": "partial work"}},
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("fallback please")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done"
+    builds = build_invocations(fx)
+    assert [b["model"] for b in builds] == ["main/model", "fallback/model"]
+    # partial work preserved through the stash round-trip
+    assert git(bare, "show", f"opencode/{tid}:partial.txt") == "partial work"
+    conn = fx.db()
+    fb = conn.execute("SELECT * FROM runs WHERE task_id = ? AND lane = 'build-fallback'", (tid,)).fetchall()
+    conn.close()
+    assert len(fb) == 1
+
+
+def test_local_only_repo(fx):
+    work, _bare = fx.make_repo(origin=False)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("local only")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done"
+    assert row["pushed_sha"] == git(work, "rev-parse", f"opencode/{tid}")
+    assert row["pr_url"] == "" and "pr=-" in fx.status(tid)
+    assert fx.gh_invocations() == []
+    conn = fx.db()
+    evs = [r["evidence_json"] for r in conn.execute(
+        "SELECT evidence_json FROM runs WHERE task_id = ?", (tid,)).fetchall()]
+    conn.close()
+    assert any('"local_only": 1' in e for e in evs)
+
+
+def test_reclone_resume_origin_branch(fx):
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("first pass")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    # simulate re-clone: local ticket branch gone, origin branch exists
+    git(work, "checkout", "-q", "main")
+    git(work, "branch", "-D", f"opencode/{tid}")
+    fx.plan([
+        {"expect": "build", "files": {"second.txt": "two"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    fx.sabo("retry", tid, "add second file")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "done"
+    assert git(bare, "show", f"opencode/{tid}:hello.txt") == "good"
+    assert git(bare, "show", f"opencode/{tid}:second.txt") == "two"
+    builds = build_invocations(fx)
+    assert len(builds) == 2 and builds[0]["session"] == builds[1]["session"]
+
+
+def test_cas_kill_resume(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    done_tid = fx.enqueue("completed work", no_review=True)
+    fx.worker()
+    assert fx.task_row(done_tid)["state"] == "done"
+    stuck_tid = fx.enqueue("killed mid-run", no_review=True)
+    conn = fx.db()
+    dead_pid = 999999
+    with pytest.raises(ProcessLookupError):
+        os.kill(dead_pid, 0)
+    conn.execute("UPDATE tasks SET state = 'running', pid = ? WHERE id = ?", (dead_pid, stuck_tid))
+    conn.commit()
+    conn.close()
+    before = len(fx.invocations())
+    fx.worker()  # startup recovery marks interrupted; nothing re-dispatched
+    assert fx.task_row(stuck_tid)["state"] == "interrupted"
+    assert fx.task_row(done_tid)["state"] == "done"
+    assert len(fx.invocations()) == before
+
+
+def test_gitleaks_fail_closed(tmp_path):
+    fx = Fx(tmp_path, gitleaks_rc=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("blocked by scanner", no_review=True)
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["pushed_sha"] == ""
+    assert git(work, "rev-parse", f"opencode/{tid}") == git(work, "rev-parse", "main")
+    assert "gitleaks" in fx.sabo("log", tid).stdout
+
+
+def test_detect_verify_from_package_json(fx):
+    work, _bare = fx.make_repo(origin=True)
+    (work / "package.json").write_text(json.dumps({"scripts": {"test": "node test.js"}}))
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "pkg")
+    fx.sabo("add", str(work))  # no --verify: detect from package.json
+    toml = (fx.ws / "sabo.toml").read_text()
+    assert "npm test" in toml
+
+
+def test_verdict_last_line_only(fx):
+    """SHOULD 3: approved marker + trailing line -> unverified malformed."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "raw_stdout": "findings\nSABO_RESULT status=approved\ntrailing line"},
+    ])
+    tid = fx.enqueue("trailing verdict")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"
+
+
+def test_merge_base_diff_excludes_advanced_base(fx):
+    """SHOULD 4: base advanced after branching; review diff starts at the
+    merge-base, so base-side changes never enter the injected diff."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("first pass")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    git(work, "checkout", "-q", "main")
+    (work / "base.txt").write_text("base-marker-content\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "advance base")
+    git(work, "push", "-q", "origin", "main")
+    fx.plan([
+        {"expect": "build", "files": {"second.txt": "two"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    fx.sabo("retry", tid, "add second")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    reviews = review_invocations(fx)
+    assert len(reviews) == 2
+    assert "hello.txt" in reviews[-1]["prompt"] and "second.txt" in reviews[-1]["prompt"]
+    assert "base-marker-content" not in reviews[-1]["prompt"]
+    assert "base.txt" not in reviews[-1]["prompt"]
+
+
+def test_verify_repair_limit_exhausted(fx):
+    """3 spawns (initial + 2 repairs), then failed; checkout clean on base."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "bad"}}] * 3)
+    tid = fx.enqueue("never passes verify")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["verify"] == "fail"
+    assert len(build_invocations(fx)) == 3
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    assert fx.finalize_evidence(tid).get("stash_ref")
+
+
+def test_review_rounds_exhausted(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: one\n"},
+        {"expect": "build", "files": {"fix1.txt": "1"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: two\n"},
+        {"expect": "build", "files": {"fix2.txt": "2"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: three\n"},
+    ])
+    tid = fx.enqueue("always rejected")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "rejected"
+    assert len(review_invocations(fx)) == 3 and len(build_invocations(fx)) == 3
+
+
+def test_pr_failure_pushed_no_pr(fx):
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.gh_plan({"rc": 1})
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("pr will fail")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "pushed_no_pr" and row["state"] != "done"
+    assert row["pr_url"] == ""
+    assert row["pushed_sha"] == git(bare, "rev-parse", f"refs/heads/opencode/{tid}")
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_head_moved_review_unverified(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved", "files": {"sneaky.txt": "x"}, "commits": True},
+    ])
+    tid = fx.enqueue("review moves head")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"
+
+
+def test_prespawn_divergence_stop(fx):
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    git(work, "checkout", "-q", "-b", "tmp-div", "main")
+    (work / "div-origin.txt").write_text("origin\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "origin side")
+    git(work, "push", "-q", "origin", "tmp-div:opencode/1")
+    git(work, "checkout", "-q", "main")
+    git(work, "branch", "-D", "tmp-div")
+    git(work, "checkout", "-q", "-b", "opencode/1", "main")
+    (work / "div-local.txt").write_text("local\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "local side")
+    git(work, "checkout", "-q", "main")
+    tid = fx.enqueue("diverged branch")
+    assert tid == "1"
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed"
+    assert fx.invocations() == []  # stopped pre-spawn: never dispatched
+    assert "diverged" in fx.sabo("log", tid).stdout
+
+
+def test_lane_env_hardening(fx):
+    """SHOULD 6: build strips inherited OPENCODE_CONFIG_CONTENT; review
+    gets the bash deny cfg (web tools denied, S7)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("env lanes")
+    fx.sabo("worker", "--once", env_extra={"OPENCODE_CONFIG_CONTENT": "preset-inherited"})
+    assert fx.task_row(tid)["state"] == "done"
+    builds, reviews = build_invocations(fx), review_invocations(fx)
+    assert builds and all(b["opencode_config"] is None for b in builds)
+    assert reviews and all(r["opencode_config"] for r in reviews)
+    cfg = reviews[0]["opencode_config"]
+    assert '"webfetch":"deny"' in cfg and '"websearch":"deny"' in cfg
+    assert '"shell":"deny"' in cfg and '"*.env.example":"allow"' in cfg
+
+
+def test_symlink_lock_identity(fx):
+    """SHOULD 7/F16: same repo via symlinked path -> one lock; a held lock
+    makes the second task wait queued (no spawn), then it runs."""
+    import fcntl
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    link = fx.tmp / "applink"
+    link.symlink_to(work, target_is_directory=True)
+    fx.sabo("add", str(link), "--verify", "python3 verify.py")
+    mod = load_sabo_module()
+    state_dir = fx.ws / ".sabo"
+    assert mod.repo_lock_path(state_dir, work) == mod.repo_lock_path(state_dir, link)
+    lock_path = mod.repo_lock_path(state_dir, link)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = open(lock_path, "a+")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        tid = fx.enqueue("via symlink", no_review=True, repo="applink")
+        fx.worker()
+        assert fx.task_row(tid)["state"] == "queued"
+        assert fx.invocations() == []
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+
+
+def test_parallel_repos_concurrent(fx):
+    """No concurrency cap: two repos' builds overlap in time."""
+    w1, _b1 = fx.make_repo(origin=True, name="app")
+    w2, _b2 = fx.make_repo(origin=True, name="app2")
+    fx.add_repo(w1)
+    fx.add_repo(w2)
+    fx.plan([
+        {"expect": "build", "sleep": 2, "files": {"hello.txt": "good"}},
+        {"expect": "build", "sleep": 2, "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    t1 = fx.enqueue("repo one")
+    t2 = fx.enqueue("repo two", repo="app2")
+    fx.worker()
+    assert fx.task_row(t1)["state"] == "done" and fx.task_row(t2)["state"] == "done"
+    builds = build_invocations(fx)
+    assert len(builds) == 2
+    assert max(b["started"] for b in builds) < min(b["ended"] for b in builds)
+
+
+def test_spawn_timeout_kills_orphans(tmp_path):
+    """Timeout kills the child group + tagged sleeper leftovers."""
+    fx = Fx(tmp_path, run_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 30, "sleeper": True, "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("times out", no_review=True)
+    t0 = time.monotonic()
+    fx.worker()
+    assert time.monotonic() - t0 < 20
+    assert fx.task_row(tid)["state"] == "failed"
+    sleeper_pid = int((fx.bin / "sleeper.pid").read_text())
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(sleeper_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"sleeper {sleeper_pid} survived the timeout kill")
+
+
+def test_notify_url_called_on_done(tmp_path):
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            received.append(json.loads(body))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        fx = Fx(tmp_path, notify_url=f"http://127.0.0.1:{srv.server_address[1]}/hook")
+        work, _bare = fx.make_repo(origin=True)
+        fx.add_repo(work)
+        fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+        tid = fx.enqueue("notify me", no_review=True)
+        fx.worker()
+        assert fx.task_row(tid)["state"] == "done"
+    finally:
+        srv.shutdown()
+    assert received and received[0]["state"] == "done" and str(received[0]["task"]) == tid
+
+
+def test_gc_reaps_old_session_dirs(fx):
+    root = fx.ws / ".sabo" / "sessions"
+    old = root / "old-session"
+    fresh = root / "fresh-session"
+    old.mkdir(parents=True)
+    fresh.mkdir(parents=True)
+    (old / "f.txt").write_text("x")
+    (fresh / "f.txt").write_text("x")
+    old_t = time.time() - 8 * 86400
+    os.utime(old / "f.txt", (old_t, old_t))
+    os.utime(old, (old_t, old_t))
+    fx.worker()  # startup GC
+    assert not old.exists() and fresh.exists()
+
+
+def test_sigterm_stops_worker(fx):
+    """SHOULD 8: SIGTERM stops launches, kills the active child, bounded
+    exit; the killed mid-run task is recovered as interrupted next start."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 30, "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("sigterm victim", no_review=True)
+    proc = subprocess.Popen([sys.executable, str(SABO), "worker"], cwd=str(fx.ws),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not fx.started():
+            time.sleep(0.1)
+        assert fx.started(), "stub build never started"
+        child_pid = fx.started()[0]["pid"]
+        proc.send_signal(15)
+        rc = proc.wait(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert rc == 130
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("stub child survived SIGTERM shutdown")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "interrupted"
+
+
+def test_scanner_env_example_allowed_junk_patched(fx):
+    """SHOULD 5: .env.example carve-out passes; node_modules junk path is
+    refused at commit and cleanup saves a patch + resets clean."""
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "no_review": True,
+              "files": {".env.example": "EXAMPLE=placeholder\n", "hello.txt": "good"}}])
+    t1 = fx.enqueue("env example ok", no_review=True)
+    fx.worker()
+    assert fx.task_row(t1)["state"] == "done"
+    assert git(bare, "show", f"opencode/{t1}:.env.example") == "EXAMPLE=placeholder"
+    fx.plan([{"expect": "build", "files": {"node_modules/pkg/index.js": "x", "hello.txt": "good"}}])
+    t2 = fx.enqueue("junk path", no_review=True)
+    fx.worker()
+    row = fx.task_row(t2)
+    assert row["state"] == "failed"
+    ev = fx.finalize_evidence(t2)
+    assert ev.get("patch") and Path(ev["patch"]).exists()
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_scanner_secret_path_quarantine(fx):
+    """SHOULD 5 + MUST 2 quarantine: a .env secret path is refused at
+    commit; cleanup scans, quarantines in place (no stash of secrets)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "hello.txt": "good"}}])
+    tid = fx.enqueue("secret path", no_review=True)
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed"
+    ev = fx.finalize_evidence(tid)
+    assert ev.get("quarantine") and not ev.get("stash_ref")
+    assert git(work, "branch", "--show-current") == f"opencode/{tid}"
+    assert ".env" in git(work, "status", "--porcelain")
+
+
+def test_constructor_failure_no_spin(fx):
+    """MUST: bad run_timeout_seconds kills Executor construction; the
+    pre-claimed task must fail terminally (worker --once exits promptly,
+    no relaunch spin, runs rows do not grow)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    toml = (fx.ws / "sabo.toml").read_text()
+    (fx.ws / "sabo.toml").write_text(toml.replace("run_timeout_seconds = 60", 'run_timeout_seconds = "bad"'))
+    tid = fx.enqueue("bad config task", no_review=True)
+    t0 = time.monotonic()
+    res = subprocess.run([sys.executable, str(SABO), "worker", "--once"], cwd=str(fx.ws),
+                         capture_output=True, text=True, timeout=20)
+    assert res.returncode == 0 and time.monotonic() - t0 < 15
+    row = fx.task_row(tid)
+    assert row["state"] == "failed"
+    conn = fx.db()
+    n1 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
+    ev = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? ORDER BY id", (tid,)).fetchone()[0]
+    conn.close()
+    assert n1 == 1 and "invalid literal" in ev
+    fx.worker()  # terminated task: no relaunch, no runs growth
+    assert fx.task_row(tid)["state"] == "failed"
+    conn = fx.db()
+    n2 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
+    conn.close()
+    assert n2 == n1
+
+
+def test_sigterm_during_verify(fx):
+    """SHOULD: verify subprocesses are tracked like spawns — SIGTERM during
+    a sleeping verify kills it, worker exits bounded, repo lock is free,
+    and the task recovers as interrupted on the next worker start."""
+    import fcntl
+    work, _bare = fx.make_repo(origin=True)
+    (work / "verify-sleep.py").write_text(
+        "import os, pathlib, time\n"
+        "pathlib.Path('verify.pid').write_text(str(os.getpid()))\n"
+        "time.sleep(30)\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "sleeping verify")
+    git(work, "push", "-q", "origin", "main")
+    fx.sabo("add", str(work), "--verify", "python3 verify-sleep.py")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("verify sleeps", no_review=True)
+    proc = subprocess.Popen([sys.executable, str(SABO), "worker"], cwd=str(fx.ws),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        pid_file = work / "verify.pid"
+        deadline = time.time() + 15
+        while time.time() < deadline and not pid_file.exists():
+            time.sleep(0.1)
+        assert pid_file.exists(), "verify script never started"
+        verify_pid = int(pid_file.read_text())
+        proc.send_signal(15)
+        rc = proc.wait(timeout=25)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert rc == 130
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(verify_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"verify child {verify_pid} survived the signal stop")
+    mod = load_sabo_module()
+    lock_path = mod.repo_lock_path(fx.ws / ".sabo", work)
+    fd = open(lock_path, "a+")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # lock free: no raise
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "interrupted"
+
+
+def test_verdict_padded_marker_unverified(fx):
+    """SHOULD: padded SABO_RESULT line is malformed (C5 strips CR only)."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "raw_stdout": "findings\n  SABO_RESULT status=approved  "},
+    ])
+    tid = fx.enqueue("padded verdict")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"

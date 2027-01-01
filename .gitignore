@@ -23,3 +23,4 @@ __pycache__/
 # /example-web
 # /example-api
 .opencode-exec-sessions/
+.sabo/
