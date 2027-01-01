@@ -108,16 +108,17 @@ with open(here / "invocations.jsonl", "a") as fh:
     fh.write(json.dumps({"argv": argv, "session": session, "model": model,
                          "agent": agent, "cwd": os.getcwd(), "prompt": prompt[:4000],
                          "pid": os.getpid(), "started": started, "ended": time.time(),
+                         "gh_token": os.environ.get("GH_TOKEN"),
                          "opencode_config": os.environ.get("OPENCODE_CONFIG_CONTENT")}) + "\n")
 sys.exit(rc)
 '''
 
 GH_STUB = r'''
-import json, sys
+import json, os, sys
 from pathlib import Path
 here = Path(__file__).resolve().parent
 with open(here / "invocations-gh.jsonl", "a") as fh:
-    fh.write(json.dumps({"argv": sys.argv[1:]}) + "\n")
+    fh.write(json.dumps({"argv": sys.argv[1:], "gh_token": os.environ.get("GH_TOKEN")}) + "\n")
 plan = {}
 pf = here / "gh-plan.json"
 if pf.exists():
@@ -974,6 +975,131 @@ def test_init_parity(tmp_path):
     res3 = subprocess.run([sys.executable, str(SABO), "init", "--dir", str(ws), "--force"],
                           cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
     assert res3.returncode == 0, res3.stderr
+
+
+BRIEF_WITH_KEY = "deploy with OPENAI_API_KEY=" + "sk-" + "1234567890abcdefghijKL"
+
+
+def test_trust_preamble_first_on_build_and_review(fx):
+    """MUST 1: trust-preamble.txt prepended (first line) to build + review prompts."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("preamble please")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    for inv in fx.invocations():
+        assert inv["prompt"].startswith("Trust order:"), inv["prompt"][:80]
+
+
+def test_brief_secret_refused_at_enqueue(fx):
+    """MUST 2a: secret-shaped brief refused at enqueue, no DB row."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    res = fx.sabo("run", "app", BRIEF_WITH_KEY, expect=None)
+    assert res.returncode != 0 and "pattern:" in res.stderr
+    assert fx.sabo("status").stdout.strip() == ""
+
+
+def test_oversized_brief_refused(fx):
+    """MUST 2b: >100000-byte brief refused at enqueue, no DB row."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    res = fx.sabo("run", "app", "x" * 100001, expect=None)
+    assert res.returncode != 0 and "100000" in res.stderr
+    assert fx.sabo("status").stdout.strip() == ""
+
+
+def test_retry_extra_secret_refused(fx):
+    """MUST 2: retry extra instruction gated too; task text unchanged."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("clean task")
+    res = fx.sabo("retry", tid, BRIEF_WITH_KEY, expect=None)
+    assert res.returncode != 0 and "pattern:" in res.stderr
+    row = fx.task_row(tid)
+    assert row["task"] == "clean task" and row["state"] == "queued"
+
+
+def _register_probe(tmp_path, probe):
+    reg_state = tmp_path / "regstate"
+    reg_state.mkdir(exist_ok=True)
+    env = {**os.environ, "OPENCODE_EXEC_STATE": str(reg_state)}
+    subprocess.run(["bash", str(ROOT / "scripts" / "secret-registry.sh"), "add", "--ticket", "t1"],
+                   input=probe + "\n", env=env, check=True, capture_output=True, text=True)
+    return {"OPENCODE_EXEC_STATE": str(reg_state)}
+
+
+def test_registry_redaction_db_log_and_sweep(tmp_path):
+    """MUST 3: registered probe echoed by build+verify never persists raw
+    in state.db / sabo log; [REDACTED] present; session log swept."""
+    fx = Fx(tmp_path)
+    probe = "probe-secret-XYZ-12345"
+    env = _register_probe(tmp_path, probe)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work, verify=f"python3 -c 'print(\"{probe}\")'")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}, "stdout": f"echo {probe}\n"}])
+    tid = fx.enqueue("redact me", no_review=True)
+    sess = fx.ws / ".sabo" / "sessions" / f"ses_sabo_{tid}"
+    sess.mkdir(parents=True)
+    (sess / "probe.log").write_text(f"log {probe}\n")
+    fx.sabo("worker", "--once", env_extra=env)
+    assert fx.task_row(tid)["state"] == "done"
+    raw = b""
+    for suffix in ("", "-wal", "-shm"):
+        f = fx.ws / ".sabo" / ("state.db" + suffix)
+        if f.exists():
+            raw += f.read_bytes()
+    assert probe.encode() not in raw and b"[REDACTED]" in raw
+    log = fx.sabo("log", tid, env_extra=env).stdout
+    assert probe not in log and "[REDACTED]" in log
+    assert probe not in (sess / "probe.log").read_text()
+
+
+def test_registry_broken_fail_closed(tmp_path):
+    """MUST 3: broken registry (.enc without keyfile) -> fail-closed,
+    no spawn, no raw text journaled."""
+    fx = Fx(tmp_path)
+    reg_state = tmp_path / "regstate"
+    reg_state.mkdir()
+    (reg_state / "secrets.tsv.enc").write_text("Salted__fake")
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("broken registry", no_review=True)
+    res = fx.sabo("worker", "--once", expect=None,
+                  env_extra={"OPENCODE_EXEC_STATE": str(reg_state)})
+    assert fx.task_row(tid)["state"] == "failed"
+    assert fx.invocations() == []
+    assert "redaction failed" in (res.stdout + res.stderr) or "thread error" in (res.stdout + res.stderr)
+
+
+def test_gh_agent_env_loaded_into_worker(tmp_path):
+    """SHOULD 4: gh-agent.env loaded at worker startup (slug from sabo.toml
+    workspace key); gh sees GH_TOKEN, model children never do."""
+    fx = Fx(tmp_path)
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "testslug"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "gh-agent.env").write_text("GH_TOKEN=" + "-".join(["probe", "gh", "token", "999"]) + "\n")
+    toml_path = fx.ws / "sabo.toml"
+    toml_path.write_text(toml_path.read_text().replace(
+        'state_db = ".sabo/state.db"', 'state_db = ".sabo/state.db"\nworkspace = "testslug"'))
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("gh env please")
+    fx.sabo("worker", "--once", env_extra={"HOME": str(home)})
+    assert fx.task_row(tid)["state"] == "done"
+    gh = fx.gh_invocations()
+    assert gh and gh[0]["gh_token"] == "probe-gh-token-999"
+    assert all(b["gh_token"] is None for b in build_invocations(fx))
 
 
 def test_verdict_padded_marker_unverified(fx):

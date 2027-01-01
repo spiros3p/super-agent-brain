@@ -16,7 +16,7 @@ Answer first: owner keeps production, secrets, DNS/CDN, server root access. Agen
 
 ### Token custody
 
-- **GitHub agent token** (optional dedicated machine user): store in `~/.config/<workspace-slug>/gh-agent.env` (`chmod 600`) with `GH_TOKEN=...`; the runner strips `GH_TOKEN` from model children (runner process keeps it for push/PR).
+- **GitHub agent token** (optional dedicated machine user): store in `~/.config/<workspace-slug>/gh-agent.env` (`chmod 600`) with `GH_TOKEN=...`; the runner loads it at worker startup (slug = `workspace` in sabo.toml, else config-dir name; `GH_AGENT_ENV` overrides path) and strips `GH_TOKEN` from model children (runner keeps it for push/PR). Values never logged.
 - Agent token scope: minimum classic set `{repo}` (+`workflow` only when pushing `.github/workflows` changes); never `admin*`, `*org*`, or `delete_repo`. Scope is enforced by the token issuer, not locally (local scope check deleted step 8a).
 - The `protect-main` branch ruleset is owner-run only (agent token lacks admin by design); set it up once as repo owner via GitHub UI/API — never with the agent token.
 - **Harness provider credentials**: store in `~/.local/share/opencode/auth.json` (`chmod 600`); read by `scripts/dsh-orchestrator.sh`, the runner (`scripts/sabo.py`), `scripts/quota-meter.sh`. Never print or commit.
