@@ -37,7 +37,6 @@ for flag in help -h --help; do
   check "help-$flag-exit" "$rc" "0"
   assert_present "help-$flag-init" "init" "$TMP/help.out"
   assert_present "help-$flag-doctor" "doctor" "$TMP/help.out"
-  assert_present "help-$flag-demo" "demo" "$TMP/help.out"
   assert_present "help-$flag-version" "version" "$TMP/help.out"
   assert_present "help-$flag-install" "ln -s" "$TMP/help.out"
 done

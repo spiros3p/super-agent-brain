@@ -71,7 +71,7 @@ Follow script phase by phase.
 8. **Autonomy confirmation (`AUTONOMY.md`)**:
    - Recommend per `AUTONOMY.md` §L2-dev policy (single home): `L2-dev` for repos with `dev` branch + dev CI/deploy, `L1` otherwise. Show `AUTONOMY.md` §The never-list; ask user want add project-specific items.
 9. **Check catalog (`CHECKS.md`)**:
-   - Present `CHECKS.md` upkeep (`U1–U13`) + proactive (`P1–P8`) groups (single home). Recommend `U10`, `U11`, `U13`; leave rest `disabled`. Ask which enable now.
+   - Present `CHECKS.md` upkeep (`U1–U13`) + proactive (`P1–P8`) groups (single home). Recommend `U11`, `U13`; leave rest `disabled`. Ask which enable now.
    - Website forks: present recommended checks subset `U1`, `U5`, `U6`, `U8`, `U12`, `U13` - all `disabled` default. Record choice in fork.
 10. **Optional integrations**:
     - Ask if the user wants to enable any optional integrations:

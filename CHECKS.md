@@ -24,7 +24,6 @@
 | U7 | Docs & brain sync | Runbooks / AGENTS.md / skills vs code drift. | weekly (Fri) | ~$0.30 | disabled | - |
 | U8 | Quota & cost metering report | Live quota windows via `scripts/quota-meter.sh` (5h/week/month, 80%/95%), usage projections. | daily | ~0 tokens | disabled | - |
 | U9 | Certificates & DNS | Expiry dates, CDN/DNS config drift vs brain docs. | monthly (1st) | ~0 tokens | disabled | - |
-| U10 | Lane/model dispatch audit | Scan `.opencode-exec/dispatch-log.tsv` with `scripts/audit-lane-dispatch.sh` (zero-token awk): flagship/architect without reason; architect task_class outside architecture/planning/unknown; >2 flagship dispatches/24h. | weekly | ~0 tokens | disabled | - |
 | U11 | Review provenance audit | Zero-token check: PR `## Agents & models` footer reviewer vs builder (reviewer differs from builder family) + `dispatch-log.tsv` shows `review` lane with `--task-class review` per reviewed PR. | weekly | ~0 tokens | disabled | - |
 | U12 | Red CI auto-fix watch | Watch latest dev deploy/CI runs across dev-capable repos. Red run from our merge → auto-dispatch build fix, review, merge, redeploy (max 2 attempts/signature). | every 2h | ~0 tokens | disabled | - |
 | U13 | Per-repo queue pump | Drain `.opencode-exec/repo-queue.tsv` via `scripts/queue-pump.sh` in review-first order with singleton pump lock, 1 active task per repo in parallel across repos (no memory floor). | every 2h | ~0 tokens | disabled | - |

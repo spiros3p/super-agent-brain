@@ -207,7 +207,7 @@ HDR11=$'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treaso
 expect_rc "hist11-ticket-via-fallback" 0 ledger_has_ticket "$TMP/hist/dispatch-log.tsv" hist-1
 expect_rc "hist11-review-via-fallback" 0 ledger_has_review "$TMP/hist/dispatch-log.tsv" hist-1
 
-# --- audit-lane reader across generations -----------------------------------
+# --- ledger_rows reader across generations ----------------------------------
 mkdir -p "$TMP/scan"
 {
   printf '%s\n' "$HDR12"
@@ -219,8 +219,8 @@ mkdir -p "$TMP/scan"
   printf '1700000191\t2026-12-01T00:00:00Z\tbuild\tbuild\tm\t-\tstuck-1\tbuild\t\trepo\t/workspace/x\tLOW\n'
   printf '1700000192\t2026-12-01T00:00:00Z\tarchitect\tplan\tnvidia/moonshotai/kimi-k3.1-pro\thigh\tarch-x\tbuild\t\tplatform\t/workspace/x\tLOW\n'
 } | gzip >"$TMP/scan/dispatch-log.tsv.1.gz"
-rc=0; out="$(bash "$HERE/audit-lane-dispatch.sh" "$TMP/scan/dispatch-log.tsv" 2>&1)" || rc=$?
-[ "$rc" = "1" ] && printf '%s' "$out" | grep -qF "VIOLATION no-reason lane=architect" && ok "audit-lane-across-generations" || not_ok "audit-lane-across-generations (rc=$rc out=$out)"
+ledger_rows "$TMP/scan/dispatch-log.tsv" >"$TMP/scan/rows.tsv"
+[ "$(grep -c 'arch-x' "$TMP/scan/rows.tsv")" = "1" ] && [ "$(grep -c 'stuck-1' "$TMP/scan/rows.tsv")" = "3" ] && ok "ledger-rows-across-generations" || not_ok "ledger-rows-across-generations (rows=$(cat "$TMP/scan/rows.tsv"))"
 
 # --- local writer integration (minimal exec harness, stub opencode) ----------
 ROOT="$TMP/lroot"; mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"

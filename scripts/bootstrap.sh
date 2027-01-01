@@ -43,6 +43,5 @@ fi
 
 echo "Next steps:"
 echo "  - Doctor: run scripts/doctor.sh if present for a health check."
-echo "  - Demo: run your workspace demo/quickstart if provided (e.g. examples/demo-platform/)."
 echo "  - Setup: see SETUP.md for interactive setup."
 echo "Done. Zero worktrees: executors run in the repo main checkout on branch opencode/<ticket>"

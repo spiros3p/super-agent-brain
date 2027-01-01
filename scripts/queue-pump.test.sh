@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests for scripts/queue-pump.sh. Builds a temp root with a
 # workspace.conf, two service main dirs, lane files, a logging jobs-ledger
-# wrapper, and stub executor-mode/opencode-exec binaries. No network, no
+# wrapper, and a stub opencode-exec binary. No network, no
 # real executor.
 # Covers: drain order (review before build), --pid passing to the jobs
 # ledger, guard failure -> blocked, cross-repo same-ticket drain.
@@ -46,18 +46,6 @@ for d in svc-a svc-b; do
   git -C "$TMP/$d" commit -qm "init $d"
 done
 
-# Stub executor-mode: always healthy (no real slot probing here).
-cat >"$TMP/scripts/executor-mode.sh" <<'EOF'
-#!/usr/bin/env bash
-if [ -n "${PUMP_MODE_COUNT_FILE:-}" ]; then printf '%s\n' "${1:-}" >>"$PUMP_MODE_COUNT_FILE"; fi
-if [ -n "${PUMP_MODE_FAIL_FILE:-}" ] && [ -f "$PUMP_MODE_FAIL_FILE" ] && [ "${1:-}" = "ensure-local" ]; then
-  echo "executor-mode stub: ensure-local refused" >&2; exit 1
-fi
-case "${1:-}" in
-  ensure-local|stop-local) exit 0 ;;
-  *) echo "executor-mode stub: unknown command ${1:-}" >&2; exit 1 ;;
-esac
-EOF
 # Stub opencode-exec: log argv, succeed (no real executor runs).
 # Per-arg log catches word-splitting regressions (paths with spaces).
 # Mimics the real wrapper's safe-attach (opencode/<ticket> cut from the
@@ -418,21 +406,12 @@ grep -qF "swept done,0; post-run critics not run; inspect then finish" "$TMP/sta
 expect_pass "pump-drain-pr1" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a pr1)" = "done" ] || { echo "NOT OK: pr1 not drained (got [$(row_status svc-a pr1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 
-# 10b. ensure-local failure (S3 infra exit): stub executor-mode refuses
-# ensure-local -> pump requeues the ticket and exits 1; after the stub
-# heals, the next pump drains it done.
-bash "$Q" enqueue --repo svc-a --ticket ef1 --lane build --task-class build --dir "$TMP/svc-a" --brief "ensure-local fail" >/dev/null
-export PUMP_MODE_FAIL_FILE="$TMP/mode-fail"
-: >"$PUMP_MODE_FAIL_FILE"
-ef_rc=0
-bash "$PUMP" --root "$TMP" --max 1 >/dev/null 2>"$TMP/pump-ensure-local-fail.err" || ef_rc=$?
-[ "$ef_rc" = "1" ] || { echo "NOT OK: pump-ensure-local-fail want pump rc1 (got $ef_rc)"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-if [ "$ef_rc" = "1" ]; then echo "ok: pump-ensure-local-exit1"; PASS=$((PASS+1)); fi
-[ "$(row_status svc-a ef1)" = "queued" ] || { echo "NOT OK: ef1 not requeued after ensure-local fail (got [$(row_status svc-a ef1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-rm -f "$PUMP_MODE_FAIL_FILE"
-unset PUMP_MODE_FAIL_FILE
-expect_pass "pump-post-ensure-local-drains" bash "$PUMP" --root "$TMP" --max 1
-[ "$(row_status svc-a ef1)" = "done" ] || { echo "NOT OK: ef1 not done after ensure-local healed"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+# 10b. Default path (post mode-gate removal): a queued ticket still
+# drains end-to-end through the stub executor with no mode pre-step.
+bash "$Q" enqueue --repo svc-a --ticket ef1 --lane build --task-class build --dir "$TMP/svc-a" --brief "default path drains" >/dev/null
+expect_pass "pump-default-path-drains" bash "$PUMP" --root "$TMP" --max 1
+[ "$(row_status svc-a ef1)" = "done" ] || { echo "NOT OK: ef1 not done on default path (got [$(row_status svc-a ef1)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
+if [ "$(row_status svc-a ef1)" = "done" ] && grep -q -- "--ticket ef1" "$PUMP_EXEC_LOG"; then echo "ok: pump-default-path-still-drains"; PASS=$((PASS+1)); fi
 
 # 11. malformed args files block without exec: missing args, blank line.
 bash "$Q" enqueue --repo svc-a --ticket bad1 --lane build --task-class build --dir "$TMP/svc-a" --brief "no args" >/dev/null
@@ -783,9 +762,8 @@ expect_pass "pump-drain-samerepo-leftover" env QUOTA_SNAPSHOT_FILE="$TMP/quota-l
 # 15. Uncapped parallel drain (local-only-sessions R2): tickets in
 #     DIFFERENT repos overlap (3 repos, proven by stub start/end marks),
 #     same-repo tickets stay serial, --max bounds tickets per drain, a
-#     sibling failure blocks only its own ticket, ensure-local runs once
-#     per drain and stop-local once after the final barrier (only when
-#     something spawned). Jobs-record-failure-continues is section 10.
+#     sibling failure blocks only its own ticket.
+#     Jobs-record-failure-continues is section 10.
 MARKS="$TMP/marks"
 mkdir -p "$MARKS"
 marks_overlap() { # <ticketA> <ticketB>
@@ -853,23 +831,6 @@ bash "$Q" enqueue --repo svc-b --ticket sib-ok --lane build --task-class build -
 PUMP_STUB_FAIL_TICKET=sib-fail PUMP_EXEC_SLEEP=1 expect_pass "pump-sibling-failure" bash "$PUMP" --root "$TMP"
 [ "$(row_status svc-a sib-fail)" = "blocked" ] || { echo "NOT OK: sib-fail should be blocked (got [$(row_status svc-a sib-fail)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
 [ "$(row_status svc-b sib-ok)" = "done" ] || { echo "NOT OK: sib-ok should finish done despite sibling failure (got [$(row_status svc-b sib-ok)])"; FAIL_COUNT=$((FAIL_COUNT+1)); }
-# 15e. ensure-local once per drain; stop-local once after final barrier
-#      (only when >=1 spawned: an empty drain ensures once, stops never).
-export PUMP_MODE_COUNT_FILE="$TMP/mode-count.log"
-: >"$PUMP_MODE_COUNT_FILE"
-bash "$Q" enqueue --repo svc-a --ticket once-a --lane build --task-class build --dir "$TMP/svc-a" --brief "once A" >/dev/null
-bash "$Q" enqueue --repo svc-b --ticket once-b --lane build --task-class build --dir "$TMP/svc-b" --brief "once B" >/dev/null
-expect_pass "pump-ensure-stop-once" bash "$PUMP" --root "$TMP"
-_ensure_n="$(grep -cxF "ensure-local" "$PUMP_MODE_COUNT_FILE" || true)"
-_stop_n="$(grep -cxF "stop-local" "$PUMP_MODE_COUNT_FILE" || true)"
-if [ "$_ensure_n" = "1" ] && [ "$_stop_n" = "1" ]; then echo "ok: pump-ensure-once-stop-once"; PASS=$((PASS+1)); else echo "NOT OK: ensure/stop counts ensure=$_ensure_n stop=$_stop_n (want 1/1)"; cat "$PUMP_MODE_COUNT_FILE"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-: >"$PUMP_MODE_COUNT_FILE"
-expect_pass "pump-empty-drain-ensure-once" bash "$PUMP" --root "$TMP"
-_ensure_n="$(grep -cxF "ensure-local" "$PUMP_MODE_COUNT_FILE" || true)"
-_stop_n="$(grep -cxF "stop-local" "$PUMP_MODE_COUNT_FILE" || true)"
-if [ "$_ensure_n" = "1" ] && [ "$_stop_n" = "0" ]; then echo "ok: pump-empty-ensure-once-no-stop"; PASS=$((PASS+1)); else echo "NOT OK: empty-drain ensure/stop counts ensure=$_ensure_n stop=$_stop_n (want 1/0)"; cat "$PUMP_MODE_COUNT_FILE"; FAIL_COUNT=$((FAIL_COUNT+1)); fi
-unset PUMP_MODE_COUNT_FILE
-
 # 16. Quota snapshot refresh before drain (S3): a stale snapshot is
 # refreshed by the stub meter (snapshot rewritten fresh) before the
 # drain; a failing meter warns and the drain continues fail-open
@@ -1119,7 +1080,7 @@ unset PUMP_STUB_REVIEW_DIR
 # fallback stub SEES partial.txt, completes -> done (local-only commit).
 REAL="$TMP/realroot"; mkdir -p "$REAL/scripts" "$REAL/opencode/models" "$REAL/svc-real"
 for _f in opencode-exec.sh main-dir.sh check-brief-secrets.sh trust-preamble.txt conf-lib.sh dispatch-rules.sh secret-registry.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh queue-pump.sh pump-queue.sh pump-prepare.sh pump-finalize.sh repo-queue.sh queue-supervisor.sh dispatch-guard.sh; do cp "$HERE/$_f" "$REAL/scripts/$_f"; done
-cp "$TMP/scripts/executor-mode.sh" "$TMP/scripts/quota-meter.sh" "$REAL/scripts/"
+cp "$TMP/scripts/quota-meter.sh" "$REAL/scripts/"
 cp "$TMP/routing.json" "$REAL/routing.json"
 cp "$TMP/opencode/models/build.json" "$TMP/opencode/models/build-fallback.json" "$TMP/opencode/models/review.json" "$REAL/opencode/models/"
 printf 'svc-real|bare.git\n# VERIFY_CMD_SVC_REAL=true\n' >"$REAL/scripts/workspace.conf"

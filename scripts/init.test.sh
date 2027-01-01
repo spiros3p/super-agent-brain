@@ -258,7 +258,6 @@ has "bootstrap-doctor-absent-note" "$TMP/boot.out" "doctor.sh not present"
 has "bootstrap-init-plan" "$TMP/boot.out" "init.sh plan"
 has "bootstrap-next-steps" "$TMP/boot.out" "Next steps:"
 has "bootstrap-next-setup" "$TMP/boot.out" "SETUP.md"
-has "bootstrap-next-demo" "$TMP/boot.out" "Demo:"
 
 # 7. Doctor present but failing: warn-only, bootstrap still exits 0.
 printf '#!/bin/sh\necho doctor-ran\n exit 3\n' >"$MINI/scripts/doctor.sh"

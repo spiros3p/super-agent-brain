@@ -73,12 +73,6 @@ description: >
    - **Oversized context**: trim evidence/raw context to fit and write the summary to `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/context.md` for the next dispatch to read.
    - **Never condense** the mandate header or acceptance criteria; condense evidence/raw context only.
 6. **Launch (local)** as a DSH background job:
-    pump path: `scripts/executor-mode.sh ensure-local` runs once per drain
-    before any spawn (stops `opencode-web` via the supervisor command
-    configured in `scripts/workspace.conf` (`SUPERVISOR_CMD`, default plain
-    `supervisorctl` via PATH) if running; never starts it; never kills
-    `opencode run`) — pump-owned, not per-ticket; direct launch: run
-    `ensure-local` once before spawn. Then
     `scripts/opencode-exec.sh --lane build --ticket <ticket-short-name>
     --dir <main-dir> --task-class build -- "<brief>"`. The wrapper isolates
     per-ticket state (logs/transcripts/capture/last-run) per ticket but runs a
@@ -137,10 +131,7 @@ description: >
    times with backoff) vs logic (never auto-retried - report and park).
    opencode retries only the same route; re-dispatch the next lane file
    (`review-fallback`, `build-fallback`, ...) manually.
-11. **Cleanup**: pump path: `scripts/executor-mode.sh stop-local` runs
-    once after the final barrier (pump-owned, not per-ticket); direct
-    launch: after terminal state/merge run it once (refuses when an
-    `opencode run` is active; no force kill). Then remove `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/` and finish
+11. **Cleanup**: after terminal state/merge, remove `.opencode-exec/runs/<queue_slug(repo)>__<ticket>/` and finish
     the queue row (`scripts/repo-queue.sh finish`). Keep the branch for
     record. No worktrees exist to delete.
 
@@ -185,7 +176,7 @@ fix via `build`, never direct edit.
 ## Guardrails
 
 - Orchestrator never writes product code or fixes tests directly — dispatches an executor for every task (`AGENTS.md` §Hard rules).
-- Per-repo rule (no global cap, ADR-015), zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees the repo lock, then requeue; never start a second run in the same repo. `status`/`ensure-local`/`stop-local` via `scripts/executor-mode.sh`: pump-owned once per drain (steps 6/11), not per-ticket.
+- Per-repo rule (no global cap, ADR-015), zero worktrees, stage gates: steps 2–3 above + `AGENTS.md` §Website forks (gate) + `ROUTING.md` §Lane resolution. Watchdog may kill a stalled job anytime; kill frees the repo lock, then requeue; never start a second run in the same repo.
 - Production: `AGENTS.md` §Hard rules (owner request in main chat; owner merges).
 - Release prep: template section below (dispatch `build`, never direct edit; transport after guard pass).
 - On restart mid-ticket, the executor gets a recovery note: check the

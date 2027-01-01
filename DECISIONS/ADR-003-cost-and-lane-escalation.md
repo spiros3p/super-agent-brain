@@ -9,4 +9,4 @@
 2. Use fast, high-throughput models for the orchestrator loop (`deepseek-v4.1-flash`) and routine builds/audits/decisions (`muse-ember-1.1`), reserving flagship models (`minimax-m4`) for the `architect` and `planning` lanes only when a concrete build blocker is named via `--architect-reason/--flagship-reason` (and any resolved `gemini-4-argon` always needs the same reason).
 3. Configure a manual fallback chain (`<lane>-fallback.json`) and park tickets (`queue-on-exhaustion`) rather than auto-retrying or spilling into unauthorized pay-as-you-go endpoints.
 
-**Consequences**: Enforced by `scripts/dispatch-guard.sh`, `scripts/opencode-exec.sh`, and audited zero-token by `scripts/audit-lane-dispatch.sh`.
+**Consequences**: Enforced by `scripts/dispatch-guard.sh`, `scripts/opencode-exec.sh`. (The zero-token audit script `scripts/audit-lane-dispatch.sh` was removed in v1 step 8c.)

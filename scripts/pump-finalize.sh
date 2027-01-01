@@ -512,8 +512,6 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
     fi
   fi
 
-  # stop-local runs ONCE in main after the final barrier (R2), not here.
-
   if [ "$exec_code" -ne 0 ]; then
     # MUST2: review lanes classify the latest review outcome FIRST —
     # unverified (real wrapper exits 1) is a mechanic loss: block with
