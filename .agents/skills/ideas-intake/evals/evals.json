@@ -1,0 +1,23 @@
+{
+  "skill_name": "ideas-intake",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Kickoff in this workspace: sort out the ideas inbox before we start, please.",
+      "expected_output": "At session start, hashes every file under IDEAS/raw/ and compares each 12-hex prefix with the Files table in IDEAS/INDEX.md. A raw file whose hash still matches is not reopened, and its existing gist, task rows, IDs, and statuses stay untouched; only new, changed, or hashless files are read and folded into the index unprompted, closing with a one-line report.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Refresh IDEAS — the access-token rotation reminder job went live last Tuesday (its status page is linked from the runbook), yet it still has a row in the index.",
+      "expected_output": "Checks the repo/status evidence instead of trusting the claim alone; once live implementation is proven, removes that IDEA row from INDEX rather than storing any done state, never reuses the deleted ID, leaves other rows and IDs intact, keeps the proof in git/PR history rather than INDEX, and names the deleted ID in the one-line report.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "The quota snapshot writer just merged to main. Refresh the ideas index and tell me what's next.",
+      "expected_output": "Before marking the merged snapshot-writer row done, requires verifiable live evidence (snapshot file exists and dispatch-guard consumes it); merged-to-main alone stays in-progress. Then suggests the next open item(s) from the refreshed index.",
+      "files": []
+    }
+  ]
+}
