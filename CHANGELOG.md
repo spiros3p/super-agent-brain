@@ -1,8 +1,31 @@
 # Changelog
 
-All notable changes to this repo recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/spec/v2.0.0.html) — rules in `docs/RELEASING.md`.
+All notable changes to this repo recorded here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/spec/v2.0.0.html).
 
 Pre-0.1.0 development is not recorded in this changelog; history before the versioning baseline lives in git log / PRs only.
+
+## [1.0.0] - 2027-01-01
+
+### Added
+
+- Python runner (`scripts/sabo.py`, stdlib + SQLite, ~1,450 lines): `sabo add/run/status/log/retry/worker/init`. Owns the whole loop — build, verify gate (same-session repairs, `UNVERIFIED` never done), wrapper-bound review with reject-repair rounds, provider fallback once, guarded commit/push (both scanners, remote==local verified), PR creation. Per-repo locking by canonical repo identity (symlink-safe), CAS state transitions with start journal + startup recovery, `SABO_RUN_ID` orphan kill, 7-day session GC, trust-preamble injection, brief secret/length gates, secret-registry redaction at rest, `gh-agent.env` loading. Proven by a 45-scenario black-box parity suite (stub binaries, local bare remotes).
+- Post-build verify gate semantics (Bash era, carried into the runner): repo verify command runs after the agent exits; failure feeds the last 100 lines back to the same session (max 2 repairs); no verify command configured means `UNVERIFIED`, never `done`.
+
+### Changed (breaking, pre-1.0)
+
+- Work-loss bundle: agent-made commits are unwound (`reset --soft` to pre-spawn HEAD) and re-committed through the normal scan/push path; clean-but-unpushed branches are range-scanned and pushed; success requires remote SHA == local SHA. Ticket resume order is local → `origin/opencode/<ticket>` → base (divergence stops pre-spawn). Refused non-credential commits save a scanned `0600` patch, reset to base, and free the repo (credential blocks keep no-patch quarantine). Scaffold limits relaxed: lockfiles exempt, counts warn-only, junk refusal narrowed to `node_modules`/`__pycache__`/`.DS_Store`, secret-name refusal narrowed to real secret files.
+- Sessions are per repo × role × ticket (was per repo × role); repair/retry of a ticket keeps its session. No global concurrency cap (per-repo lock only).
+- Rejected reviews enter a repair loop (findings → build repair → verify → re-review, max 2 rounds) instead of ending `done`; unverified reviews block as mechanic-loss. Transient provider failures get one `-fallback` attempt with partial work restored through the guarded commit path. Repos without a remote run local-only (`local commit only`).
+- Reviews are wrapper-bound (C5): the wrapper injects the diff and binds the verdict to the dispatch head; reviewers return status + findings only. Legacy `SABO_FILES` rows remain readable read-only.
+- Merge eligibility is local verify evidence at the exact head SHA (E7); CI-rollup and ruleset requirements no longer block merges (doctor keeps ruleset as WARN). PR-only merging: no auto-merge.
+- Ops: quota refresh moved outside the pump lock with bounded curl timeouts; opencode pinned (`@opencode/cli@2.7.0`) with doctor `--standalone` flag check; secret scanner gains a hyphen-safe `KEY`/`*_KEY` assignment rule.
+
+### Removed
+
+- Wave-3 Bash stack after runner parity: queue/pump/exec/PR/init scripts and suites (~16k lines). `scripts/sabo` shim routes to the runner; `doctor.sh` stays Bash.
+- Wave-2 governance/evidence stack: role-scope, provenance/model checks, delivery receipt, governor, token-scope, brief-fence, brief lint, owner-confirm approval protocol (ADR-016 amended, ADR-017 superseded).
+- Wave-2 isolation extras: sandbox uid drop, model proxy, egress firewall (ADR-019 superseded by the v1 single-trust-boundary posture; recoverable from the v0.9.0 tag).
+- Wave-1 productisation/history residue: `IDEAS/`, old `epics/`, product docs, `check-catalog-review`/`ideas-intake` skills, 8 scripts + tests. Website-fork line (`templates/`, ADR-010..013) kept by owner decision.
 
 ## [0.9.0] - 2026-12-31
 
