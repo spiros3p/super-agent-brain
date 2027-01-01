@@ -33,7 +33,7 @@ plan = "opencode-go/glm-5.3-flash"
 build_fallback = "opencode-go/deepseek-v4.1-flash"
 opencode_bin = "opencode"
 gh_bin = "gh"
-gitleaks_bin = "gitleaks"
+gitleaks_bin = "/home/agent/.local/bin/gitleaks"
 
 [worker]
 poll_seconds = 5
