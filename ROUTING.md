@@ -13,7 +13,7 @@
 - **Executor seat (default: `opencode`)** - invoked via the sabo runner (`scripts/sabo.py`; models in `sabo.toml` `[lanes]`, mirrored from JSON lane files in `opencode/models/<lane>.json`).
   - Build, designer, tester lanes use built-in `build` agent (file edits + bash enabled).
   - Review, planning, decision, audit lanes use built-in `plan` agent (edit denied built-in, shell + grep denied via injected `OPENCODE_CONFIG_CONTENT` in `scripts/sabo.py` with sensitive env reads denied — env contents unreachable (read denied, shell denied, grep denied); read/glob/skill/question allowed (review: web denied too), so reviewers navigate via the diff/file list in the prompt; post-run tree-digest integrity check (porcelain + tracked-diff hash) marks a plan run that changed the checkout `unverified`; `GH_TOKEN` stripped from all model children; all lanes spawn `opencode run --standalone` (private server per spawn) so injected config + stripped env reach the model process).
-  - Designer and tester: editing roles, exclusive task classes and path scope (`.opencode-scope.json`); both local-only.
+  - Designer and tester: editing roles, exclusive task classes and brief-declared path scope; both local-only (no script scope gate since v1 step 8a — brief + review-diff discipline).
 
 > **Customizing harnesses and models**: edit `dsh/models/*.yml` and `opencode/models/*.json` (or ask setup agent during `SETUP.md` Phase 2), then run `scripts/check-model-routing.sh` verify provider rules, reviewer-builder family diversity, table matches lane files.
 
@@ -84,7 +84,7 @@ Task-class decides lane; lane file decides agent and model. Pass `--task-class` 
   - `review` -> `review`
   - `architecture|planning` -> try `build` / `decisions` first; escalate to `architect` / `planning` only with `--flagship-reason "<named build blocker>"`
   - `unknown` -> cheapest fit, default `build`
-- Designer and tester: editing roles — designer writes only design blueprints/tokens/mockup notes under repo designer paths, zero code/HTML; tester only role creates/edits/deletes tests, test config, fixtures, snapshots. Both gated by committed `.opencode-scope.json` (designer/tester PRs fail closed without it) and `- Role:` PR footer line. Pipeline: build -> tester -> review -> merge.
+- Designer and tester: editing roles — designer writes only design blueprints/tokens/mockup notes under repo designer paths, zero code/HTML; tester only role creates/edits/deletes tests, test config, fixtures, snapshots. Path scope is stated in the brief and checked in the wrapper-bound review diff (no script gate since v1 step 8a); brief carries the `- Role:` line. Pipeline: build -> tester -> review -> merge.
 - Preflight every dispatch per `ORCHESTRATOR.md` §Mandatory dispatch preflight (lane/scope/quota check by orchestrator; no script guard since wave-3).
 - **Architect** always requires `--architect-reason/--flagship-reason` naming blocker normal build cannot solve (regardless which model it resolves to). Any resolved model containing `gemini-4-argon` on any lane also requires same reason. Never architect for build fixes, review fixes, config, vendoring, docs, CI, tests, migrations, research, or "this feels important" — supplied reason never launders routine work into flagship run.
 - **Planning** defaults to `opencode-go/kimi-k3.2-flash` (max), needs no reason flag. If resolves to `gemini-4-argon`, gemini reason guard applies.

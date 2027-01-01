@@ -1,5 +1,6 @@
 .DS_Store
 scripts/workspace.local.conf
+sabo.toml
 
 # Operational state (never committed)
 .npm-cache/
