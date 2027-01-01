@@ -84,7 +84,7 @@ Repos without live dev deploy stay `L1` (propose PRs only; human merges).
 
 - Zero worktrees: run executors in repo main checkout on branch `opencode/<ticket>`.
 - No global cap: 1 active task per repo, parallel across repos (`DECISIONS/ADR-015-local-only-execution.md`); extra tickets wait `queued` (`sabo run`), drained by `sabo worker`.
-- Return repo main checkout to base branch after every task; keep `opencode/<ticket>` branch for history.
+- Return repo main checkout to base branch after every task; keep `opencode/<ticket>` branch until merge, then prune per RB-007.
 
 ### Rollback
 
@@ -105,7 +105,7 @@ Answer first: outbound notifications one-way (inform only). Owner replies in mai
 | `ACTION` | Owner must do something: merge a prod PR, create a secret, approve an R2/R3 action | yes |
 | `REVIEW` | Dev deploy or PR ready for human verification | yes |
 | `BLOCKED` | Agent needs a decision, missing credential, or scope clarification | yes |
-| `INFO` | Digest, completed background check, FYI | no |
+| `INFO` | Completed background check, FYI | no |
 
 ### Ticket ID format
 

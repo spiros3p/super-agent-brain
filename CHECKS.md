@@ -41,7 +41,3 @@
 | P7 | Incident follow-up audit | Postmortem action items done? Repeated incidents? | monthly (1st) | ~0 tokens | disabled | - |
 | P8 | Content / growth pipeline | Ranked feature/content ideas; draft PRs only after approval. | weekly (Sun) | ~$0.50 | disabled | - |
 
-## Digests (fixed, always on once any check is enabled)
-
-- **Weekly report** (Mon 09:00 local timezone): wins, incidents, usage, suggestions.
-- **Monthly first**: restore drill, cost analysis, autonomy-ladder evidence review.

@@ -11,7 +11,7 @@ Source of truth for the standing orchestrator (default: `dsh`) and all dispatche
 - **No autonomous production deploy or merge**: a production PR is allowed only after an explicit owner request in the main agent chat; the owner merges. Prod deploy runs only from a merged PR (`assert-merged-pr`).
 - **Dev deploy is `L2-dev` (`AUTONOMY.md`)**: merge a feature PR to `dev` in a dev-capable repo only after all pre-merge gates pass.
 - **One-way notifications**: outbound notification channels (e.g. Telegram) inform the owner. The owner replies in the main orchestrator chat with `<repo>#<YYYYMMDDHHMM> <answer>`. Outbound channels never authorize work.
-- **Zero worktrees**: executors run in the repo main checkout. One active task per repo, queued in the runner state DB (`.sabo/state.db`). Branch `opencode/<ticket>`; keep the branch; return to base at the end.
+- **Zero worktrees**: executors run in the repo main checkout. One active task per repo, queued in the runner state DB (`.sabo/state.db`). Branch `opencode/<ticket>`; keep the branch until merge, then prune per RB-007; return to base at the end.
 - **Business invariants**: enforce all domain invariants listed in `BUSINESS.md`.
 
 ## ALIGNMENT GOVERNANCE

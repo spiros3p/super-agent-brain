@@ -88,7 +88,11 @@ Template: every section below contains Trigger / Preconditions / Steps / Verific
   2. Delete ONLY from safe list; prune dangling Docker data
      (`docker system prune -f` only if it is on the safe list).
   3. On release, prune legacy `.opencode-exec/` state by age; keep
-     `dispatch-log.tsv` as evidence (runner state is `.sabo/state.db`).
+     `dispatch-log.tsv` as evidence and never prune the secret registry
+     (`secrets.tsv`/`secrets.tsv.enc`, `scripts/secret-registry.sh`) — an
+     age-pruned registry leaves doctor reporting "no secret registry
+     present" while redaction loses its registry. Runner state is
+     `.sabo/state.db`.
   4. Re-check usage.
 - **Verification**: usage <80%; all services healthy.
 - **Rollback**: none (deletions permanent) — why safe list short, explicit, human-approved.
