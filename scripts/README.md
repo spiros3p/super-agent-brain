@@ -5,7 +5,9 @@
 | Script | Purpose |
 |---|---|
 | `bootstrap.sh` | Clone/fetch all repos listed in `scripts/workspace.conf` (plain git clones, never submodules); then warn-only `doctor.sh` if present, informational `sabo init --dry-run` plan, next-step pointers |
+| `bootstrap.test.sh` | Offline tests for `bootstrap.sh` (temp `workspace.conf` + local bare remotes: clone/fetch loop paths incl. nested dirs, FILL/blank-remote skips, warn-only doctor/sabo dry-run stubs, missing conf) |
 | `dsh-orchestrator.sh` | Load provider keys from `~/.local/share/opencode/auth.json`, `cd` workspace root, launch `dsh` with `dsh/models/orchestrator.yml` (or `--fallback`) |
+| `dsh-orchestrator.test.sh` | Offline tests for `dsh-orchestrator.sh` (stub `dsh` via PATH/`DSH_BIN` + fixture auth.json: primary vs `--fallback` patch/profile/provider-key selection, env preset wins, missing key/auth/`dsh` exit 4, XDG auth default) |
 | `conf-lib.sh` | Shared `workspace.conf` readers + routing.json getters sourced by kept bash (`check-model-routing.sh`, doctor, executor-preflight): `conf_value` (first-`=` split, commented-form keys), `conf_value_local` (gitignored `workspace.local.conf` first), `workspace_slug`/`custom_providers`, cached `dr_routing_*` getters (routing.json single home, fail-closed) + `dr_model_family`/`dr_needs_reason` |
 | `executor-preflight.sh` | Executor host preflight (gh auth, node/npm, git checkout, node_modules) + per-repo `VERIFY_CMD_<SLUG>` check from brain `scripts/workspace.conf` (`bash -c` in repo top; unset = skipped pass line, today behavior) |
 | `check-model-routing.sh` | Validate `dsh/models/*.yml`/`opencode/models/*.json` + `routing.json` (fail-closed when missing/malformed; orchestrator must match `dsh/models/orchestrator.yml`); enforce cross-family reviewer diversity, `ROUTING.md` table/lane parity, generated-table drift (committed section == `generate-routing-table.sh` output, first-differing-row named), `thinking` variant for opencode lane models matching the `routing.json` `thinking_variant_models` patterns |
@@ -25,7 +27,7 @@
 | `sabo.test.sh` | Offline tests for `sabo` (version/help/exit codes, doctor passthrough, `init` writes sabo.toml+DB and refuses re-init without `--force`, symlink `version`) |
 | `sabo.py` | Python+SQLite runner (v1 steps 9a/9b, the only executor since wave-3): `init` (scaffold sabo.toml+DB, detect child repos + verify cmds, refuse overwrite w/o `--force`)/`add`/`run`/`status`/`log`/`retry`/`worker` from one `sabo.toml` + one SQLite `state_db` (CAS, start journal, dead-pid recovery to `interrupted`); spawn `opencode run --standalone --auto --session` (plan/review deny cfg, review ephemeral); per-repo lock = only limit (canonical git-common-dir key, F16), SIGTERM graceful stop; attach local->origin->base (divergence stops pre-spawn, diffs from attach merge-base); verify gate (repair x2, no cmd = `unverified` never `done`); C4 review-repair (last-line verdict, plan-lane tree-digest integrity guard: mutated tree = `unverified`, x2 rounds); E4 provider fallback once; guarded scan/commit/push/PR (secret/junk name refusal, brief-secrets per-file + required gitleaks, remote SHA == local; `pushed_no_pr` != done, local-only = `done`+`local_only=1`); finalize cleanup every path (stash/patch/quarantine -> restore base clean); session GC 7d; no env seams (F23) |
 | `../tests/blackbox/test_runner_parity.py` | Black-box parity suite for `sabo.py` (stub binaries via sabo.toml keys, throwaway repos + bare remotes, 31 cases): happy done + spawn flags, verify repair/limit, unverified + next-task unblocked, review-repair/exhausted/head-moved/tree-mutation/last-line verdict, merge-base diff, provider fallback, local-only, re-clone resume, CAS/kill-resume, symlink lock, parallel repos, divergence stop, `pushed_no_pr`, lane env, timeout/SIGTERM kills, notify webhook, session GC, scanner carve-outs, `sabo init` parity (toml rows + DB + refuse-overwrite). Run in `run-tests.sh` (`pytest -q tests/blackbox`) |
-| `run-tests.sh` | Run full offline suite (zero keys/network) by glob discovery + Python parity when binaries present (`ruff check scripts`, `pytest -q` scripts/tests, `pytest -q tests/blackbox`); CI `.github/workflows/offline-suite.yml` on PRs to `main` |
+| `run-tests.sh` | Run full offline suite (zero keys/network) by glob discovery + Python parity when present (`ruff check scripts`; pytest via `pytest` binary or `python3 -m pytest` — scripts/tests and tests/blackbox each run or SKIP on separate lines, summary counts passed/skipped/failed distinctly, exit nonzero only on failures); CI `.github/workflows/offline-suite.yml` on PRs to `main` |
 | `check-adr-refs.test.sh` | Offline test: refs to the never-issued ADR number fail anywhere but its DECISIONS/README.md tombstone row, ADR-009 file/index row verified, deleted-script citations in enforcement context fail in live ADRs/ROUTING.md/REVIEW.md (superseded ADRs + CHANGELOG exempt) |
 
 ## Offline suites
@@ -38,10 +40,12 @@ Suite list mirrors `run-tests.sh` glob discovery; update rows when adding/removi
 |---|---|
 | `scripts/check-model-routing.sh` | Validate model routing files for both seats. |
 | `scripts/autoclose-info-tickets.test.sh` | Offline tests for autoclose-info-tickets.py. |
+| `scripts/bootstrap.test.sh` | Offline tests for bootstrap.sh (local bare remotes: clone/fetch loop paths, FILL/blank skips, warn-only doctor/sabo stubs). |
 | `scripts/check-adr-refs.test.sh` | Offline test: never-issued ADR tombstone-only, linked ADR-009 row, deleted-script enforcement ban in live ADRs/ROUTING/REVIEW. |
 | `scripts/check-brief-secrets.test.sh` | Tests for check-brief-secrets.sh. |
 | `scripts/check-model-routing.test.sh` | Offline tests for check-model-routing.sh. |
 | `scripts/doctor.test.sh` | Offline tests for doctor.sh (PATH-shim fake binaries). |
+| `scripts/dsh-orchestrator.test.sh` | Offline tests for dsh-orchestrator.sh (stub dsh binary + auth env selection incl. --fallback). |
 | `scripts/executor-preflight.test.sh` | Tests for executor-preflight.sh. |
 | `scripts/quota-meter.test.sh` | Offline tests for quota-meter.sh (stub curl only). |
 | `scripts/sabo.test.sh` | Offline tests for sabo shim + sabo.py init. |
