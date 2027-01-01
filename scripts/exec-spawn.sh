@@ -474,8 +474,8 @@ if [ -n "$REVIEW_CAPTURE_FILE" ]; then
     REVIEW_CAPTURE_FILE=""
   fi
 fi
-SPAWN_CAPTURE_FILE="$STATE/spawn-output.txt" # all-lane spawn capture (v1s7 fix): pump provider classification reads ONLY this file
-if ! { : >"$SPAWN_CAPTURE_FILE" && chmod 600 "$SPAWN_CAPTURE_FILE"; } 2>/dev/null; then echo "opencode-exec: WARN: cannot create spawn capture $SPAWN_CAPTURE_FILE; spawning without it" >&2; SPAWN_CAPTURE_FILE=""; fi
+SPAWN_CAPTURE_FILE="$STATE/spawn-output.txt"; SPAWN_ERR_FILE="$STATE/spawn-output.err"; _spawn_errtmp="$STATE/.spawn-stderr.$$" # stderr captured separately (v1s7): pump provider match scans ONLY .err
+if ! { : >"$SPAWN_CAPTURE_FILE" && : >"$SPAWN_ERR_FILE" && chmod 600 "$SPAWN_CAPTURE_FILE" "$SPAWN_ERR_FILE"; } 2>/dev/null; then echo "opencode-exec: WARN: cannot create spawn capture $SPAWN_CAPTURE_FILE; spawning without it" >&2; SPAWN_CAPTURE_FILE=""; SPAWN_ERR_FILE=""; fi
 # Session-creation marker (R3): generated-id path only (SESSION_ID
 # empty); explicit --session-id runs never read/write it. Pre-spawn
 # only READ the marker to derive SESSION_CREATED: a regular marker file
@@ -565,24 +565,25 @@ fi
 if [ "$AGENT" = "plan" ]; then
   if [ -n "$REVIEW_CAPTURE_FILE" ] && [ -n "$SPAWN_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   elif [ -n "$SPAWN_CAPTURE_FILE" ]; then
     ( OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
-      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+      "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
   else
     OPENCODE_CONFIG_CONTENT="$_plan_cfg" \
       "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
   fi
 elif [ -n "$REVIEW_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$REVIEW_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 elif [ -n "$SPAWN_CAPTURE_FILE" ]; then
-  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>&1 | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
+  ( env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" 2>"$_spawn_errtmp" | tee "$SPAWN_CAPTURE_FILE" ) {REPO_LOCK_FD}>&- || rc=$?
 else
   env -u GH_TOKEN "${_cfg_env[@]}" "${_spawn_timeout[@]}" "${_drop_prefix[@]}" "${_env_prefix[@]}" env -u GH_TOKEN "$OPENCODE_BIN" "${args[@]}" {REPO_LOCK_FD}>&- || rc=$?
 fi
+if [ -n "$SPAWN_ERR_FILE" ] && [ -f "$_spawn_errtmp" ]; then cat "$_spawn_errtmp" | tee "$SPAWN_ERR_FILE" >&2 {REPO_LOCK_FD}>&-; rm -f "$_spawn_errtmp"; fi # replay stderr after pipeline (deterministic, no procsub race; lock fd closed for tee)
 # Raw spawn rc, captured before plan integrity below may rewrite rc to
 # 1: the session-created marker gates on this (spawn succeeded), not on
 # the final rc (a plan integrity failure still proves the session ran).

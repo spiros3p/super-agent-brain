@@ -269,11 +269,10 @@ review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-
   return 0
 }
 
-_pf_provider_match() { # <repo> <ticket> <lane>: rc0 iff the LAST 50 lines of the wrapper spawn capture match the provider/transport signature. ONLY spawn-output.txt is scanned (review lanes: their review-output.txt is the same tee capture); session logs/brief prose are never scanned (false matches).
+_pf_provider_match() { # <repo> <ticket> <lane>: rc0 iff the LAST 50 lines of the STDERR capture (spawn-output.err, all lanes incl. review) match the provider/transport signature. Stdout/transcripts/session logs/brief prose are never scanned (SHOULD4: prose false-positives on nonzero business failures).
   local _rd="" _f="" _pat='provider[[:space:][:punct:]]{0,4}(error|unavailable|failed|failure)|rate[ _-]?limit|overloaded|too many requests|(http|status|code)[^0-9]{0,4}(429|502|503|529)([^0-9]|$)|connection (reset|refused|timed out|closed|error)|service unavailable|temporarily unavailable|upstream (error|unavailable)|network (error|unreachable)|api connection|timed out'
   _rd="$(_pf_run_dir "$1" "$2")"
-  _f="$_rd/spawn-output.txt"
-  case "$3" in review|review-fallback) _f="$_rd/review-output.txt" ;; esac
+  _f="$_rd/spawn-output.err"
   [ -f "$_f" ] || return 1
   tail -n 50 "$_f" 2>/dev/null | grep -qiE "$_pat"
 }
@@ -303,24 +302,78 @@ _pf_base_tip() { # <dir> <ticket>: tip of the recorded base (branch.opencode/<ti
   return 0
 }
 
-_pf_restore_stash() { # <dir> <ticket> <stash-ref>: apply stash onto the ticket branch and commit it as starting state (fallback wrapper then attaches clean, its dirty gate/crash-recovery never sees restored work as new dirt). rc0 restored; rc1 failed/none with tree left clean on the ticket branch (stash itself preserved). Caller records the ref either way.
-  local _dir="$1" _tk="$2" _ref="$3"
+# Guarded restore (v1s7 fix MUST1/MUST2): restored work is committed ONLY
+# through scripted_commit_push itself (same path-name/junk refusal, staged
+# brief-secrets scan and gitleaks range scan as every wrapper commit — no
+# reimplementation). Exempt-aware at the platform root: ATTENTION.md /
+# RISK-LOG.md dirt is ignored by the clean check, excluded from cleanup
+# resets, and swept by scripted-commit's own platform exemption.
+if [ -r "$ROOT/scripts/scripted-commit.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$ROOT/scripts/scripted-commit.sh"
+fi
+_pf_is_platform() { [ "$(cd "$1" 2>/dev/null && pwd -P)" = "$(cd "$ROOT" 2>/dev/null && pwd -P)" ]; }
+_pf_effective_dirty() { # <dir>: porcelain minus platform-exempt paths (platform root only)
+  local _out=""
+  _out="$(git -C "$1" status --porcelain 2>/dev/null || true)"
+  if _pf_is_platform "$1"; then _out="$(printf '%s\n' "$_out" | grep -vE '^.. (ATTENTION|RISK-LOG)\.md$' || true)"; fi
+  printf '%s' "$_out"
+}
+_pf_restore_cleanup() { # <dir> [pre-restore-tip]: undo a failed/blocked restore (incl. unwinding a range-blocked restore commit via --soft to the pre-restore tip so NOTHING is committed), exempt-aware (never touches ATTENTION/RISK-LOG at the platform root; stash itself preserved)
+  if [ -n "${2:-}" ]; then git -C "$1" reset --soft -q "$2" >/dev/null 2>&1 || true; fi
+  if _pf_is_platform "$1"; then
+    git -C "$1" reset --hard -q HEAD -- . ':!ATTENTION.md' ':!RISK-LOG.md' >/dev/null 2>&1 || true
+    git -C "$1" clean -fd -q -e ATTENTION.md -e RISK-LOG.md >/dev/null 2>&1 || true
+  else
+    git -C "$1" reset --hard -q HEAD >/dev/null 2>&1 || true
+    git -C "$1" clean -fd -q >/dev/null 2>&1 || true
+  fi
+}
+_pf_resolve_dirty_finish() { # <repo> <ticket> <dir> <stash-ref>: mark wrapper dirty-finish artifacts resolved after a successful restore (ledger resolution row + ticket-file marker + ticket.sh close when findable; stash itself kept)
+  local _repo="$1" _ticket="$2" _dir="$3" _ref="$4" _f="" _tid="" _ts=""
+  _ts="$(date +%s)"
+  if [ ! -f "$STATE/dirty-finishes.tsv" ]; then printf 'ts_epoch\tts_iso\tticket\tdir\tbranch\tstash_ref\tdirty_files\texec_rc\n' >"$STATE/dirty-finishes.tsv" 2>/dev/null || true; fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t0\trestored:%s\n' "$_ts" "$(date -u +%FT%TZ)" "$_ticket" "$_dir" "opencode/$_ticket" "$_ref" "$_ref" >>"$STATE/dirty-finishes.tsv" 2>/dev/null || true
+  _f="$STATE/tickets/$(queue_slug "$_repo")__$_ticket-dirty-finish.md"
+  if [ -f "$_f" ]; then printf '\nResolved: provider-fallback restore committed stash %s (%s)\n' "$_ref" "$(date -u +%FT%TZ)" >>"$_f" 2>/dev/null || true; fi
+  if [ -x "$ROOT/scripts/ticket.sh" ]; then
+    _tid="$(bash "$ROOT/scripts/ticket.sh" list 2>/dev/null | awk -F'\t' -v s="dirty-finish ticket=$_ticket stash=$_ref" '$6==s && $3!="closed" {print $1; exit}' || true)"
+    if [ -n "$_tid" ]; then bash "$ROOT/scripts/ticket.sh" close "$_tid" >/dev/null 2>&1 || true; fi
+  fi
+}
+_pf_restore_stash() { # <dir> <ticket> <stash-ref>: apply stash onto the ticket branch, commit via scripted_commit_push gates. rc0 restored (committed); rc2 BLOCKED by a gate (_pf_restore_class set: secret-path|junk-path|credential|credential-range|gate-error — nothing committed, stash preserved, caller must NOT dispatch fallback); rc1 failed/none/empty (tree cleaned exempt-aware, stash preserved). Caller records the ref/class.
+  local _dir="$1" _tk="$2" _ref="$3" _err="" _rc=0 _pre_tip=""
+  _pf_restore_class=""
   case "$_ref" in *[!0-9a-f]*) return 1 ;; esac
   [ "${#_ref}" -eq 40 ] || return 1
   git -C "$_dir" rev-parse --verify --quiet "${_ref}^{commit}" >/dev/null 2>&1 || return 1
-  [ -z "$(git -C "$_dir" status --porcelain 2>/dev/null || true)" ] || return 1
+  [ -z "$(_pf_effective_dirty "$_dir")" ] || return 1
   git -C "$_dir" checkout -q "opencode/$_tk" >/dev/null 2>&1 || return 1
-  if ! git -C "$_dir" stash apply "$_ref" >/dev/null 2>&1; then
-    git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; git -C "$_dir" clean -fd -q >/dev/null 2>&1 || true
-    return 1
+  _pre_tip="$(git -C "$_dir" rev-parse HEAD 2>/dev/null || true)"
+  if ! git -C "$_dir" stash apply "$_ref" >/dev/null 2>&1; then _pf_restore_cleanup "$_dir" "$_pre_tip"; return 1; fi
+  if ! declare -F scripted_commit_push >/dev/null 2>&1; then _pf_restore_cleanup "$_dir" "$_pre_tip"; _pf_restore_class="gate-error"; return 2; fi
+  _err="$(mktemp "${TMPDIR:-/tmp}/pf-restore.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$_err" ]; then _pf_restore_cleanup "$_dir" "$_pre_tip"; _pf_restore_class="gate-error"; return 2; fi
+  scripted_commit_push "$_dir" "opencode/$_tk" "$_tk" "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>"$_err" || _rc=$?
+  cat "$_err" >&2 2>/dev/null || true
+  if [ "$_rc" = "24" ] && grep -qF "git commit failed" "$_err" 2>/dev/null; then # identity missing in pump env: retry once with sabo identity
+    _rc=0
+    GIT_AUTHOR_NAME="sabo-fallback" GIT_AUTHOR_EMAIL="sabo-fallback@localhost" GIT_COMMITTER_NAME="sabo-fallback" GIT_COMMITTER_EMAIL="sabo-fallback@localhost" \
+      scripted_commit_push "$_dir" "opencode/$_tk" "$_tk" "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>>"$_err" || _rc=$?
+    cat "$_err" >&2 2>/dev/null || true
   fi
-  git -C "$_dir" add -A >/dev/null 2>&1 || true
-  if git -C "$_dir" diff --cached --quiet 2>/dev/null; then git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; return 1; fi
-  if ! git -C "$_dir" commit -q -m "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>&1; then
-    git -C "$_dir" -c user.name="sabo-fallback" -c user.email="sabo-fallback@localhost" commit -q -m "sabo dispatch: restore provider-fallback partial work for $_tk (stash $_ref)" >/dev/null 2>&1 || {
-      git -C "$_dir" reset --hard -q HEAD >/dev/null 2>&1 || true; git -C "$_dir" clean -fd -q >/dev/null 2>&1 || true; return 1; }
-  fi
-  return 0
+  case "$_rc" in
+    0|23) rm -f "$_err"; return 0 ;; # 23: commit exists locally (push failed) — restored work present for the fallback
+    10) rm -f "$_err"; _pf_restore_cleanup "$_dir" "$_pre_tip"; return 1 ;; # nothing to restore
+    21)
+      if grep -qF "BLOCKED-JUNK-PATH" "$_err" 2>/dev/null; then _pf_restore_class="junk-path";
+      elif grep -qF "credential-blocked path" "$_err" 2>/dev/null; then _pf_restore_class="secret-path";
+      elif grep -qF "credential range scan" "$_err" 2>/dev/null; then _pf_restore_class="credential-range";
+      else _pf_restore_class="credential"; fi
+      rm -f "$_err"; _pf_restore_cleanup "$_dir" "$_pre_tip"; return 2 ;;
+    24) rm -f "$_err"; _pf_restore_cleanup "$_dir" "$_pre_tip"; _pf_restore_class="gate-error"; return 2 ;;
+    *) rm -f "$_err"; _pf_restore_cleanup "$_dir" "$_pre_tip"; return 1 ;;
+  esac
 }
 
 provider_fallback_once() { # <exec_code>: E4/F27 (v1 step 7). rc0 fallback succeeded (outcome wins, caller falls through), rc2 handled-blocked, rc1 ineligible (legacy block). Uses caller locals repo/ticket/lane/have_dir/tip_before/pidfile.
@@ -380,7 +433,21 @@ provider_fallback_once() { # <exec_code>: E4/F27 (v1 step 7). rc0 fallback succe
   # on the ticket branch = starting state for the fallback wrapper).
   _restored="none"
   if [ "$_stash" != "none" ] && [ "$_stash" != "unknown" ]; then
-    if _pf_restore_stash "$have_dir" "$ticket" "$_stash"; then _restored="$_stash"; else _restored="failed:$_stash"; fi
+    local _r_rc=0
+    _pf_restore_stash "$have_dir" "$ticket" "$_stash" || _r_rc=$?
+    if [ "$_r_rc" -eq 2 ]; then # gate hit: commit nothing, stash preserved, NO fallback dispatch on forbidden content
+      _restored="blocked:${_pf_restore_class:-gate-error}"
+      printf 'restored_stash=%s\n' "$_restored" >>"$_rd/provider-fallback.txt"
+      _pf_evidence "$repo" "$ticket" "fallback_stash_restored=$_restored stash_source=$_stash_src"
+      bash "$QUEUE_BIN" block --repo "$repo" --ticket "$ticket" --reason "pump: provider fallback restore blocked (${_pf_restore_class:-gate-error}) for $ticket; stash $_stash preserved, fallback not dispatched" >/dev/null
+      echo "queue-pump: provider fallback restore BLOCKED (${_pf_restore_class:-gate-error}) for $ticket; blocked, stash preserved, continuing" >&2
+      return 2
+    elif [ "$_r_rc" -eq 0 ]; then
+      _restored="$_stash"
+      if [ "$_stash_src" = "wrapper-dirty-finish" ]; then _pf_resolve_dirty_finish "$repo" "$ticket" "$have_dir" "$_stash"; fi
+    else
+      _restored="failed:$_stash"
+    fi
     printf 'restored_stash=%s\n' "$_restored" >>"$_rd/provider-fallback.txt"
     _pf_evidence "$repo" "$ticket" "fallback_stash_restored=$_restored stash_source=$_stash_src"
   fi
