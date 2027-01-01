@@ -1,6 +1,8 @@
 # ADR-017 - Approval protocol: head-bound phrase, comment-key consumption ledger, replay refusal
 
-**Status**: accepted
+**Superseded**: the approval protocol and the brief risk lint are deleted in v1 step 8a (findings F05/F20/F21: the lint misclassified both ways, and the protocol's head-before-fetch binding, unanchored approval phrase, and relocatable replay ledger made it forgeable self-classification rather than evidence). `--owner-confirmation` is now an accepted no-op at every entry point. The decision text below is retained as history only.
+
+**Status**: superseded (v1 step 8a, 2027-01-01)
 **Date**: 2026-12-29
 **Related**: ADR-005, ADR-016, port guide `IDEAS/raw/2026-12-29-glm5.3-sabo-port-guide-consolidated.md §1.5`, `epics/deerflow-port/PLAN.md` S5 (IDEA-098)
 

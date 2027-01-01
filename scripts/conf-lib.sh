@@ -5,14 +5,12 @@
 
 test_hook_allowed() { # rc0 iff ROLE_SCOPE_ALLOW_TESTS == 1 (exact)
   # Central gate for env hooks (sonnet-audit-2 P2-1, S4): the env vars
-  # OWNER_CONFIRM_GH_BIN, GH_AGENT_BIN, GH_BIN, GH_AGENT and
-  # TOKEN_SCOPE_GH_BIN are honored ONLY under this flag; production
+  # GH_AGENT_BIN, GH_BIN and GH_AGENT are honored ONLY under this flag; production
   # ignores them entirely and resolution falls straight to the sibling
   # gh-agent.sh default (never to a neighboring env candidate).
   # Internal assignments by scripts themselves (resolved vars, not env
   # input) are unaffected. GH_AGENT_ENV is deliberately NOT gated: it
-  # is operator configuration (token-file location), and the
-  # owner-confirm bot-identity check bounds its abuse for approvals.
+  # is operator configuration (token-file location).
   [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]
 }
 
@@ -34,9 +32,8 @@ conf_value_local() { # <workspace.conf-path> <key>: local sibling wins, else tra
   # Precedence: <dir-of-tracked>/workspace.local.conf (gitignored, 0600,
   # init-written) first — same commented-form parser, last non-empty
   # wins within the file — falling back to the tracked file when the
-  # local value is empty/absent. Scope in phase 1: OWNER_CONFIRM_USER
-  # (approver identity is per-installation, never shipped); the
-  # mechanism itself is generic for any key.
+  # local value is empty/absent. #
+  # mechanism itself is generic for any key (local-only overrides).
   _cvl_v="$(conf_value "$(dirname -- "$1")/workspace.local.conf" "$2")"
   if [ -z "$_cvl_v" ]; then
     _cvl_v="$(conf_value "$1" "$2")"

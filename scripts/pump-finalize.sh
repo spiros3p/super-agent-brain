@@ -14,7 +14,7 @@
 # Globals contract:
 #   Read: PREP_REPO, PREP_TICKET, PREP_LANE, PREP_HAVE_DIR, PREP_TIP_BEFORE,
 #     PREP_PIDFILE, PREP_JOB_ID, PREP_EXEC_PID, PREP_START_TS, QUEUE_BIN,
-#     JOBS_BIN, ROOT; critic_verdict additionally reads caller locals lane,
+#     ROOT; critic_verdict additionally reads caller locals lane,
 #     have_dir, tip_before, ticket, repo, pidfile (dynamic scope).
 #   Written: _marker_now, _critic_rc (globals); rc only otherwise
 #     (0 done, 2 continue). Locals: run_one_finalize exec_code/repo/
@@ -24,7 +24,7 @@
 #     critic_dirty_rc/critic_status_failed/_critic_head_ref/
 #     _critic_cand/tip_after.
 #   FDs touched: none.
-#   External commands: bash "$QUEUE_BIN"/"$JOBS_BIN", git, jq (lane agent
+#   External commands: bash "$QUEUE_BIN", git, jq (lane agent
 #     lookup), cut, grep, rm, printf; sibling write_sidecar_marker
 #     (pump-queue.sh).
 
@@ -173,7 +173,9 @@ _pf_latest_review() { # <repo> <ticket> <dir> -> "<outcome> <evidence_class>": l
     _caphead="$(printf '%s' "$_last" | awk '{for (i=1;i<=NF;i++) if ($i ~ /^head=/) {sub(/^head=/,"",$i); print $i}}' 2>/dev/null || true)"
     if [ -n "$_head" ] && [ -n "$_caphead" ] && [ "$_caphead" != "$_head" ]; then printf 'missing -\n'; return 0; fi
     case "$_last" in
-      'SABO_RESULT status=approved head='*) printf 'ok marker\n'; return 0 ;;
+      'SABO_RESULT status=approved') printf 'ok wrapper-bound\n'; return 0 ;; # C5 new format (head bound by wrapper row/dispatch)
+      'SABO_RESULT status=rejected') printf 'rejected wrapper-bound\n'; return 0 ;;
+      'SABO_RESULT status=approved head='*) printf 'ok marker\n'; return 0 ;; # legacy read-only
       'SABO_RESULT status=rejected head='*) printf 'rejected marker\n'; return 0 ;;
       'SABO_RESULT '*) printf 'unverified malformed\n'; return 0 ;;
     esac
@@ -252,6 +254,7 @@ review_repair_loop() { # C4 (v1 step 7): review-lane finalize hook. rc0 proceed-
       return 2
     fi
     if [ -n "$_bp" ] && [ -r "$_bp" ]; then _rebrief="$(cat "$_bp")"; else _rebrief="$(printf 'Scope: %s opencode/%s\nRe-review ticket %s after repair round %s.' "$_repo" "$_ticket" "$_ticket" "$_repair")"; fi
+    if git -C "$_dir" rev-parse --verify --quiet "refs/heads/opencode/$_ticket^{commit}" >/dev/null 2>&1; then git -C "$_dir" checkout -q "opencode/$_ticket" >/dev/null 2>&1 || true; fi # C5: re-review reads the reviewed tree
     _rc=0; _pf_dispatch "$_lane" "$_ticket" "$_dir" review "$_rebrief" || _rc=$?
     _rounds=$((_rounds + 1))
     _latest="$(_pf_latest_review "$_repo" "$_ticket" "$_dir")"; _outcome="${_latest%% *}"; _ev="${_latest#* }"
@@ -509,7 +512,6 @@ run_one_finalize() { # <exec_code> -> 0 done, 2 continue loop (PREP_* restored b
     fi
   fi
 
-  bash "$JOBS_BIN" clear --job-id "$JOB_ID" >/dev/null 2>&1 || true
   # stop-local runs ONCE in main after the final barrier (R2), not here.
 
   if [ "$exec_code" -ne 0 ]; then

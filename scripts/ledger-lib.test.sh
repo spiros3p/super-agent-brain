@@ -64,8 +64,8 @@ export PATH="$TMP/glclean:$PATH"
 
 # shellcheck source=ledger-lib.sh
 . "$HERE/ledger-lib.sh"
-# shellcheck source=role-scope.sh
-. "$HERE/role-scope.sh"
+# shellcheck source=dispatch-rules.sh
+. "$HERE/dispatch-rules.sh"
 
 HDR12=$'ts_epoch\tts_iso\tlane\tagent\tmodel\tvariant\tticket\ttask_class\treason\trepo\tdir\trisk'
 PAD="$(printf 'x%.0s' $(seq 1 60))"
@@ -182,7 +182,7 @@ ledger_index_upsert "$PLOG" late-1 build 1700000100 local
 expect_rc "parity-review-via-index" 0 ledger_has_review "$PLOG" revrot
 expect_rc "parity-ticket-via-index" 0 ledger_has_ticket "$PLOG" revrot
 expect_rc "parity-missing-ticket-with-index" 1 ledger_has_ticket "$PLOG" ghost-1
-expect_rc "parity-role-scope-ticket-via-index" 0 log_has_ticket_row "$PLOG" revrot
+expect_rc "parity-log-helper-ticket-via-index" 0 log_has_ticket_row "$PLOG" revrot
 expect_rc "parity-role-lane-via-fallback-with-index" 0 log_has_role_lane "$PLOG" mid-1 tester
 expect_rc "latest-role-designer-after-rotate" 0 log_latest_role_lane_ok "$PLOG" latest-1 designer
 expect_rc "latest-role-build-superseded" 1 log_latest_role_lane_ok "$PLOG" latest-1 build
@@ -191,7 +191,7 @@ rm -f "$TMP/par/ledger-index.sqlite3"
 expect_rc "parity-review-via-fallback-gz" 0 ledger_has_review "$PLOG" revrot
 expect_rc "parity-missing-ticket-fallback" 1 ledger_has_ticket "$PLOG" ghost-1
 expect_rc "parity-role-lane-fallback" 0 log_has_role_lane "$PLOG" mid-1 tester
-expect_rc "parity-role-scope-ticket-fallback" 0 log_has_ticket_row "$PLOG" revrot
+expect_rc "parity-log-helper-ticket-fallback" 0 log_has_ticket_row "$PLOG" revrot
 ledger_rows "$PLOG" >"$TMP/par/rows.tsv"
 [ "$(grep -c '^ts_epoch' "$TMP/par/rows.tsv")" = "1" ] && ok "parity-single-header" || not_ok "parity-single-header"
 ord="$(grep -n 'revrot\|mid-1\|late-1' "$TMP/par/rows.tsv" | cut -d: -f1 | tr '\n' ' ')"
@@ -224,7 +224,7 @@ rc=0; out="$(bash "$HERE/audit-lane-dispatch.sh" "$TMP/scan/dispatch-log.tsv" 2>
 
 # --- local writer integration (minimal exec harness, stub opencode) ----------
 ROOT="$TMP/lroot"; mkdir -p "$ROOT/scripts" "$ROOT/opencode/models"
-for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh check-brief-risk.sh brief-fence.sh trust-preamble.txt conf-lib.sh dispatch-rules.sh secret-registry.sh owner-confirm.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh; do
+for f in opencode-exec.sh main-dir.sh check-brief-secrets.sh trust-preamble.txt conf-lib.sh dispatch-rules.sh secret-registry.sh scripted-commit.sh env-lib.sh ledger-lib.sh queue-lib.sh exec-facts.sh exec-sync.sh exec-outcome.sh exec-spawn.sh; do
   cp "$HERE/$f" "$ROOT/scripts/$f"
 done
 chmod +x "$ROOT/scripts/"*.sh

@@ -2,14 +2,14 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # _dispatch_head/_dispatch_outcomes_file assigned in entry (by design, seam-splits S3)
 # exec-outcome.sh - post-run evidence + finish helpers (seam-splits S3), sourced only by opencode-exec.sh. Globals contract:
-#   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT, REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID, MODEL_STATE, REVIEW_CAPTURE_FILE, REVIEW_PRE_MAX, REVIEW_WIN_START, REVIEW_WIN_END, rc, _dispatch_head, _dispatch_outcomes_file, _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _credential_blocked, _scripted_exit; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
-#   Written: rc, _outcome_sha, _marker_*/_verdict*/_row_outcome/_outcome_file/_capture_file, _review_checker/_review_rc/_receipt_bin/_receipt_rc, _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc, _pre_rc/_pre_dirty, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc, _df_*, _stash_ref/_blocked_paths (scratch unless noted). Locals: dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out, dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No `local` for cross-function state (entry globals map).
+#   Read: STATE_ROOT, STATE, TICKET, LANE, MODEL, AGENT, REAL_DIR, ROOT, REPO_LOG, BRANCH, BASE, START_BRANCH, EFFECTIVE_SESSION_ID, MODEL_STATE, REVIEW_CAPTURE_FILE, rc, _dispatch_head, _dispatch_outcomes_file, _outcome_sha, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _credential_blocked, _scripted_exit; env OPENCODE_EXEC_TICKET_BIN (dirty_finish_ticket).
+#   Written: rc, _outcome_sha, _marker_*/_verdict*/_row_outcome/_outcome_file/_capture_file, _credential_blocked, _blocked_ref, _scripted_exit, _sc_err/_sc_out/_sc_rc, _pre_rc/_pre_dirty, RESTORE_BRANCH, _restored_current, _restored_dirty, _dirty_status_rc, _restore_rc, _final_rc, _stash_rc, _df_*, _stash_ref/_blocked_paths (scratch unless noted). Locals: dirty_finish_ticket _tok/_summary/_action/_t_rc/_t_out, dirty_finish_ticket_file _f, write_dispatch_outcome _orc. No `local` for cross-function state (entry globals map).
 #   FDs touched: none directly; ledger_append_locked acquires/releases the dispatch-log flock internally (record_review_verdict/write_dispatch_outcome appends, dirty-finish ledger append in finalize_run).
-#   External commands: git (rev-parse/status/diff/checkout/branch/stash/log), awk, grep, sed (dirty_finish_ticket path trim), date, cat, mkdir, tr, paste, mktemp, rm, printf; sourced fns scripted_commit_push + scripted_commit_message_of (scripted-commit.sh), ledger_append_locked (ledger-lib.sh), queue_slug (queue-lib.sh), dirty_lines (exec-sync.sh); external scripts check-review-model.sh + delivery-receipt.sh via bash; ticket.py via bash "$_bin" (OPENCODE_EXEC_TICKET_BIN seam or $ROOT/scripts/ticket.sh).
+#   External commands: git (rev-parse/status/diff/checkout/branch/stash/log), awk, grep, sed (dirty_finish_ticket path trim), date, cat, mkdir, tr, paste, mktemp, rm, printf; sourced fns scripted_commit_push + scripted_commit_message_of (scripted-commit.sh), ledger_append_locked (ledger-lib.sh), queue_slug (queue-lib.sh), dirty_lines (exec-sync.sh); ticket.py via bash "$_bin" (OPENCODE_EXEC_TICKET_BIN seam or $ROOT/scripts/ticket.sh).
 
 # record_review_verdict: marker parse + outcome append (globals: rc _outcome_sha _marker_class)
 record_review_verdict() {
-# Outcome-bound review evidence (G1/S2+P2-3): review lanes end with `SABO_RESULT status=approved|rejected head=<40hex>` (LAST non-empty, head pre-restore). approved+match+rc0 -> 'ok'; rejected -> 'rejected' (rc0+WARN); both evidence_class=marker. Missing/malformed/mismatch/files-*/rc!=0 -> 'unverified' (FAIL naming class, rc0->1). Latest row wins (ADR-016). Other lanes: nothing. Append failure warns only.
+# Wrapper-bound review evidence (C5, ADR-016 as amended): review lanes end with `SABO_RESULT status=approved|rejected` (LAST non-empty; status+findings only, no SHA/file list). The wrapper binds the verdict to the head recorded at dispatch (review-bound-head): new-format rows require a valid 40-hex bound head == outcome head, else 'unverified' (missing-bound/head-moved). approved+bound-match+rc0 -> 'ok'; rejected -> 'rejected' (rc0+WARN); both evidence_class=wrapper-bound. Legacy `head=<40hex>`+SABO_FILES captures parse read-only (evidence_class=marker/files-*). Missing/malformed/mismatch/rc!=0 -> 'unverified' (FAIL naming class, rc0->1). Latest row wins. Other lanes: nothing. Append failure warns only.
 case "$LANE" in
   review|review-fallback)
     _outcome_sha="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
@@ -20,8 +20,12 @@ case "$LANE" in
       _marker_line="$(awk '{sub(/\r$/,"")} NF { line=$0 } END { print line }' "$_capture_file" 2>/dev/null || true)"
     fi
     _marker_line="${_marker_line%$'\r'}"
-    _verdict=""; _verdict_head=""
-    if [[ "$_marker_line" =~ ^SABO_RESULT\ status=(approved|rejected)\ head=([0-9a-f]{40})$ ]]; then
+    _verdict=""; _verdict_head=""; _new_format=0; _bound_head=""
+    if [ -r "$STATE/review-bound-head" ]; then _bound_head="$(cat "$STATE/review-bound-head" 2>/dev/null || true)"; fi
+    _bound_head="${_bound_head//[[:space:]]/}"
+    if [[ "$_marker_line" =~ ^SABO_RESULT\ status=(approved|rejected)$ ]]; then
+      _verdict="${BASH_REMATCH[1]}"; _verdict_head="$_outcome_sha"; _new_format=1 # C5: status only, wrapper-bound
+    elif [[ "$_marker_line" =~ ^SABO_RESULT\ status=(approved|rejected)\ head=([0-9a-f]{40})$ ]]; then
       _verdict="${BASH_REMATCH[1]}"
       _verdict_head="${BASH_REMATCH[2]}"
     fi
@@ -42,8 +46,12 @@ case "$LANE" in
     if [ "$rc" -ne 0 ]; then
       _marker_class="rc-nonzero"
     fi
-    # SABO_FILES (P2-3 C3): only after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets). Classes: files-missing/files-count/files-mismatch; rejected+invalid -> unverified.
-    if [ -z "$_marker_class" ]; then
+    if [ "$_new_format" = "1" ]; then # C5: new-format verdicts are bound or unverified, never ok by default
+      if ! [[ "$_bound_head" =~ ^[0-9a-f]{40}$ ]]; then _marker_class="missing-bound"
+      elif [ "$_bound_head" != "$_outcome_sha" ]; then _marker_class="head-moved"; fi
+    elif [ -n "$_bound_head" ] && [ "$_bound_head" != "$_outcome_sha" ]; then _marker_class="head-moved"; fi # legacy capture on a moved branch
+    # SABO_FILES (legacy read-only compat): only legacy head= captures, after marker/head/rc precedence clean. LAST 'SABO_FILES <n>' before marker; blanks + exactly n 'SABO_FILE <path>' lines (later header resets). Classes: files-missing/files-count/files-mismatch; rejected+invalid -> unverified.
+    if [ -z "$_marker_class" ] && [ "$_new_format" != "1" ]; then
       _fb_header=0; _fb_bad_n=0; _fb_n=0; _fb_bad_between=0; _fb_bad_path=0
       _fb_paths=(); _fb_lines=()
       if [ -r "$_capture_file" ]; then
@@ -146,9 +154,10 @@ case "$LANE" in
     if [ -z "$_marker_class" ]; then
       _row_outcome="ok"
       [ "$_verdict" = "rejected" ] && _row_outcome="rejected"
+      _evidence_class="marker"; [ "$_new_format" = "1" ] && _evidence_class="wrapper-bound"
       if ! ledger_append_locked "$_outcome_file" \
           "$(printf 'ts_epoch\tts_iso\tticket\thead_sha\toutcome\tmodel\tlane\tevidence_class')" \
-          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" "marker"; then
+          "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$_outcome_sha" "$_row_outcome" "$MODEL" "$LANE" "$_evidence_class"; then
         echo "opencode-exec: WARN: could not append review outcome to $_outcome_file for ticket $TICKET; review dispatch exit preserved" >&2
       fi
       if [ "$_row_outcome" = "rejected" ]; then
@@ -165,36 +174,6 @@ case "$LANE" in
     fi
     ;;
 esac
-return 0
-}
-# record_as_run_review: as-run record + delivery receipt (globals: _outcome_sha)
-record_as_run_review() {
-# As-run reviewer evidence (S3): record served model into review-model-checks.tsv (latest-wins; gaps -> 'unknown'). Warns only.
-if [ "$LANE" = "review" ] || [ "$LANE" = "review-fallback" ]; then
-  _review_checker="$ROOT/scripts/check-review-model.sh"
-  if [ -x "$_review_checker" ]; then
-    _review_rc=0
-    bash "$_review_checker" --record "$MODEL_STATE/data/opencode/opencode.db" "${EFFECTIVE_SESSION_ID:-}" \
-      "$REVIEW_PRE_MAX" "$REVIEW_WIN_START" "$REVIEW_WIN_END" "$MODEL" "$TICKET" "$REPO_LOG" "${_outcome_sha:-}" \
-      "$STATE_ROOT/review-model-checks.tsv" || _review_rc=$?
-    if [ "$_review_rc" -ne 0 ]; then
-      echo "opencode-exec: WARN: as-run review model record failed (exit $_review_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
-    fi
-  else
-    echo "opencode-exec: WARN: check-review-model.sh missing at $_review_checker; as-run review evidence not recorded for ticket $TICKET" >&2
-  fi
-  _receipt_bin="$ROOT/scripts/delivery-receipt.sh"
-  if [ -x "$_receipt_bin" ] && [ -n "${_outcome_sha:-}" ]; then
-    _receipt_rc=0
-    bash "$_receipt_bin" --ticket "$TICKET" --repo "$REPO_LOG" --head "$_outcome_sha" \
-      --state-dir "$STATE_ROOT" || _receipt_rc=$?
-    if [ "$_receipt_rc" -ne 0 ]; then
-      echo "opencode-exec: WARN: delivery receipt build failed (exit $_receipt_rc) for ticket $TICKET; dispatch outcome unchanged" >&2
-    fi
-  elif [ ! -x "$_receipt_bin" ]; then
-    echo "opencode-exec: WARN: delivery-receipt.sh missing at $_receipt_bin; receipt not built for ticket $TICKET" >&2
-  fi
-fi
 return 0
 }
 remote_branch_sha() { # <branch>: remote tip via ls-remote (empty on ANY failure; no origin (PF5) -> empty, ls-remote skipped-by-design)
@@ -221,7 +200,7 @@ _c2_precheck() { # C2 stranded/reset-soft precheck (v1 step 2+3): sets _c2_fail;
     fi
   fi
 }
-run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim, approval never re-consumed); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
+run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via conf_slug_of(repo_slug_of) + platform conf, mirroring executor-preflight) on the ticket-branch tree as left; FAIL -> same-session repair respawns (max 2, args rebuilt via build_spawn_args, EFFECTIVE_SESSION_ID reused verbatim); no cmd -> UNVERIFIED. rc0 pass / rc1 blocked (caller maps _scripted_exit=24: never done).
   local _vc="" _slug="" _top="" _log="$STATE/verify.log" _turn=0 _vrc=0 _tail="" _gate_msg="" _vto_sec="" _raw=""
   _top="$(git -C "$REAL_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$REAL_DIR")"
   if command -v conf_slug_of >/dev/null 2>&1 && command -v repo_slug_of >/dev/null 2>&1 && command -v conf_value >/dev/null 2>&1; then
@@ -273,8 +252,6 @@ run_verify_gate() { # v1 step 3 C1: post-build verify (VERIFY_CMD_<SLUG> via con
     _tail="$(tail -n 100 "$_log" 2>/dev/null || true)"
     TASK="[repair turn $((_turn + 1)) for ticket $TICKET] The repo verify command failed. Fix the failures and stop. Original task context is earlier in this session. Verify failure tail (last 100 lines, full log $_log):
 $_tail"
-    # shellcheck disable=SC2034 # consumed by spawn_executor on respawn (cleared: approval already consumed this dispatch)
-    OWNER_CONFIRMATION=""
     _turn=$((_turn + 1))
     if ! start_model_proxy; then _gate_msg="repair proxy restart failed for ticket $TICKET; gate blocked"; break; fi # return-based: failure blocks rc24, never die64 mid-finalize
     build_spawn_args
@@ -416,6 +393,14 @@ write_dispatch_outcome() { # <final-rc>: append the one outcomes row (locked)
   local _orc="${1:-$rc}"
   sabo_kill_run_orphans || true # PF2a post-spawn orphan kill (all finalize paths funnel here)
   sabo_gc_sessions || true # PF2b 7-day session GC (current run dirs excluded inside)
+  _verify_result="$(sed -n 's/^verify=\([a-z]*\).*/\1/p' "$STATE/last-run.txt" 2>/dev/null | tail -n 1 || true)"
+  if [ "$_verify_result" = "pass" ] && [ "$_orc" != "0" ]; then _verify_result="blocked"; fi # E7: verified content that never landed at _dispatch_head (commit blocked/failed) is not pass evidence
+  if [ -n "$_verify_result" ]; then # E7 (step 8a): bind step-3 verify result to this dispatch's final head (pass only on final rc=0: commit landed)
+    ledger_append_locked "$STATE_ROOT/verify-outcomes.tsv" \
+      "$(printf 'ts_epoch\tts_iso\tticket\trepo\tlane\thead_sha\tverify')" \
+      "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$REPO_LOG" "$LANE" "$_dispatch_head" "$_verify_result" \
+      || echo "opencode-exec: WARN: could not append verify outcome for ticket $TICKET; dispatch exit preserved" >&2
+  fi
   if ! ledger_append_locked "$_dispatch_outcomes_file" \
       "$(printf 'ts_epoch\tts_iso\tticket\tlane\trepo\trc\thead_sha')" \
       "$(date +%s)" "$(date -u +%FT%TZ)" "$TICKET" "$LANE" "$REPO_LOG" "$_orc" "$_dispatch_head"; then

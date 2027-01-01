@@ -2,26 +2,19 @@
 # Merge a PR via the agent token after stamping the reviewer into the footer.
 # Usage: pr-merge.sh <owner/repo> <pr-number> [--reviewer-agent <a> --reviewer-model <m>] [--expect-head <sha>]
 # Fail closed: refuses when the body lacks "## Agents & models", the Builder
-# line is empty/unknown, a dsh/orchestrator Builder PR touches files outside
-# the brain-markdown allowlist (or its file list cannot be fetched), the
-# Role line is unknown or the PR touches files outside the role scope
-# (.opencode-scope.json; designer/tester fail closed without it; build needs
-# an audit-confirmed test-bug verdict to touch build_forbidden paths), or the
-# base is production or not in PR_MERGE_ALLOWED_BASES (default dev), CI is not
-# green (statusCheckRollup), or no ok review-outcome row binds ticket+head SHA
-# in review-outcomes.tsv. Records the reviewer (model stamped from that
-# outcome row) via gh pr edit, then merges with
-# gh-agent pr merge --merge and prints the merge commit. Never tags.
+# line is empty/unknown, Role is unknown, the ticket is not in the dispatch
+# log, base is production or not allowed (default-branch PRs allowed via
+# E7 below), no ok review-outcome row binds ticket+head SHA, or no local
+# verify evidence at the exact head (E7, step 8a: dispatch-outcomes rc=0
+# row + step-3 verify=pass bound to head via verify-outcomes.tsv; CI
+# rollup and GitHub rulesets are no longer merge blockers). Records the
+# reviewer via gh pr edit, then merges --match-head-commit. Never tags.
 set -Eeuo pipefail
 trap 'echo "[ERR] line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # shellcheck disable=SC3028
 _SCRIPT="${BASH_SOURCE:-$0}"
 ROOT="$(cd "$(dirname "$_SCRIPT")" && pwd)"
-# shellcheck disable=SC1091
-. "$ROOT/brain-builder-scope.sh"
-# shellcheck disable=SC1091
-. "$ROOT/role-scope.sh"
 # shellcheck disable=SC1091
 . "$ROOT/dispatch-rules.sh"
 # shellcheck disable=SC1091
@@ -47,138 +40,6 @@ review_field() { # <field>: read one string field from the review lane file
 
 
 
-
-dsh_api_scope_check() { # <repo> <pr> [head-sha]: 0 when every changed path is allowlisted brain markdown + regular file
-  _m_repo="$1"; _m_pr="$2"; _m_given_sha="${3:-}"
-  if ! _m_files="$(pr_files_of "$_m_repo" "$_m_pr")"; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list changed files, refusing (fail closed)" >&2
-    return 1
-  fi
-  if [ -z "$_m_files" ]; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: empty file list (fail closed)" >&2
-    return 1
-  fi
-  # CR survives newline-splitting, so refuse it here before scope matching
-  # (newline is already refused inside pr_files_of via the jq error guard).
-  _m_cr="$(printf '\r')"
-  case "$_m_files" in *"$_m_cr"*)
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: CR in path (fail closed)" >&2
-    return 1 ;; esac
-  _m_count="$(printf '%s\n' "$_m_files" | grep -c . || true)"
-  if [ "$_m_count" -ge 3000 ]; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: file list may be truncated (${_m_count} files, cap 3000, fail closed)" >&2
-    return 1
-  fi
-  # brain_scope_offenders always exits 0, so this assignment never trips set -e;
-  # the message below ALWAYS prints when offenders are non-empty.
-  _m_off="$(printf '%s\n' "$_m_files" | brain_scope_offenders)"
-  if [ -n "$_m_off" ]; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: out-of-scope files: $(printf '%s' "$_m_off" | tr '\n' ' ')" >&2
-    return 1
-  fi
-  if [ -n "$_m_given_sha" ]; then
-    _m_sha="$_m_given_sha"
-  elif ! _m_sha="$(pr_head_sha_of "$_m_repo" "$_m_pr")"; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot fetch head SHA, refusing (fail closed)" >&2
-    return 1
-  fi
-  if [ -z "$_m_sha" ]; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: empty head SHA (fail closed)" >&2
-    return 1
-  fi
-  if ! _m_trunc="$(pr_tree_truncated "$_m_repo" "$_m_sha")"; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot verify head tree, refusing (fail closed)" >&2
-    return 1
-  fi
-  case "$_m_trunc" in true*) echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: head tree truncated (fail closed)" >&2; return 1;; esac
-  if ! _m_tree="$(pr_tree_of "$_m_repo" "$_m_sha")"; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder: cannot list head tree, refusing (fail closed)" >&2
-    return 1
-  fi
-  # Any changed path present in the head tree must be a regular file;
-  # missing entries (deleted / rename sources) skip. Symlink 120000 and
-  # submodule 160000 are refused.
-  _m_mode_bad="$(printf '%s\n' "$_m_files" | while IFS= read -r _m_f || [ -n "${_m_f:-}" ]; do
-    [ -z "${_m_f:-}" ] && continue
-    _m_hit="$(tree_entry_mode "$_m_tree" "$_m_f")"
-    [ -z "${_m_hit:-}" ] && continue
-    brain_mode_allowed "$_m_hit" || printf '%s\n' "$_m_f"
-  done)"
-  if [ -n "$_m_mode_bad" ]; then
-    echo "pr-merge: $_m_repo#$_m_pr dsh/orchestrator builder refused: non-regular file modes: $(printf '%s' "$_m_mode_bad" | tr '\n' ' ')" >&2
-    return 1
-  fi
-  return 0
-}
-
-role_api_scope_check() { # <repo> <pr> <role> <ticket> [base]: 0 clean, 1 violation
-  _ra_repo="$1"; _ra_pr="$2"; _ra_role="$3"; _ra_ticket="$4"; _ra_base="${5:-}"
-  _ra_cfg=""; _ra_tmpcfg=""
-  if role_scope_test_overrides_ok && [ -n "${ROLE_SCOPE_CONFIG:-}" ]; then
-    _ra_cfg="$ROLE_SCOPE_CONFIG"
-  else
-    # Per-repo BASE-ref config (never platform root, never PR head), so a
-    # fork gate cannot be bypassed by the template's platform config.
-    _ra_tmpcfg="$(mktemp)" || {
-      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot resolve base config, refusing (fail closed)" >&2; return 1; }
-    if [ -n "$_ra_base" ] && role_config_from_api "$GH_AGENT_BIN" "$_ra_repo" "$_ra_base" "$_ra_tmpcfg"; then
-      _ra_cfg="$_ra_tmpcfg"
-    else
-      rm -f "$_ra_tmpcfg"
-      echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch base .opencode-scope.json (ref=$_ra_base), refusing (fail closed)" >&2
-      return 1
-    fi
-  fi
-  if ! _ra_files="$(pr_files_of "$_ra_repo" "$_ra_pr")"; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list changed files, refusing (fail closed)" >&2
-    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
-  fi
-  if [ -z "$_ra_files" ]; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: empty file list, refusing (fail closed)" >&2
-    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
-  fi
-  _ra_cr="$(printf '\r')"
-  case "$_ra_files" in *"$_ra_cr"*)
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: CR in path, refusing (fail closed)" >&2
-    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1 ;; esac
-  _ra_count="$(printf '%s\n' "$_ra_files" | grep -c . || true)"
-  if [ "$_ra_count" -ge 3000 ]; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: file list may be truncated (cap 3000), refusing (fail closed)" >&2
-    [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"; return 1
-  fi
-  _ra_verdicts="$(verdict_file_default "$(role_state_dir "$ROOT_REPO/.opencode-exec")")"
-  _ra_off="$(printf '%s\n' "$_ra_files" | role_scope_offenders "$_ra_cfg" "$_ra_role" "$_ra_ticket" "$_ra_verdicts")"
-  [ -z "$_ra_tmpcfg" ] || rm -f "$_ra_tmpcfg"
-  if [ -n "$_ra_off" ]; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: out-of-scope files: $(printf '%s' "$_ra_off" | tr '\n' ' ')" >&2
-    return 1
-  fi
-  # Non-regular modes refused for every role (symlink/gitlink smuggling).
-  if ! _ra_sha="$(pr_head_sha_of "$_ra_repo" "$_ra_pr")" || [ -z "$_ra_sha" ]; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot fetch head SHA, refusing (fail closed)" >&2
-    return 1
-  fi
-  if ! _ra_trunc="$(pr_tree_truncated "$_ra_repo" "$_ra_sha")"; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot verify head tree, refusing (fail closed)" >&2
-    return 1
-  fi
-  case "$_ra_trunc" in true*) echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: head tree truncated (fail closed)" >&2; return 1;; esac
-  if ! _ra_tree="$(pr_tree_of "$_ra_repo" "$_ra_sha")"; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role: cannot list head tree, refusing (fail closed)" >&2
-    return 1
-  fi
-  _ra_mode_bad="$(printf '%s\n' "$_ra_files" | while IFS= read -r _ra_f || [ -n "${_ra_f:-}" ]; do
-    [ -z "${_ra_f:-}" ] && continue
-    _ra_hit="$(tree_entry_mode "$_ra_tree" "$_ra_f")"
-    [ -z "${_ra_hit:-}" ] && continue
-    brain_mode_allowed "$_ra_hit" || printf '%s\n' "$_ra_f"
-  done)"
-  if [ -n "$_ra_mode_bad" ]; then
-    echo "pr-merge: $_ra_repo#$_ra_pr role $_ra_role refused: non-regular file modes: $(printf '%s' "$_ra_mode_bad" | tr '\n' ' ')" >&2
-    return 1
-  fi
-  return 0
-}
 
 replace_reviewer() { # <new-reviewer>: swap the "- Reviewer:" line inside the
   # "## Agents & models" footer only (stdin -> stdout); exit 1 when the
@@ -287,28 +148,6 @@ except Exception:
     print("")
 PY
 )" || HEAD_SHA=""
-  CI_GREEN=0
-  if prgate_ci_green "$DETAIL_FILE"; then CI_GREEN=1; fi
-  CI_SUMMARY="$(python3 - "$DETAIL_FILE" <<'PY'
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as fh:
-        roll = json.load(fh).get("statusCheckRollup")
-except Exception:
-    print("unreadable")
-    raise SystemExit(0)
-if not isinstance(roll, list) or len(roll) == 0:
-    print("empty/missing")
-else:
-    parts = []
-    for c in roll:
-        if not isinstance(c, dict):
-            parts.append("malformed")
-        else:
-            parts.append(str(c.get("conclusion") or c.get("state") or c.get("status") or "null"))
-    print(",".join(parts))
-PY
-)" || CI_SUMMARY="unreadable"
   rm -f "$DETAIL_FILE"
   if [ -z "$HEAD_SHA" ]; then
     echo "pr-merge: $REPO#$PR cannot resolve head SHA, refusing (fail closed)" >&2
@@ -322,33 +161,18 @@ PY
     echo "pr-merge: refusing to merge production-base PR $REPO#$PR" >&2
     return 64
   fi
-  # Default-branch ruleset gate (sonnet-audit S6): merges to the
-  # detected default branch require a verified active covering GitHub
-  # ruleset, regardless of PR_MERGE_ALLOWED_BASES (the allowlist can
-  # never open a default branch). Detection failure refuses only for
-  # candidate-default bases (main/master); other bases proceed to the
-  # allowlist below.
-  _default_branch=""; _ruleset_ok=0
-  _default_branch="$(prgate_default_branch "$REPO" 2>/dev/null || true)"
-  if [ -n "$_default_branch" ] && [ "$BASE" = "$_default_branch" ]; then
-    if ! prgate_ruleset_covers "$REPO" "$BASE" "$_default_branch"; then
-      echo "pr-merge: refusing to merge default-branch PR $REPO#$PR: no active GitHub ruleset covers '$BASE' (see scripts/init.sh ruleset offer; run once as owner); PR_MERGE_ALLOWED_BASES cannot open a default branch" >&2
-      return 64
-    fi
-    _ruleset_ok=1
-  elif [ -z "$_default_branch" ]; then
-    case "$BASE" in
-      main|master)
-        echo "pr-merge: refusing to merge candidate-default-branch PR $REPO#$PR: cannot detect the repository default branch (gh api + origin/HEAD both unavailable); fail closed" >&2
-        return 64 ;;
-    esac
-  fi
+  # E7 (step 8a): default-branch merges need no GitHub ruleset (Free-tier
+  # unenforceable) and no CI rollup; the local-verify-at-head gate below
+  # is the merge evidence. Base allowlist still refuses non-default,
+  # non-allowlisted bases; undetectable-default main/master pass via E7.
   ALLOWED_BASES="${PR_MERGE_ALLOWED_BASES:-dev}"
-  if [ "$_ruleset_ok" != "1" ]; then
-    case ",${ALLOWED_BASES}," in
-      *",${BASE},"*) ;;
-      *) echo "pr-merge: refusing to merge base '$BASE' (allowed: $ALLOWED_BASES; set PR_MERGE_ALLOWED_BASES to override)" >&2; return 64 ;;
-    esac
+  _default_branch="$(prgate_default_branch "$REPO" 2>/dev/null || true)"
+  _base_ok=0
+  if [ -n "$_default_branch" ] && [ "$BASE" = "$_default_branch" ]; then _base_ok=1; fi
+  case ",${ALLOWED_BASES}," in *",${BASE},"*) _base_ok=1 ;; esac
+  if [ -z "$_default_branch" ]; then case "$BASE" in main|master) _base_ok=1 ;; esac; fi
+  if [ "$_base_ok" != "1" ]; then
+    echo "pr-merge: refusing to merge base '$BASE' (allowed: $ALLOWED_BASES or the default branch; set PR_MERGE_ALLOWED_BASES to override)" >&2; return 64
   fi
   case "$BODY" in
     *"## Agents & models"*) ;;
@@ -362,9 +186,6 @@ PY
   if ! builder_ok "$BUILDER"; then
     echo "pr-merge: $REPO#$PR has empty/unknown Builder line: '$BUILDER'" >&2
     return 1
-  fi
-  if builder_is_dsh "$BUILDER"; then
-    dsh_api_scope_check "$REPO" "$PR" "$HEAD_SHA" || return 1
   fi
   TICKET="$(printf '%s' "$BODY" | footer_value_of Ticket)"
   ROLE="$(printf '%s' "$BODY" | footer_value_of Role)"
@@ -397,11 +218,10 @@ PY
       return 1
     fi
   fi
-  role_api_scope_check "$REPO" "$PR" "$ROLE" "$TICKET" "$BASEOID" || return 1
-
-  # Green CI required (P0-1): rollup verified from the detail fetch above.
-  if [ "$CI_GREEN" != "1" ]; then
-    echo "pr-merge: $REPO#$PR refusing: CI not green (statusCheckRollup: $CI_SUMMARY)" >&2
+  # E7 local-verify-at-exact-head (step 8a): replaces CI/ruleset blockers.
+  MERGE_STATE_DIR="$(merge_outcomes_state_dir)"
+  if ! prgate_verify_evidence "$MERGE_STATE_DIR" "$TICKET" "$HEAD_SHA" "$REPO"; then
+    echo "pr-merge: $REPO#$PR refusing: no local verify evidence at head $HEAD_SHA for ticket '$TICKET' (need dispatch-outcomes rc=0 row + verify=pass bound to head in $MERGE_STATE_DIR/verify-outcomes.tsv)" >&2
     return 1
   fi
   EXPLICIT_MODEL="$R_MODEL"

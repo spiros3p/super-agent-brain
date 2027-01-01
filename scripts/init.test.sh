@@ -74,7 +74,7 @@ has "dryrun-shows-fill" "$TMP/out" "api-service|FILL"
 eq "dryrun-fs-untouched" "$(snapshot "$FIX")" "$BEFORE"
 has "dryrun-scope-intent" "$TMP/out" "would scaffold"
 has "dryrun-scope-intent-file" "$TMP/out" ".opencode-scope.json"
-has "dryrun-scope-commit-instruction" "$TMP/out" "commit it to the base branch"
+has "dryrun-scope-commit-instruction" "$TMP/out" "scope gate deleted step 8a"
 if [ ! -e "$FIX/web-app/.opencode-scope.json" ]; then ok "dryrun-no-scope-file"; else bad "dryrun-no-scope-file"; fi
 if [ ! -e "$FIX/scripts" ]; then ok "dryrun-no-scripts-dir"; else bad "dryrun-no-scripts-dir"; fi
 if [ ! -e "$FIX/scripts/workspace.conf.bak" ]; then ok "dryrun-no-bak"; else bad "dryrun-no-bak"; fi
@@ -89,7 +89,6 @@ has_line "conf-slug-commented" "$CONF" "# WORKSPACE_SLUG=ws"
 # Pin template comments (productize review fix5a): mirrors workspace.conf.
 has_line "conf-pin-template-dsh" "$CONF" "# HARNESS_DSH_PIN="
 has_line "conf-pin-template-opencode" "$CONF" "# HARNESS_OPENCODE_PIN="
-has_line "conf-owner-confirm-template" "$CONF" "# OWNER_CONFIRM_USER="
 has "conf-pin-template-note" "$CONF" "# Harness version pins checked by scripts/doctor.sh: set a pin to the"
 # Contract tests: doctor's workspace-conf cross-check cannot run here
 # (doctor.sh lands via epic S3), so conf_value is the contract proxy:
@@ -123,8 +122,7 @@ eq "gitignore-api-once" "$(count_line "$FIX/.gitignore" "api-service")" "1"
 if cmp -s "$FIX/web-app/.opencode-scope.json" "$HERE/../templates/opencode-scope.json"; then ok "scope-scaffold-web"; else bad "scope-scaffold-web"; fi
 if cmp -s "$FIX/api-service/.opencode-scope.json" "$HERE/../templates/opencode-scope.json"; then ok "scope-scaffold-api"; else bad "scope-scaffold-api"; fi
 has "scope-scaffold-printed" "$TMP/out" "scaffolded"
-has "scope-commit-instruction" "$TMP/out" "commit it to the base branch"
-has "scope-base-ref-note" "$TMP/out" "role-scope reads the base ref via API"
+has "scope-commit-instruction" "$TMP/out" "scope gate deleted step 8a"
 
 # S3 ruleset template: protects main AND dev; required-check context is
 # an adjust-per-repo placeholder (print-only payload shape verified).
@@ -298,47 +296,6 @@ run_init_nogl --dir "$FIX"
 eq "gitleaks-real-offline-exit" "$rc" "0"
 if grep -qF "manual install" "$TMP/err"; then ok "gitleaks-offline-warn-manual"; else bad "gitleaks-offline-warn-manual"; cat "$TMP/err"; fi
 if [ ! -e "$TMP/home-nogl/.local/bin/gitleaks" ]; then ok "gitleaks-offline-home-clean"; else bad "gitleaks-offline-home-clean"; fi
-
-# Approver local conf (audit-fixes S2/U1): flag writes gitignored local
-# file 0600 and tracked line stays empty; tracked value migrates.
-WSF="$TMP/ws-flag"; mkdir -p "$WSF"
-run_init --dir "$WSF" --owner-confirm-user alice
-eq "approver-flag-exit" "$rc" "0"
-if [ -f "$WSF/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=alice' "$WSF/scripts/workspace.local.conf"; then ok "approver-flag-local-written"; else bad "approver-flag-local-written"; fi
-_eq_mode="$(stat -c '%a' "$WSF/scripts/workspace.local.conf" 2>/dev/null || true)"
-eq "approver-flag-local-mode600" "$_eq_mode" "600"
-if grep -qxF '# OWNER_CONFIRM_USER=' "$WSF/scripts/workspace.conf"; then ok "approver-flag-tracked-empty"; else bad "approver-flag-tracked-empty"; fi
-WSM="$TMP/ws-mig"; mkdir -p "$WSM/scripts"
-printf '# WORKSPACE_SLUG=migws\n# OWNER_CONFIRM_USER=bob\n' >"$WSM/scripts/workspace.conf"
-run_init --dir "$WSM"
-eq "approver-migrate-exit" "$rc" "0"
-if [ -f "$WSM/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.local.conf"; then ok "approver-migrated-to-local"; else bad "approver-migrated-to-local"; fi
-if grep -qxF '# OWNER_CONFIRM_USER=' "$WSM/scripts/workspace.conf" && ! grep -qF 'OWNER_CONFIRM_USER=bob' "$WSM/scripts/workspace.conf"; then ok "approver-migrate-tracked-cleared"; else bad "approver-migrate-tracked-cleared"; fi
-has "approver-migrate-notice" "$TMP/out" "moved tracked approver"
-# Regression (S2 fix): uncommented approver line migrates too.
-WSU="$TMP/ws-uncommented"; mkdir -p "$WSU/scripts"
-printf '# WORKSPACE_SLUG=uws\nOWNER_CONFIRM_USER=dave\n' >"$WSU/scripts/workspace.conf"
-run_init --dir "$WSU"
-eq "approver-uncommented-exit" "$rc" "0"
-if [ -f "$WSU/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.local.conf"; then ok "approver-uncommented-migrated"; else bad "approver-uncommented-migrated"; fi
-has "approver-uncommented-notice" "$TMP/out" "moved tracked approver"
-if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSU/scripts/workspace.conf"; then bad "approver-uncommented-tracked-cleared"; else ok "approver-uncommented-tracked-cleared"; fi
-# Regression (S2 fix): shadowed-commented edge must not lose the
-# diverted approver (pre-fix: shadow-dedup else-branch cleared it).
-WSS="$TMP/ws-shadow"; mkdir -p "$WSS/scripts"
-printf '# WORKSPACE_SLUG=sws\n# OWNER_CONFIRM_USER=dave\nFOO=bar\n# FOO=baz\n' >"$WSS/scripts/workspace.conf"
-run_init --dir "$WSS"
-eq "approver-shadow-exit" "$rc" "0"
-if [ -f "$WSS/scripts/workspace.local.conf" ] && grep -qxF '# OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.local.conf"; then ok "approver-shadow-migrated"; else bad "approver-shadow-migrated"; cat "$TMP/out"; fi
-has "approver-shadow-notice" "$TMP/out" "moved tracked approver"
-if grep -qF 'OWNER_CONFIRM_USER=dave' "$WSS/scripts/workspace.conf"; then bad "approver-shadow-tracked-cleared"; else ok "approver-shadow-tracked-cleared"; fi
-if grep -qxF 'FOO=bar' "$WSS/scripts/workspace.conf"; then ok "approver-shadow-foo-preserved"; else bad "approver-shadow-foo-preserved"; fi
-WSD="$TMP/ws-dry"; mkdir -p "$WSD/scripts"
-printf '# WORKSPACE_SLUG=dryws\n# OWNER_CONFIRM_USER=carol\n' >"$WSD/scripts/workspace.conf"
-run_init --dir "$WSD" --dry-run
-eq "approver-dryrun-exit" "$rc" "0"
-has "approver-dryrun-intent" "$TMP/out" "would migrate tracked OWNER_CONFIRM_USER"
-if [ ! -e "$WSD/scripts/workspace.local.conf" ]; then ok "approver-dryrun-writes-nothing"; else bad "approver-dryrun-writes-nothing"; fi
 
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"

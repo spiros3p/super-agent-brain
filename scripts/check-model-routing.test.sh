@@ -76,7 +76,7 @@ else
 fi
 
 # 1c. failing rg (exit 2) fails closed, never "model routing OK" (mirror of
-# the grep-failure shim in check-brief-risk.test.sh).
+# the grep-failure shim in a deleted sibling suite).
 FAKERG="$TMP/fakebin"; mkdir -p "$FAKERG"
 printf '#!/bin/sh\nexit 2\n' >"$FAKERG/rg"; chmod +x "$FAKERG/rg"
 rg_rc=0; rg_out="$(PATH="$FAKERG:$PATH" bash "$TMP/scripts/check-model-routing.sh" 2>&1)" || rg_rc=$?

@@ -432,7 +432,7 @@ dr_flagship_class_ok() {
 # Keyword match is a substring match on the whole lowercased model string,
 # in check-model-routing.sh's historical order. Examples: claude* ->
 # anthropic, gemini* -> google, kimi* -> moonshot, step-5* -> stepfun.
-# Sourced by pr-merge.sh, check-pr-provenance.sh and check-model-routing.sh;
+# Sourced by pr-merge.sh and check-model-routing.sh;
 # no other family function may exist in scripts/*.sh.
 dr_model_family() {
   local _m="${1:-}" _lower _id
@@ -472,4 +472,82 @@ dr_reason_presence_ok() {
     return 64
   fi
   return 0
+}
+
+# Footer/builder/state helpers (v1 step 8a: moved here from the deleted
+# scope libraries; only the stamp parsing survives, scope gates do not).
+role_scope_test_overrides_ok() { [ "${ROLE_SCOPE_ALLOW_TESTS:-}" = "1" ]; }
+role_state_dir() { # <default>: OPENCODE_EXEC_STATE only under test overrides, else default
+  if role_scope_test_overrides_ok && [ -n "${OPENCODE_EXEC_STATE:-}" ]; then printf '%s' "$OPENCODE_EXEC_STATE"; else printf '%s' "$1"; fi
+}
+footer_has_duplicates() { # stdin=PR body: 0 when a Builder/Role/Ticket/Reviewer line repeats
+  awk '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && /^- (Builder|Role|Ticket|Reviewer):/ { n[$2]++ }
+    END { for (k in n) if (n[k] > 1) exit 0; exit 1 }
+  '
+}
+footer_value_of() { # <label>: print the "- <label>: <value>" line inside the "## Agents & models" section
+  awk -v label="$1" '
+    /^## Agents & models/ { infooter=1; next }
+    infooter && /^## / { exit }
+    infooter && index($0, "- " label ":") == 1 {
+      sub("^- " label ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' || true
+}
+role_name_ok() { case "${1:-}" in build|designer|tester) return 0 ;; *) return 1 ;; esac; }
+role_lane_to_role() { # <lane>: designer*/tester* map to their editing role; else build
+  case "${1:-}" in designer|designer-*) printf 'designer\n' ;; tester|tester-*) printf 'tester\n' ;; *) printf 'build\n' ;; esac
+}
+builder_is_dsh() { # <builder value>: 0 when "dsh / orchestrator / <model>", model non-empty
+  local _bid="$1" _bid_rest="" _bid_trim=""
+  case "$_bid" in
+    "dsh / orchestrator / "*)
+      _bid_rest="${_bid#dsh / orchestrator / }"
+      [ -n "$_bid_rest" ] || return 1
+      _bid_trim="$(printf '%s' "$_bid_rest" | tr -d '[:space:]')"
+      [ -n "$_bid_trim" ] || return 1
+      case "$_bid_rest" in *unknown*|*UNKNOWN*|*"none yet"*|*"None yet"*|*"not recorded"*) return 1 ;; esac
+      return 0 ;;
+  esac
+  return 1
+}
+builder_ok_opencode() { # <builder value>: lane label "opencode / <agent> / <model>"
+  local _boo="$1" _boo_rest="" _boo_agent="" _boo_model=""
+  case "$_boo" in ""|*"unknown"*|*"UNKNOWN"*|*"none yet"*|*"None yet"*|*"not recorded"*|*"orchestrator"*) return 1 ;; esac
+  case "$_boo" in
+    "opencode / "*)
+      _boo_rest="${_boo#opencode / }"
+      case "$_boo_rest" in
+        *" / "*) _boo_agent="${_boo_rest%% / *}"; _boo_model="${_boo_rest#* / }"; [ -n "$_boo_agent" ] && [ -n "$_boo_model" ] && return 0; return 1 ;;
+        *) return 1 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+builder_ok() { builder_is_dsh "$1" && return 0; builder_ok_opencode "$1"; } # dsh form is stamp-valid here (scope gate deleted step 8a)
+log_has_ticket_row() { # <log> <ticket> (ledger-lib index-first when sourced, else awk scan)
+  local _log="${1:-}" _t="${2:-}"; [ -n "$_t" ] || return 1
+  if command -v ledger_has_ticket >/dev/null 2>&1; then ledger_has_ticket "$_log" "$_t"; return $?; fi
+  [ -f "$_log" ] || return 1
+  awk -F'\t' -v t="$_t" 'NR==1 && $1=="ts_epoch" {next} $7==t {found=1} END {exit !found}' "$_log"
+}
+log_latest_role_lane_ok() { # <log> <ticket> <role>
+  local _log="${1:-}" _t="${2:-}" _r="${3:-}"; [ -n "$_t" ] || return 1
+  case "$_r" in build|designer|tester) ;; *) return 1 ;; esac
+  if command -v ledger_latest_role_lane_ok >/dev/null 2>&1; then ledger_latest_role_lane_ok "$_log" "$_t" "$_r"; return $?; fi
+  [ -f "$_log" ] || return 1
+  awk -F'\t' -v t="$_t" -v r="$_r" 'NR==1 && $1=="ts_epoch" {next} $7!=t {next} $3~/^designer(-|$)/ {last="designer"} $3~/^tester(-|$)/ {last="tester"} $3=="build"||$3=="build-fallback" {last="build"} END {exit !(last==r)}' "$_log"
+}
+log_has_role_lane() { # <log> <ticket> <role>
+  local _log="${1:-}" _t="${2:-}" _r="${3:-}"; [ -n "$_t" ] || return 1
+  case "$_r" in build|designer|tester) ;; *) return 1 ;; esac
+  if command -v ledger_has_role_lane >/dev/null 2>&1; then ledger_has_role_lane "$_log" "$_t" "$_r"; return $?; fi
+  [ -f "$_log" ] || return 1
+  awk -F'\t' -v t="$_t" -v r="$_r" 'NR==1 && $1=="ts_epoch" {next} $7!=t {next} (r=="designer" && $3~/^designer(-|$)/) || (r=="tester" && $3~/^tester(-|$)/) || (r=="build" && ($3=="build"||$3=="build-fallback")) {found=1} END {exit !found}' "$_log"
 }

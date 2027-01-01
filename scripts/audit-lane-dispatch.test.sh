@@ -50,6 +50,14 @@ else
   echo "NOT OK: clean log should pass (rc=$rc):"; printf '%s\n' "$out"; FAIL_COUNT=$((FAIL_COUNT+1))
 fi
 
+# --repos removed (step 8a): provenance auditing deleted, unknown-arg exit 2.
+rc=0; out="$(bash "$AUDIT" --repos "org/repo" 2>&1)" || rc=$?
+if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -qF "unknown arg --repos"; then
+  echo "ok: repos-option-removed-unknown-arg"; PASS=$((PASS+1))
+else
+  echo "NOT OK: --repos should exit 2 unknown-arg (rc=$rc):"; printf '%s\n' "$out"; FAIL_COUNT=$((FAIL_COUNT+1))
+fi
+
 echo "---"
 echo "passed: $PASS, failed expectations: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

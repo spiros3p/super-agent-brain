@@ -67,14 +67,7 @@ echo "[demo] step 2 PASS: brief written to brief.txt"
 echo "[demo] step 3/7 PREFLIGHT (REAL)"
 bash "$ROOT/scripts/check-brief-secrets.sh" <"$BRIEF" \
   || fail "step 3: brief secrets check not clean"
-RISK_OUT="$(bash "$ROOT/scripts/check-brief-risk.sh" <"$BRIEF")" \
-  || fail "step 3: brief risk check failed"
-printf '%s\n' "$RISK_OUT"
-case "$RISK_OUT" in
-  *"risk: LOW"*) ;;
-  *) fail "step 3: brief risk is not LOW" ;;
-esac
-echo "[demo] step 3 PASS: brief clean, risk LOW"
+echo "[demo] step 3 PASS: brief clean"
 
 # --- Step 4: DISPATCH (STUB) ---------------------------------------------
 echo "[demo] step 4/7 DISPATCH (STUB)"

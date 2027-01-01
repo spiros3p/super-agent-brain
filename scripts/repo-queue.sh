@@ -20,7 +20,7 @@
 # Usage:
 #   repo-queue.sh enqueue --repo <r> --ticket <t> --lane <l> --task-class <c>
 #     --dir <main-dir> [--owner-confirmation <text>] (--brief <text> | --brief-file <file>)
-#     enqueue --owner-confirmation for HIGH briefs
+#     enqueue --owner-confirmation (accepted no-op passthrough, step 8a)
 #   repo-queue.sh start --repo <r> --ticket <t> --pid <pid>
 #   repo-queue.sh finish --repo <r> --ticket <t>
 #   repo-queue.sh block --repo <r> --ticket <t> [--reason <text>]
@@ -407,25 +407,20 @@ cmd_stale_sweep() {
       #   1. no live executor child (sidecar pid pinned to /proc starttime),
       #   2. no active job-ledger row (would refuse a second local anyway).
       # Otherwise leave the row running: a live executor keeps its claim.
-      local pidfile cp cs cj _cresult active_jobs jobs_bin jpids jpid jstate
+      local pidfile cp cs _cj _cresult
       pidfile="$QDIR/$(queue_slug "$r")__$t.running"
-      cp=""; cs=""; cj=""
+      cp=""; cs=""; _cj=""
       if [ -f "$pidfile" ]; then
         # 4th field (outcome marker) into a discard var: bare `read a b c`
         # puts "<c>\t<marker>" into c and breaks the job_id clear below.
-        IFS=$'\t' read -r cp cs cj _cresult <"$pidfile" || true
+        IFS=$'\t' read -r cp cs _cj _cresult <"$pidfile" || true
       fi
       if [ -n "$cp" ] && pid_alive "$cp" "$cs"; then
         echo "repo-queue: sweep skip repo=$r ticket=$t (executor pid=$cp alive after pump death)" >&2
         continue
       fi
       # Child gone: a recorded outcome blocks the row for inspection (never
-      # re-run finished work, never finish without critics). Reap its job
-      # row first so the next pump can record; jobs list prunes dead-pid
-      # rows itself.
-      if [ -f "$pidfile" ] && [ -n "$cj" ] && [ -x "$ROOT/scripts/orchestrator-jobs.sh" ]; then
-        bash "$ROOT/scripts/orchestrator-jobs.sh" clear --job-id "$cj" >/dev/null 2>&1 || true
-      fi
+      # re-run finished work, never finish without critics).
       if [ -f "$pidfile" ]; then
         local result=""
         result="$(cut -f4 "$pidfile" 2>/dev/null || true)"
@@ -450,28 +445,6 @@ cmd_stale_sweep() {
             continue
             ;;
         esac
-      fi
-      # Scoped liveness: only THIS ticket's job (sidecar job_id, else any
-      # ledger row for this ticket) blocks the sweep — an unrelated stale
-      # row must not wedge every dead-pump ticket forever. A row blocks
-      # only when its pid is truly alive (kill -0 AND not a zombie; the
-      # ledger's own prune only knows kill -0).
-      jobs_bin="$ROOT/scripts/orchestrator-jobs.sh"
-      jpids=""
-      if [ -x "$jobs_bin" ]; then
-        jpids="$(bash "$jobs_bin" list 2>/dev/null | tail -n +2 | awk -F'\t' -v j="$cj" -v t="$t" 'NF >= 4 && (j != "" ? $1 == j : $2 == t) { print $4 }' || true)"
-      fi
-      active_jobs=""
-      for jpid in $jpids; do
-        case "$jpid" in ''|*[!0-9]*) continue ;; esac
-        if kill -0 "$jpid" 2>/dev/null; then
-          jstate="$(proc_state_start "$jpid" 2>/dev/null | cut -d' ' -f1 || true)"
-          if [ -n "$jstate" ] && [ "$jstate" != "Z" ]; then active_jobs="$jpid"; fi
-        fi
-      done
-      if [ -n "$active_jobs" ]; then
-        echo "repo-queue: sweep skip repo=$r ticket=$t (active local executor job pid=$active_jobs present)" >&2
-        continue
       fi
       rewrite_status "$r" "$t" "queued" "-"
       rm -f "$pidfile"

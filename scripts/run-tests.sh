@@ -8,7 +8,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 # Per-suite timeout in seconds (coreutils timeout); 0 disables.
-TIMEOUT_SECS="${RUN_TESTS_TIMEOUT:-180}"
+# Default 300: opencode-exec.test.sh legitimately runs ~190s standalone.
+TIMEOUT_SECS="${RUN_TESTS_TIMEOUT:-300}"
 case "$TIMEOUT_SECS" in
   ''|*[!0-9]*)
     echo "run-tests: RUN_TESTS_TIMEOUT must be a non-negative integer (got: $TIMEOUT_SECS)" >&2

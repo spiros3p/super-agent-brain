@@ -19,12 +19,10 @@ STATE_ROOT="${OPENCODE_EXEC_STATE:-$ROOT/.opencode-exec}"
 # missing/malformed config (no built-in fallback defaults — the checker
 # fails closed on bad config).
 FLAGSHIP_PATS="$(dr_routing_flagship_models | tr '[:upper:]' '[:lower:]' | tr ' ' '|')"
-LOG=""; EXTRA_REPOS=""
+LOG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --repos) EXTRA_REPOS="$EXTRA_REPOS ${2:?audit-lane-dispatch: --repos needs a value}"; shift 2 ;;
-    --repos=*) EXTRA_REPOS="$EXTRA_REPOS ${1#--repos=}"; shift ;;
-    -h|--help) echo "usage: audit-lane-dispatch.sh [log-path] [--repos \"owner/repo ...\"]"; exit 0 ;;
+    -h|--help) echo "usage: audit-lane-dispatch.sh [log-path]"; exit 0 ;;
     --) shift; break ;;
     --*) echo "audit-lane-dispatch: unknown arg $1" >&2; exit 2 ;;
     *)
@@ -40,11 +38,8 @@ done
 LOG="${LOG:-$STATE_ROOT/dispatch-log.tsv}"
 
 BAD=0
-PROV_INFRA=0
 TMP="$(mktemp /tmp/audit-lane-dispatch.XXXXXX)"
-PROV_OUT="$(mktemp /tmp/audit-pr-provenance-out.XXXXXX)"
-PROV_ERR="$(mktemp /tmp/audit-pr-provenance-err.XXXXXX)"
-trap 'rm -f "$TMP" "$PROV_OUT" "$PROV_ERR"' EXIT INT TERM
+trap 'rm -f "$TMP"' EXIT INT TERM
 
 # Scan across rotations via ledger_rows (ledger-lib.sh, B8): current
 # file plus .1.gz..3.gz generations in order.
@@ -121,35 +116,7 @@ fi
 
 fi # end: lane checks (skipped when the log is missing)
 
-# 4: PR provenance: last 10 merged PRs per repo carry fail-closed footers.
-# Runs only when repos are supplied via --repos or PROVENANCE_REPOS.
-PROV_REPOS="${PROVENANCE_REPOS:-$EXTRA_REPOS}"
-if [ -n "$(printf '%s' "$PROV_REPOS" | tr -d '[:space:]')" ]; then
-  for prov_repo in $PROV_REPOS; do
-    if "$ROOT/scripts/check-pr-provenance.sh" --last 10 "$prov_repo" >"$PROV_OUT" 2>"$PROV_ERR"; then
-      :
-    else
-      code=$?
-      if [ "$code" = "1" ]; then
-        cat "$PROV_OUT"
-        BAD=1
-      elif [ "$code" = "2" ]; then
-        echo "audit-lane-dispatch: PROVENANCE-SKIP $prov_repo (infra, exit 2)" >&2
-        cat "$PROV_ERR" >&2 || true
-        PROV_INFRA=1
-      else
-        echo "audit-lane-dispatch: PROVENANCE-SKIP $prov_repo (exit $code)" >&2
-        cat "$PROV_ERR" >&2 || true
-        PROV_INFRA=1
-      fi
-    fi
-  done
-fi
-
 if [ "$BAD" = "1" ]; then
   exit 1
-fi
-if [ "${PROV_INFRA:-0}" = "1" ]; then
-  exit 2
 fi
 echo "lane dispatch audit OK"

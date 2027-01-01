@@ -10,7 +10,7 @@
 # them into B_* arrays per spawned ticket, run_one_finalize restores).
 #
 # Globals contract:
-#   Read: STATE, ROOT, QUEUE_BIN, GUARD_BIN, EXEC_BIN, SUP_BIN, JOBS_BIN,
+#   Read: STATE, ROOT, QUEUE_BIN, GUARD_BIN, EXEC_BIN, SUP_BIN,
 #     MAIN_DIR_BIN, PUMP_LOCK_FD (closed in spawn children),
 #     TMPDIR (env, tmp paths), QP_PARKED_SKIP (park writes),
 #     QP_JOB_COUNTER (incremented here), ARGS (via read_args).
@@ -21,7 +21,7 @@
 #   FDs touched: PUMP_LOCK_FD inherited at call time and closed in the
 #     spawned supervisor/wrapper children ({PUMP_LOCK_FD}>&- redirections;
 #     the pump keeps its own copy and holds the singleton lock).
-#   External commands: bash "$QUEUE_BIN"/"$GUARD_BIN"/"$JOBS_BIN"/
+#   External commands: bash "$QUEUE_BIN"/"$GUARD_BIN"/
 #     "$SUP_BIN"/"$EXEC_BIN" invocations, git (tip/dir
 #     resolution), head, setsid (supervisor spawn when present), date,
 #     grep, cat, mktemp, rm, printf; sibling fns brief_of / read_args /
@@ -84,22 +84,16 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
   fi
 
   # Guard re-run with the recorded args. Dirty tree or policy drift blocks.
-  # Pairing (M1c, extended G4): dispatch-guard.sh quota refusals exit 64
-  # with a FAIL line starting 'dispatch-guard: FAIL: quota ' (stale
-  # snapshot, warn-flagship and crit demote hints — all M1b fail() calls),
-  # and token-scope refusals exit 64 with a FAIL line starting
-  # 'dispatch-guard: FAIL: token-scope ' (fresh FAIL verdict, G4 fail()
-  # call). Only those tokens together with exit 64 park; every other guard
-  # failure keeps the block path below.
+  # Pairing (M1c): dispatch-guard.sh quota refusals exit 64 with a FAIL
+  # line starting 'dispatch-guard: FAIL: quota ' (stale snapshot,
+  # warn-flagship and crit demote hints). Only that token together with
+  # exit 64 parks; every other guard failure keeps the block path below.
   local guard_err_file guard_rc=0 guard_quota_line="" guard_park_label="quota"
   guard_err_file="$(mktemp "${TMPDIR:-/tmp}/queue-pump-guard.XXXXXX")"
   bash "$GUARD_BIN" "${ARGS[@]}" 2>"$guard_err_file" || guard_rc=$?
   if [ -s "$guard_err_file" ]; then cat "$guard_err_file" >&2; fi
   if [ "$guard_rc" -ne 0 ]; then
-    guard_quota_line="$(grep -E '^dispatch-guard: FAIL: (quota|token-scope) ' "$guard_err_file" | head -n 1 || true)"
-    case "$guard_quota_line" in
-      *": FAIL: token-scope "*) guard_park_label="token-scope" ;;
-    esac
+    guard_quota_line="$(grep -E '^dispatch-guard: FAIL: quota ' "$guard_err_file" | head -n 1 || true)"
   fi
   rm -f "$guard_err_file"
   if [ "$guard_rc" -ne 0 ]; then
@@ -155,7 +149,7 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
   # Close the pump singleton lock FD in the child: an executor must not
   # inherit it (a dead pump would otherwise leave the lock held by the
   # executor's whole process tree, wedging every future pump). Executor
-  # liveness is tracked by the sidecar + jobs ledger, not this lock.
+  # liveness is tracked by the sidecar, not this lock.
   # The direct child is queue-supervisor.sh, which spawns the executor and
   # writes the sidecar outcome itself (see sidecar comment above).
   # setsid: the supervisor leads its own process group (whole tree signalable).
@@ -186,9 +180,6 @@ run_one_prepare() { # <repo> <ticket> -> 0 spawned (PREP_* set), 2 continue loop
 
   # Record-only ledger (R2): a record failure warns and the spawn continues
   # (never kill/requeue for a ledger write failure).
-  if ! bash "$JOBS_BIN" record --job-id "$JOB_ID" --ticket "$ticket" --lane "${lane:-build}" --pid "$exec_pid" >/dev/null; then
-    echo "queue-pump: WARN: jobs record failed for $ticket (job_id=$JOB_ID); continuing spawn (record-only ledger)" >&2
-  fi
 
   # Spawned + recorded: hand the identity to the batch waiter/finalizer.
   # The supervisor runs detached (setsid, own pidfile namespace), so the

@@ -10,13 +10,11 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive] [--owner-confirm-user <login>]" >&2
+  echo "Usage: init.sh [--dir <workspace>] [--dry-run] [--non-interactive]" >&2
 }
 
 DIR=""
 DRY_RUN=0
-NONINTERACTIVE=0
-OWNER_CONFIRM_USER_FLAG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir)
@@ -25,10 +23,7 @@ while [ "$#" -gt 0 ]; do
     --dry-run)
       DRY_RUN=1; shift ;;
     --non-interactive)
-      NONINTERACTIVE=1; shift ;;  # never prompts (incl. the approver prompt below)
-    --owner-confirm-user)
-      [ "$#" -ge 2 ] || { echo "init.sh: --owner-confirm-user needs a value" >&2; usage; exit 2; }
-      OWNER_CONFIRM_USER_FLAG="$2"; shift 2 ;;
+      shift ;;  # never prompts (documented no-op)
     *)
       echo "init.sh: unknown arg $1" >&2; usage; exit 2 ;;
   esac
@@ -60,10 +55,10 @@ scaffold_scope_for() { # <child-dir> <dry-run 0|1>: copy template when absent; n
     return 0
   fi
   if [ "$2" = "1" ]; then
-    echo "would scaffold $dest from templates/opencode-scope.json (commit it to the base branch: role-scope reads the base ref via API, so it must land on base to govern PRs)"
+    echo "would scaffold $dest from templates/opencode-scope.json (scope gate deleted step 8a; template kept for reference)"
   elif [ -f "$SCOPE_TEMPLATE" ]; then
     cp "$SCOPE_TEMPLATE" "$dest" || { echo "init.sh: ERROR: cannot write $dest" >&2; return 1; }
-    echo "scaffolded $dest from templates/opencode-scope.json - commit it to the base branch (role-scope reads the base ref via API, so it must land on base to govern PRs)"
+    echo "scaffolded $dest from templates/opencode-scope.json (scope gate deleted step 8a; template kept for reference)"
   else
     echo "init.sh: WARN: scope template not found ($SCOPE_TEMPLATE); skipping scaffold for $dest" >&2
   fi
@@ -130,7 +125,6 @@ fi
 # uncommented-preserved blocks, so conf_value sees them.
 PRES_KEYS=(); PRES_LINES=()
 CPRES_KEYS=(); CPRES_LINES=()
-MIGRATED_APPROVER=""
 declare -A PRES_SEEN=()
 declare -A CPRES_SEEN=()
 if [ -f "$CONF" ]; then
@@ -139,10 +133,6 @@ if [ -f "$CONF" ]; then
       ckey="${BASH_REMATCH[1]}"; cval="${BASH_REMATCH[2]}"
       [ -n "$cval" ] || continue
       [ "$ckey" = "WORKSPACE_SLUG" ] && continue
-      # Approver migration (audit-fixes S2/U1): a tracked non-empty
-      # OWNER_CONFIRM_USER is diverted to the local conf below instead
-      # of being preserved into the regenerated tracked conf.
-      if [ "$ckey" = "OWNER_CONFIRM_USER" ]; then MIGRATED_APPROVER="$cval"; continue; fi
       cline="# $ckey=$cval"
       if [ -n "${CPRES_SEEN[$ckey]:-}" ]; then
         ci=0
@@ -160,7 +150,6 @@ if [ -f "$CONF" ]; then
     pkey="${pline%%=*}"
     [[ "$pkey" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [ "$pkey" = "WORKSPACE_SLUG" ] && continue
-    if [ "$pkey" = "OWNER_CONFIRM_USER" ]; then MIGRATED_APPROVER="${pline#*=}"; continue; fi
     if [ -n "${PRES_SEEN[$pkey]:-}" ]; then
       # Replace the earlier occurrence in place (last value, first position).
       pi=0
@@ -187,9 +176,6 @@ if [ "${#CPRES_KEYS[@]}" -gt 0 ]; then
     CPRES_KEYS=("${CPRES_KEYS2[@]}"); CPRES_LINES=("${CPRES_LINES2[@]}")
   else
     CPRES_KEYS=(); CPRES_LINES=()
-    # MIGRATED_APPROVER capture (preservation loop above) is deliberately
-    # NOT cleared here: shadow dedup outcome must never lose a diverted
-    # approver (audit-fixes S2 fix — regression-proven approver loss).
   fi
 fi
 
@@ -270,16 +256,6 @@ trap 'rm -f "$NEWCONF"' EXIT
   printf '# EXEC_VERIFY_TIMEOUT_SEC: hard bound (seconds) for the post-build\n'
   printf '# verify run; empty/absent = 900, 0 = unbounded, non-numeric = blocked.\n'
   printf '# EXEC_VERIFY_TIMEOUT_SEC=\n'
-  printf '# GitHub login of the human owner for HIGH-risk owner confirmation\n'
-  printf '# (scripts/owner-confirm.sh, ADR-017): a HIGH brief proceeds only when a\n'
-  printf '# comment/issue by exactly this login (case-sensitive) contains the exact\n'
-  printf '# approval phrase SABO-APPROVE ticket=<t> brief-sha256=<hex> head=<40hex>\n'
-  printf '# (printf %%s of the raw brief | sha256sum; head = git -C <dir> rev-parse HEAD);\n'
-  printf '# the approval is single-use (consumed on dispatch, replay refused);\n'
-  printf '# unset/empty refuses fail-closed before any gh call. The approver login\n'
-  printf '# itself lives in gitignored scripts/workspace.local.conf (0600, written\n'
-  printf '# by init --owner-confirm-user; local wins over this tracked line).\n'
-  printf '# OWNER_CONFIRM_USER=\n'
   printf '# One line per platform service repository: <dir>|<git-remote>\n'
   printf '# Move your existing repositories into the workspace root (or list their git remotes here and run scripts/bootstrap.sh).\n'
   printf '# Blank lines and # comments are ignored.\n'
@@ -322,54 +298,6 @@ gitignore_missing() { # prints names to append; reads $GITIGNORE if present
   done
 }
 ADDITIONS="$(gitignore_missing)"
-
-# Approver local conf (audit-fixes S2/U1): resolution order flag >
-# tty prompt (tty stdin only, never --non-interactive/non-tty) >
-# migrated tracked value. Writes gitignored scripts/workspace.local.conf
-# (0600) beside the generated workspace.conf; dry-run prints intent.
-LOCAL_CONF="$CONF_DIR/workspace.local.conf"
-_existing_local_approver=""
-if [ -f "$LOCAL_CONF" ]; then
-  _existing_local_approver="$(awk -v k="OWNER_CONFIRM_USER" '
-    $0 ~ "^[[:space:]]*#[[:space:]]*" k "=" {
-      v = substr($0, index($0, "=") + 1)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      if (v != "") last = v
-    }
-    END { if (last != "") print last }
-  ' "$LOCAL_CONF" 2>/dev/null || true)"
-fi
-_approver_login="$OWNER_CONFIRM_USER_FLAG"
-_approver_migrated=0
-if [ -z "$_approver_login" ] && [ "$NONINTERACTIVE" != "1" ] && [ -t 0 ]; then
-  printf 'GitHub login for HIGH-risk owner approval (enter to skip): ' >/dev/tty 2>/dev/null || true
-  IFS= read -r _approver_login </dev/tty 2>/dev/null || _approver_login=""
-fi
-if [ -z "$_approver_login" ] && [ -z "$_existing_local_approver" ] && [ -n "$MIGRATED_APPROVER" ]; then
-  _approver_login="$MIGRATED_APPROVER"; _approver_migrated=1
-fi
-if [ -n "$_approver_login" ] && [ "$_approver_login" != "$_existing_local_approver" ]; then
-  if [ "$DRY_RUN" -eq 1 ]; then
-    if [ "$_approver_migrated" -eq 1 ]; then
-      echo "would migrate tracked OWNER_CONFIRM_USER into $LOCAL_CONF (0600) and clear the tracked line"
-    else
-      echo "would write $LOCAL_CONF (0600) with OWNER_CONFIRM_USER=$_approver_login"
-    fi
-  else
-    if ! mkdir -p "$CONF_DIR"; then
-      echo "init.sh: ERROR: cannot create $CONF_DIR" >&2; exit 1
-    fi
-    _tmp_local="$(mktemp "$CONF_DIR/.workspace.local.conf.XXXXXX")" || { echo "init.sh: ERROR: cannot create temp local conf" >&2; exit 1; }
-    printf '# OWNER_CONFIRM_USER=%s\n' "$_approver_login" >"$_tmp_local"
-    chmod 600 "$_tmp_local" || { echo "init.sh: ERROR: cannot chmod local conf" >&2; rm -f "$_tmp_local"; exit 1; }
-    mv "$_tmp_local" "$LOCAL_CONF" || { echo "init.sh: ERROR: cannot write $LOCAL_CONF" >&2; exit 1; }
-    if [ "$_approver_migrated" -eq 1 ]; then
-      echo "moved tracked approver into $LOCAL_CONF (gitignored; tracked line stays empty)"
-    else
-      echo "wrote approver local conf $LOCAL_CONF (0600, gitignored)"
-    fi
-  fi
-fi
 
 # gitleaks pinned install (audit-fixes S1): scripted-commit scanner 2
 # is REQUIRED fail-closed, so install the pinned release when missing.
@@ -474,9 +402,8 @@ else
 fi
 
 # Scope scaffold (S3): child repos lacking .opencode-scope.json get the
-# template copy (never overwrite an existing one); the printed
-# commit-to-base instruction matters because role-scope.sh reads the
-# base ref via API — an uncommitted scaffold governs nothing.
+# template copy (never overwrite an existing one). Step 8a deleted the
+# scope gate; the scaffold stays as a reference template only.
 i=0
 while [ "$i" -lt "${#NAMES[@]}" ]; do
   scaffold_scope_for "$DIR/${NAMES[$i]}" 0

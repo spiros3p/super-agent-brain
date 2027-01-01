@@ -35,23 +35,9 @@ description: >
    `scripts/dispatch-guard.sh --lane <lane> --ticket <short> --task-class
    <class> --dir <main-dir>`; block on failure. Model/agent are
    lane-derived: local never passes `--model`/`--agent` (guard rejects,
-   exit 64). HIGH-risk briefs require a verified `--owner-confirmation`
-   GitHub reference (free text refused): a comment/issue authored
-   personally by the configured owner (`OWNER_CONFIRM_USER` in
-   `scripts/workspace.conf`, exact case-sensitive login; unset refuses
-   fail-closed) containing the exact phrase
-   `SABO-APPROVE ticket=<ticket> brief-sha256=<hex> head=<40hex>`
-   (ADR-017: head-less phrases refuse): hex = sha256 over the brief
-   text with trailing newlines removed (orchestrator:
-   `printf '%s' "$(cat brief-file)" | sha256sum`; computed before
-   dispatch, same brief string passed after `--`), and
-   head = `git -C <main-dir> rev-parse HEAD` at dispatch time —
-   derive it the same way before asking for the comment; a moved
-   head stales the approval. One comment authorizes exactly one
-   dispatch: the wrapper consumes it pre-spawn into
-   `approvals.tsv` (replay refuses). The owner must post that
-   comment personally — agent-posted comments never satisfy, and
-   the orchestrator must never post as the owner. Reviews stay local.
+   exit 64). Brief risk lint + approval protocol deleted (step 8a):
+   `--owner-confirmation` is an accepted no-op; no approval phrase is
+   needed or verified. Reviews stay local.
    Per-repo rule (step 3) still holds.
 3. **Queue the ticket (per-repo parallelism)**:
    no global cap (`DECISIONS/ADR-015-local-only-execution.md`); max 1 active
@@ -92,9 +78,7 @@ description: >
     configured in `scripts/workspace.conf` (`SUPERVISOR_CMD`, default plain
     `supervisorctl` via PATH) if running; never starts it; never kills
     `opencode run`) — pump-owned, not per-ticket; direct launch: run
-    `ensure-local` once before spawn. Then record the job
-    (`scripts/orchestrator-jobs.sh record --job-id <id> --ticket
-    <ticket-short-name>`), then
+    `ensure-local` once before spawn. Then
     `scripts/opencode-exec.sh --lane build --ticket <ticket-short-name>
     --dir <main-dir> --task-class build -- "<brief>"`. The wrapper isolates
     per-ticket state (logs/transcripts/capture/last-run) per ticket but runs a
@@ -130,22 +114,17 @@ description: >
     model-state dir and fresh DB, so two tickets/commits never share
     review context; `--session-id` is refused on review lanes.
    Brief: anchored `Scope:` line + frozen acceptance criteria per
-   `REVIEW.md` §Scoped review; must carry actual `git diff` text + files to
-   read (reviewer cannot run `git diff`; PR pointer alone useless). Output
+   `REVIEW.md` §Scoped review; the wrapper injects the actual `git diff`
+   text (reviewer cannot run `git diff`; PR pointer alone useless). Output
    contract: `.agents/skills/ponytail-review/SKILL.md` §4. Verdict marker
-   is machine-read (S2): the brief must include the exact reviewed HEAD
-   (40-hex) plus the marker format instruction, and the review MUST end
-   output with exactly
-   `SABO_RESULT status=approved head=<40hex>` or
-   `SABO_RESULT status=rejected head=<40hex>` as the LAST non-empty line
-   (nothing after it; head = that exact 40-hex HEAD from the brief),
-   preceded immediately by the SABO_FILES block (`SABO_FILES <n>` +
-   exactly n `SABO_FILE <repo-relative-path>` lines for the diff the
-   brief carries; wrapper set-validates it against the recorded-base
-   diff at outcome-write, files-missing/files-count/files-mismatch →
-   unverified rc1) — `scripts/opencode-exec.sh`
-   tees capture to `review-output.txt` and refuses to record an outcome
-   (FAIL, rc 1) on missing/malformed/mismatched marker, records
+   is machine-read (C5 wrapper-bound): the wrapper injects the
+   recorded-base..head diff (cap 61440 bytes) into the brief and binds
+   the verdict to the head recorded at dispatch. The review MUST end
+   output with exactly `SABO_RESULT status=approved` or
+   `SABO_RESULT status=rejected` as the LAST non-empty line (status +
+   findings only; no SHA, no file list) — `scripts/opencode-exec.sh`
+   tees capture to `review-output.txt`, records `unverified` (FAIL, rc 1)
+   on missing/malformed marker or a head moved mid-review, and records
    `rejected` (rc 0 + WARN, merge refused) on a rejected verdict. Reviewer: external
    chain, different family, skip matching rung (`REVIEW.md` §Reviewer
    selection). Findings → `build` fix work; re-review only if structural. If
@@ -189,9 +168,9 @@ Transport split: owner authorization covers transport, never content. Executor
 leaves changes UNCOMMITTED on branch opencode/<short> (never stage/commit/push;
 never tag): the wrapper stages/scans/commits/pushes post-session.
 Orchestrator merges/transports the release (merge/tag/push) after approval
-and guard pass.
-Acceptance: <platform-root>/scripts/release-guard.sh <version> <short> passes
-from the repo toplevel; git diff --check clean; package.json and
+and the checks below pass.
+Acceptance: owner-approved pre-transport checks pass from the repo
+toplevel; git diff --check clean; package.json and
 package-lock.json root version == <version without v>; CHANGELOG.md has a ##
 heading for <version without v>.
 Leave changes uncommitted for the wrapper to stage/scan/commit/push post-session. Never tag; orchestrator merges/transports the release after approval.
@@ -199,10 +178,9 @@ Review: PR enters the review lane (review, --task-class review) before any new
 build work; findings go back to build as fix work.
 ```
 
-Pre-transport gate: run `<platform-root>/scripts/release-guard.sh <version>
-<ticket>` from the repo toplevel (absolute platform path; never a repo-local
-copy). Ticket must equal release-<repo-slug>-v<version> with an exact build
-row. Block on failure; fix via `build`, never direct edit.
+Pre-transport: owner approval covers transport only. Ticket must equal
+release-<repo-slug>-v<version> with an exact build row. Block on failure;
+fix via `build`, never direct edit.
 
 ## Guardrails
 

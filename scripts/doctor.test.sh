@@ -6,7 +6,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (OWNER_CONFIRM_GH_BIN/GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
+export ROLE_SCOPE_ALLOW_TESTS=1 # sonnet-audit-2 P2-1: env-hook seams (GH_AGENT_BIN/GH_BIN/GH_AGENT) honored only under this flag
 DOCTOR="$HERE/doctor.sh"
 REAL_BASH="$(type -P bash)"
 REAL_PYTHON="$(type -P python3)"
@@ -189,15 +189,15 @@ make_fixture() { # <dir> <conf-mode: match|mismatch|unset|noslug|missing>
   case "$mode" in
     match)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=1.2.3' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
     mismatch)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=9.9.9' \
-        '# HARNESS_OPENCODE_PIN=4.5.6' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=4.5.6' >"$dir/scripts/workspace.conf" ;;
     unset)
       printf '%s\n' '# WORKSPACE_SLUG=testslug' '# HARNESS_DSH_PIN=' \
-        '# HARNESS_OPENCODE_PIN=' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+        '# HARNESS_OPENCODE_PIN=' >"$dir/scripts/workspace.conf" ;;
     noslug)
-      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' '# OWNER_CONFIRM_USER=test-owner' >"$dir/scripts/workspace.conf" ;;
+      printf '%s\n' '# HARNESS_DSH_PIN=1.2.3' >"$dir/scripts/workspace.conf" ;;
     missing) : ;; # no workspace.conf at all
   esac
 }
@@ -356,71 +356,6 @@ has "network-rc-fail" "$TMP/out" "network-preflight"
 has "network-rc-detail" "$TMP/out" "executor-preflight.sh failed (exit 9)"
 lacks "network-no-network-claim" "$TMP/out" "executor-preflight.sh --network"
 
-# 17. Token-scope (G4): offline default adds WARN skipped line, exit 0.
-FIX="$TMP/fix-token-offline"; make_fixture "$FIX" match
-run_doctor "$BIN_OK" "$FIX"
-eq "token-offline-exit" "$rc" "0"
-has "token-offline-warn" "$TMP/out" "token-scope"
-has "token-offline-skipped" "$TMP/out" "skipped (offline); run doctor.sh --network"
-
-# 18. Token-scope (G4): --network with stubbed writer FAIL -> doctor FAIL exit 1.
-FIX="$TMP/fix-token-fail"; make_fixture "$FIX" match
-cat >"$TMP/writer-fail.sh" <<'EOF'
-#!/usr/bin/env bash
-snap=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --snapshot) snap="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-{
-  printf '# token-scope\t1\n'
-  printf 'ts_epoch\tverdict\tkind\tbad_scopes\n'
-  printf '1234567890\tFAIL\tclassic\tadmin:org\n'
-} >"$snap"
-echo "token-scope: FAIL kind=classic bad_scopes=admin:org"
-exit 1
-EOF
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-fail.sh" \
-  OPENCODE_EXEC_STATE="$FIX/state" "$REAL_BASH" "$DOCTOR" --network \
-  >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "token-network-fail-exit" "$rc" "1"
-has "token-network-fail-check" "$TMP/out" "token-scope"
-has "token-network-fail-detail" "$TMP/out" "admin:org"
-
-# 19. Token-scope (G4): writer transport exit 4 -> doctor WARN, exit 0.
-FIX="$TMP/fix-token-transport"; make_fixture "$FIX" match
-printf '#!/usr/bin/env bash\necho "token-scope-check: no agent token configured" >&2\nexit 4\n' \
-  >"$TMP/writer-none.sh"
-chmod +x "$TMP/writer-none.sh"
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-none.sh" \
-  OPENCODE_EXEC_STATE="$FIX/state" "$REAL_BASH" "$DOCTOR" --network \
-  >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "token-network-transport-exit" "$rc" "0"
-has "token-network-transport-warn" "$TMP/out" "token-scope check unavailable"
-if grep -qE '^FAIL[[:space:]]+token-scope' "$TMP/out"; then
-  bad "token-network-transport-not-fail"
-else
-  ok "token-network-transport-not-fail"
-fi
-
-# 19b. Token-scope (G4 residual): TOKEN_SCOPE_SNAPSHOT_FILE override is
-# honoured by doctor identically to dispatch-guard (custom path written +
-# read back; default state path untouched).
-FIX="$TMP/fix-token-override"; make_fixture "$FIX" match
-CUSTOM_SNAP="$TMP/custom-scope.tsv"
-rc=0
-PATH="$BIN_OK" DOCTOR_ROOT="$FIX" TOKEN_SCOPE_CHECK_BIN="$TMP/writer-fail.sh" \
-  TOKEN_SCOPE_SNAPSHOT_FILE="$CUSTOM_SNAP" OPENCODE_EXEC_STATE="$FIX/state" \
-  "$REAL_BASH" "$DOCTOR" --network >"$TMP/out" 2>"$TMP/err" || rc=$?
-eq "token-override-exit" "$rc" "1"
-if [ -f "$CUSTOM_SNAP" ]; then ok "token-override-written"; else bad "token-override-written (missing $CUSTOM_SNAP)"; fi
-if [ ! -e "$FIX/state/token-scope.tsv" ]; then ok "token-override-default-untouched"; else bad "token-override-default-untouched ($FIX/state/token-scope.tsv exists)"; fi
-has "token-override-detail" "$TMP/out" "admin:org"
-
 # 27. Placeholders, template state (no slug, no service lines): WARN, file listed.
 FIX="$TMP/fix-ph-template"; make_fixture "$FIX" noslug
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
@@ -466,7 +401,6 @@ if grep -qE '^PASS[[:space:]]+placeholders' "$TMP/out"; then ok "ph-changelog-pa
 # FAIL; exit 0 (WARNs allowed).
 FIX="$TMP/fix-ph-realtemplate"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
-printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Brain\nName: [FILL: platform name]\n' >"$FIX/AGENTS.md"
 # Real tracked conf now pins opencode 2.7.0 (v1 step 5): stub version must match.
 export FAKE_OPENCODE_VERSION="opencode 2.7.0"
@@ -497,7 +431,6 @@ has "ph-guide-inst-file" "$TMP/out" "BUSINESS.md"
 # 35. Guidance lines on template clone: WARN (count includes guidance only).
 FIX="$TMP/fix-ph-guide-template"; make_fixture "$FIX" noslug
 cp "$HERE/workspace.conf" "$FIX/scripts/workspace.conf"
-printf '# OWNER_CONFIRM_USER=test-owner\n' >"$FIX/scripts/workspace.local.conf"
 printf '# Biz\n(populate during SETUP.md: what does it do?)\n' >"$FIX/BUSINESS.md"
 export FAKE_OPENCODE_VERSION="opencode 2.7.0"
 run_doctor "$BIN_OK" "$FIX"
@@ -601,46 +534,20 @@ run_doctor "$BIN_TOUT" "$FIX"
 eq "timeout-absent-disabled-exit" "$rc" "0"
 if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
 
-# 42. Approver resolution (audit-fixes S2/U1): conf_value_local unit
-#     cases (sourced conf-lib) + doctor PASS naming the source file,
-#     FAIL when unresolved anywhere, local-overrides-tracked naming.
+# 42. conf_value_local unit cases:
+#     cases (sourced conf-lib): local sibling wins, empty/absent local
+#     falls through to tracked, last non-empty wins within a file.
 . "$HERE/conf-lib.sh"
 mkdir -p "$TMP/cvl"
-printf '# OWNER_CONFIRM_USER=tracked-user\n' >"$TMP/cvl/workspace.conf"
-printf '# OWNER_CONFIRM_USER=local-user\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "local-user"
-printf '# OWNER_CONFIRM_USER=\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
+printf '# EXAMPLE_LOCAL_KEY=tracked-user\n' >"$TMP/cvl/workspace.conf"
+printf '# EXAMPLE_LOCAL_KEY=local-user\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-local-wins" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "local-user"
+printf '# EXAMPLE_LOCAL_KEY=\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-empty-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "tracked-user"
 rm -f "$TMP/cvl/workspace.local.conf"
-eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "tracked-user"
-printf '# OWNER_CONFIRM_USER=first-local\n# OWNER_CONFIRM_USER=\n# OWNER_CONFIRM_USER=last-local\n' >"$TMP/cvl/workspace.local.conf"
-eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" OWNER_CONFIRM_USER)" "last-local"
-# Release-scan guard (S2 fix, raw scan): tracked repo conf carries NO
-# commented-or-bare non-empty OWNER_CONFIRM_USER line anywhere, and the
-# exact empty template line is present.
-if grep -Eq '^[[:space:]]*#[[:space:]]*OWNER_CONFIRM_USER=[[:space:]]*[^[:space:]]|^OWNER_CONFIRM_USER=[^[:space:]]' "$HERE/workspace.conf"; then
-  bad "tracked-conf-raw-scan-empty-approver"
-else
-  ok "tracked-conf-raw-scan-empty-approver"
-fi
-if grep -qxF -- "# OWNER_CONFIRM_USER=" "$HERE/workspace.conf"; then ok "tracked-conf-empty-template-line"; else bad "tracked-conf-empty-template-line"; fi
-# Doctor: local-only PASS names the local file.
-FIX="$TMP/fix-approver-local"; make_fixture "$FIX" match
-sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
-printf '# OWNER_CONFIRM_USER=local-only-user\n' >"$FIX/scripts/workspace.local.conf"
-run_doctor "$BIN_OK" "$FIX"
-if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-only-pass-names-local"; else bad "approver-local-only-pass-names-local"; cat "$TMP/out"; fi
-# Doctor: both set -> PASS names local (precedence).
-printf '# OWNER_CONFIRM_USER=test-owner\n' >>"$FIX/scripts/workspace.conf"
-run_doctor "$BIN_OK" "$FIX"
-if grep -qE "^PASS[[:space:]]+approver-owner[[:space:]]+resolved from scripts/workspace\.local\.conf" "$TMP/out"; then ok "approver-local-overrides-tracked"; else bad "approver-local-overrides-tracked"; cat "$TMP/out"; fi
-# Doctor: unresolved anywhere -> FAIL naming the init fix.
-rm -f "$FIX/scripts/workspace.local.conf"
-sed -i '/OWNER_CONFIRM_USER/d' "$FIX/scripts/workspace.conf"
-run_doctor "$BIN_OK" "$FIX"
-eq "approver-unresolved-exit" "$rc" "1"
-if grep -qE "^FAIL[[:space:]]+approver-owner" "$TMP/out" && grep -qF -- "--owner-confirm-user" "$TMP/out"; then ok "approver-unresolved-fail-names-fix"; else bad "approver-unresolved-fail-names-fix"; cat "$TMP/out"; fi
-
+eq "cvl-absent-local-falls-through" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "tracked-user"
+printf '# EXAMPLE_LOCAL_KEY=first-local\n# EXAMPLE_LOCAL_KEY=\n# EXAMPLE_LOCAL_KEY=last-local\n' >"$TMP/cvl/workspace.local.conf"
+eq "cvl-last-nonempty-in-local" "$(conf_value_local "$TMP/cvl/workspace.conf" EXAMPLE_LOCAL_KEY)" "last-local"
 # 44. Default-branch ruleset (sonnet-audit S6): --network PASSes with a
 #     covering active ruleset (gh stub via FAKE_* envs), WARNs when
 #     none/unparseable; offline always WARN-skips (checked in §41 area

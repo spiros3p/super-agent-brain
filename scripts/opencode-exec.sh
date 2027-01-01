@@ -20,13 +20,13 @@
 # S2 verdict + outcomes (sonnet-phase1 S2):
 # - Review lanes (review|review-fallback, local exec only) tee child
 #   stdout+stderr to $STATE_ROOT/runs/<queue_slug(repo)>__<ticket>/review-output.txt (chmod 600); the
-#   LAST non-empty line must be exactly
-#   `SABO_RESULT status=approved|rejected head=<40hex>` with head = HEAD
-#   at completion (pre-restore), else an 'unverified' review-outcomes
-#   row with evidence_class (ADR-016) + FAIL. Immediately before the
-#   marker: SABO_FILES block (P2-3), set-validated vs recorded-base diff.
-#   approved+match+rc0 -> outcome 'ok'; rejected+match+rc0 -> 'rejected'
-#   (dispatch rc stays 0, WARN printed). Other lanes spawn direct (S1).
+#   LAST non-empty line must be exactly `SABO_RESULT status=approved|rejected`
+#   (C5 wrapper-bound: no SHA/file list from the reviewer; the wrapper
+#   binds the verdict to the head recorded at dispatch, injects the
+#   recorded-base..head diff into the brief, and validates bound==reviewed
+#   head). Legacy `head=<40hex>` + SABO_FILES captures still parse
+#   read-only. Else an 'unverified' review-outcomes row (ADR-016) + FAIL.
+#   approved+bound-match+rc0 -> 'ok'; rejected -> 'rejected' (rc stays 0).
 # - Per-run outcomes (ALL lanes): one row appended at the FINAL exit
 #   point to $STATE_ROOT/dispatch-outcomes.tsv
 #   (ts_epoch ts_iso ticket lane repo rc head_sha; repo = dispatch-log
@@ -48,8 +48,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/conf-lib.sh"
 # shellcheck source=dispatch-rules.sh
 . "$SCRIPT_DIR/dispatch-rules.sh"
-# shellcheck source=owner-confirm.sh
-. "$SCRIPT_DIR/owner-confirm.sh"
 # shellcheck source=scripted-commit.sh
 . "$SCRIPT_DIR/scripted-commit.sh"
 # shellcheck source=env-lib.sh
@@ -111,8 +109,6 @@ SESSION_CREATED=0
 EFFECTIVE_SESSION_ID=""
 TITLE=""
 ARCHITECT_REASON=""
-OWNER_CONFIRMATION=""
-BRIEF_SHA256=""
 TASK_CLASS="unknown"
 AUTO=1
 PREFLIGHT="${OPENCODE_EXEC_PREFLIGHT:-0}"
@@ -140,27 +136,8 @@ options:
   --task-class <class>    build|fix|config|vendor|docs|ci|test|research|
                            review|platform|architecture|planning|design|unknown
                            (default: unknown); recorded in last-run and log
-  --owner-confirmation <reference> verified GitHub reference authorizing a
-                          HIGH-risk brief (scripts/check-brief-risk.sh):
-                          https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>
-                          (or .../pull/<n>#...) or <owner>/<repo>#<n>; verified
-                          via scripts/owner-confirm.sh against the --dir repo:
-                          the reference must be authored by the configured
-                          OWNER_CONFIRM_USER (scripts/workspace.conf) and
-                          contain the exact approval phrase binding ticket +
-                          brief sha256 + head (sha256 of the brief text
-                          after -- with ALL trailing newlines stripped,
-                          printf '%s' "$(cat brief-file)" | sha256sum;
-                          head = git -C <main-dir> rev-parse HEAD at
-                          dispatch time — derive it the same way before
-                          commenting; a moved head stales the approval);
-                          one comment authorizes exactly one dispatch
-                          (approvals.tsv consumption ledger, ADR-017);
-                          remote-less dirs (no derivable origin repo)
-                          accept full comment URLs only, shorthand
-                          refused; free text refused;
-                          required when the brief classifies HIGH, recorded
-                          in last-run only
+  --owner-confirmation <reference> accepted no-op (v1 step 8a: approval
+                          protocol deleted; value is recorded nowhere and gates nothing)
   --no-auto               do not pass --auto (build lanes normally need it)
   --preflight             also run scripts/executor-preflight.sh --dir <main-dir>
                           before dispatch (opt-in; same as
@@ -190,17 +167,14 @@ Notes:
     process instead of a background service reusing first-start config/env.
   * --auto only approves asks; it never overrides an explicit deny.
   * review lanes must end captured output with exactly
-    SABO_RESULT status=approved|rejected head=<40hex> as the LAST
-    non-empty line (head = reviewed HEAD at completion, pre-restore);
+    SABO_RESULT status=approved|rejected as the LAST non-empty line
+    (C5: status + findings only; wrapper binds to dispatch head);
     every run appends one dispatch-outcomes.tsv row
     (ts_epoch ts_iso ticket lane repo rc head_sha) carrying the FINAL
     wrapper rc (after scripted-commit mapping + restore outcome) and
     the pre-restore head.
-  * trust+fence: the wrapper injects scripts/trust-preamble.txt
-    verbatim before the sync preamble on every dispatch and validates
-    hash-fenced quoting in the original brief pre-exec
-    (scripts/brief-fence.sh); a tampered/unclosed fence dies 64,
-    no fences present is fine.
+  * trust: the wrapper injects scripts/trust-preamble.txt verbatim
+    before the sync preamble on every dispatch.
   * state: \$OPENCODE_EXEC_STATE or <root>/.opencode-exec/runs/<queue_slug(repo)>__<ticket>/
 EOF
 }
@@ -247,7 +221,7 @@ while [ "$#" -gt 0 ]; do
     --architect-reason) ARCHITECT_REASON="${2:?--architect-reason needs a value}"; shift 2 ;;
     --flagship-reason) ARCHITECT_REASON="${2:?--flagship-reason needs a value}"; shift 2 ;;
     --task-class) TASK_CLASS="${2:?--task-class needs a value}"; shift 2 ;;
-    --owner-confirmation) OWNER_CONFIRMATION="${2:?--owner-confirmation needs a value}"; shift 2 ;;
+    --owner-confirmation) [ "$#" -ge 2 ] || die "--owner-confirmation needs a value"; shift 2 ;; # accepted no-op (step 8a)
     --no-auto) AUTO=0; shift ;;
     --preflight) PREFLIGHT=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -274,24 +248,6 @@ _brief_bytes="$(printf '%s' "$TASK" | wc -c)"
 _brief_bytes="${_brief_bytes//[[:space:]]/}"
 [ "$_brief_bytes" -le "$BRIEF_MAX_BYTES" ] \
   || die "brief too long: $_brief_bytes bytes exceeds BRIEF_MAX_BYTES=$BRIEF_MAX_BYTES (pre-preamble brief byte length); shorten the brief and re-dispatch"
-# Canonical brief hash (sonnet-phase1 S4): sha256 of the brief text
-# with ALL trailing newlines stripped, exactly as parsed after --,
-# BEFORE the sync preamble / runtime-facts / footer mutation below
-# (queued pump dispatches: TASK is the brief-file-derived argv string
-# at this same parse point -- hash that same stripped string; see
-# scripts/owner-confirm.sh header). Computed lazily only when an
-# owner confirmation is supplied; sha256sum absent then dies 64.
-if [ -n "$OWNER_CONFIRMATION" ]; then
-  command -v sha256sum >/dev/null 2>&1 \
-    || die "cannot compute brief sha256 (sha256sum missing) for --owner-confirmation ticket $TICKET"
-  _h_in="$TASK"
-  while [[ $_h_in == *$'\n' ]]; do _h_in="${_h_in::-1}"; done
-  BRIEF_SHA256="$(printf '%s' "$_h_in" | sha256sum | awk '{print $1}')"
-  unset _h_in
-  [[ "$BRIEF_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-    || die "cannot compute brief sha256 for --owner-confirmation ticket $TICKET; refusing"
-fi
-
 # No global parallel cap (local-only-sessions R2, ADR-015): executors run
 # 1-active-per-repo in parallel across repos, bounded by the machine only.
 # The per-repo lock below is the only hard gate (plus the queue running
@@ -393,10 +349,10 @@ NEEDS_REASON="$(dr_needs_reason "$LANE" "$MODEL")"
 dr_flagship_class_ok "opencode-exec:" "$NEEDS_REASON" "$TASK_CLASS" || exit 64
 dr_reason_presence_ok "opencode-exec:" "$NEEDS_REASON" "$ARCHITECT_REASON" "$LANE" "$MODEL" || exit 64
 
-# run_brief_gates: secret/fence/trust + risk lints (globals: TASK TRUST_BLOCK CHECK_SECRETS BRIEF_FENCE CHECK_RISK)
+# run_brief_gates: secret scan + trust preamble (globals: TASK TRUST_BLOCK CHECK_SECRETS)
 run_brief_gates() {
-# Pre-exec gates BEFORE fetch/branch-attach: secret scan, risk gate,
-# preflight, and auth check need only the brief/flags, so any refusal here
+# Pre-exec gates BEFORE fetch/branch-attach: secret scan, preflight,
+# and auth check need only the brief/flags, so any refusal here
 # leaves the checkout on its start branch (no ticket branch attached yet).
 # Secret lint: pipe the brief through check-brief-secrets.sh; fail closed.
 # Blocks dispatch on hits or on checker failure; never prints secret values.
@@ -406,96 +362,30 @@ if ! printf '%s' "$TASK" | bash "$CHECK_SECRETS" >/dev/null; then
   die "brief failed secret scan (check-brief-secrets.sh); strip secrets before dispatch"
 fi
 
-# Fence lint (deerflow-port S2): validate hash-fenced quoting in the
-# ORIGINAL brief beside the secret/risk scans, before any preamble
-# injection (BRIEF_SHA256 below stays the hash of the original brief).
-# Tampered/unclosed fences refuse dispatch; no fences is fine. The
-# validator's stderr names label+class only (no brief content echoed).
-BRIEF_FENCE="$ROOT/scripts/brief-fence.sh"
-[ -x "$BRIEF_FENCE" ] || die "missing brief fence validator: $BRIEF_FENCE"
-_fence_rc=0
-_fence_out="$(printf '%s' "$TASK" | bash "$BRIEF_FENCE" --validate - 2>&1)" || _fence_rc=$?
-[ "$_fence_rc" -eq 0 ] \
-  || die "brief fence validation failed (brief-fence.sh exit $_fence_rc): $_fence_out"
-# Trust preamble (S2): single home scripts/trust-preamble.txt, injected
-# verbatim before the sync preamble at assembly below (after this
-# validation and after BRIEF_SHA256, so the hash is unchanged). Missing
-# or unreadable text dies 64 fail-closed on every dispatch.
+# Trust preamble: single home scripts/trust-preamble.txt, injected verbatim
+# before the sync preamble at assembly below. Missing/unreadable dies 64.
 TRUST_FILE="$ROOT/scripts/trust-preamble.txt"
 [ -r "$TRUST_FILE" ] || die "missing trust preamble: $TRUST_FILE"
 TRUST_BLOCK="$(cat "$TRUST_FILE"; printf x)" || die "cannot read trust preamble: $TRUST_FILE"
 TRUST_BLOCK="${TRUST_BLOCK%x}"
 
-# Risk lint: pipe the brief through check-brief-risk.sh beside the secret
-# scan; HIGH requires a verified --owner-confirmation GitHub reference
-# (recorded in last-run only).
-CHECK_RISK="$ROOT/scripts/check-brief-risk.sh"
-[ -x "$CHECK_RISK" ] || die "missing risk checker: $CHECK_RISK"
-if [ -n "$OWNER_CONFIRMATION" ] && [[ "$OWNER_CONFIRMATION" == *[[:cntrl:]]* ]]; then
-  die "refusing --owner-confirmation with control characters or newline for ticket $TICKET"
-fi
 return 0
 }
 
 run_brief_gates
-# run_approval_gates: approval verify + risk classify + preflight (globals: OWNER_CONFIRMATION BRIEF_SHA256 _confirm_head _confirm_key RISK_LEVEL RISK_OUT)
-run_approval_gates() {
-# Verify-always: a supplied --owner-confirmation (any risk level) must be
-# a verified GitHub reference for the dispatch-dir repo before launch;
-# free text and unverifiable references die 64 here. ADR-017: the
-# approval binds the dispatch-dir HEAD at verify time (pre-attach,
-# pre-fetch — local HEAD before any fetch moves refs); the orchestrator
-# derives the same head before commenting. Remote-less dirs (no
-# derivable origin repo) accept full comment URLs only (expected-repo
-# check waived: the URL self-describes its repo, the head binds local
-# state); shorthand refs refuse here.
-_confirm_head=""; _confirm_repo=""; _confirm_key=""
-if [ -n "$OWNER_CONFIRMATION" ]; then
-  _confirm_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
-  [[ "$_confirm_head" =~ ^[0-9a-f]{40}$ ]] \
-    || die "cannot bind --owner-confirmation for ticket $TICKET: cannot resolve dispatch-dir HEAD in $REAL_DIR (git rev-parse HEAD); refusing fail-closed"
-  _confirm_repo="$(dispatch_repo_of "$REAL_DIR")"
-  if [ -z "$_confirm_repo" ]; then
-    case "$OWNER_CONFIRMATION" in
-      https://github.com/*) ;;
-      *) die "refusing shorthand --owner-confirmation for ticket $TICKET: dispatch dir $REAL_DIR has no derivable origin repo (remote-less); a full comment URL is required (ADR-017)" ;;
-    esac
-    _confirm_expected=""
-  else
-    _confirm_expected="$_confirm_repo"
-  fi
-  owner_confirm_verified "$OWNER_CONFIRMATION" "$_confirm_expected" "$TICKET" "$BRIEF_SHA256" "$_confirm_head" \
-    || die "refusing unverified --owner-confirmation for ticket $TICKET: want a GitHub reference (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>, .../pull/<n>#issuecomment-<id>, or <owner>/<repo>#<n> for ${_confirm_expected:-<derived-from-URL>}) whose approved object (the linked comment for comment URLs; the issue body or title for <owner>/<repo>#<n>) is authored by the configured OWNER_CONFIRM_USER and contains SABO-APPROVE ticket=$TICKET brief-sha256=$BRIEF_SHA256 head=$_confirm_head"
-  _confirm_key="$(owner_confirm_key "$OWNER_CONFIRMATION")" \
-    || die "refusing --owner-confirmation for ticket $TICKET: verified reference yields no approval ledger key (internal mismatch); refusing fail-closed"
-fi
-RISK_LEVEL=""; RISK_OUT=""; _risk_rc=0
-RISK_OUT="$(printf '%s' "$TASK" | bash "$CHECK_RISK")" || _risk_rc=$?
-RISK_LEVEL="$(printf '%s\n' "$RISK_OUT" | sed -n 's/^risk:[[:space:]]*\([A-Z][A-Z]*\).*/\1/p' | head -n 1)"
-case "$_risk_rc:$RISK_LEVEL" in
-  0:LOW|0:MED) ;;
-  3:HIGH)
-    if [ -z "${OWNER_CONFIRMATION//[[:space:]]/}" ]; then
-      die "refusing HIGH-risk brief for ticket $TICKET (risk: HIGH; $RISK_OUT): pass --owner-confirmation '<owner/repo>#<issue>' or 'https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>' referencing the approved object (the linked comment for comment URLs; the issue body or title for the <owner>/<repo>#<n> short form) authored by the configured OWNER_CONFIRM_USER containing exactly: SABO-APPROVE ticket=$TICKET brief-sha256=${BRIEF_SHA256:-<sha256-of-canonical-brief>} head=<40hex of git -C $REAL_DIR rev-parse HEAD> before dispatch (free text refused; one approval authorizes one dispatch)"
-    fi
-    echo "opencode-exec: NOTE: ticket=$TICKET risk=HIGH proceeding with owner confirmation ($RISK_OUT)" >&2 ;;
-  *) die "brief risk scan failed (check-brief-risk.sh exit $_risk_rc, level '${RISK_LEVEL:-none}') for ticket $TICKET; refusing fail-closed" ;;
-esac
-
-# Executor host preflight (opt-in): --preflight or OPENCODE_EXEC_PREFLIGHT=1.
-# Fail-closed when enabled; default off so existing flows are unaffected.
+# run_preflight_gates: executor host preflight (opt-in) + auth presence.
+run_preflight_gates() {
 if [ "$PREFLIGHT" = "1" ]; then
   PREFLIGHT_BIN="$ROOT/scripts/executor-preflight.sh"
   [ -x "$PREFLIGHT_BIN" ] || die "missing preflight checker: $PREFLIGHT_BIN"
   bash "$PREFLIGHT_BIN" --dir "$REAL_DIR" \
     || die "executor preflight failed (executor-preflight.sh --dir $REAL_DIR)"
 fi
-
 [ -r "$AUTH_FILE" ] || die "cannot read $AUTH_FILE"
 return 0
 }
 
-run_approval_gates
+run_preflight_gates
 
 sync_and_attach
 # Dirty-tree gate: at the platform root, live orchestrator state
@@ -582,7 +472,6 @@ if [ "$LANE" != "smoke" ]; then
   fi
 fi
 record_review_verdict
-record_as_run_review
 run_scripted_commit
 # Per-run outcomes (S2, ALL lanes): capture HEAD HERE (pre-restore var,
 # after any scripted commit so a build row binds the committed head) and
@@ -591,8 +480,7 @@ run_scripted_commit
 # _scripted_exit 21/22/23/24, and after restore-failure mapping). The
 # restore checkout below moves HEAD to the base branch, so the row must
 # use this captured var. Consumed by dispatch-guard.sh --batch (smoke)
-# and orchestrator-governor.sh (merge/transport), fail-closed on rc/=0
-# rows only. Single printf append; header created on first use. Append
+# fail-closed on rc/=0 rows only. Single printf append; header created on first use. Append
 # failure warns only (rc preserved) — consumers then simply find no row.
 _dispatch_head="$(git -C "$REAL_DIR" rev-parse HEAD 2>/dev/null || true)"
 _dispatch_outcomes_file="$STATE_ROOT/dispatch-outcomes.tsv"

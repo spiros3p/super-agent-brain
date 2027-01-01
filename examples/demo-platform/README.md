@@ -17,7 +17,7 @@ repos); the driver copies them into a temp workspace and `git init`s each.
    then `scripts/init.sh --dir <tmpws>`; asserts `scripts/workspace.conf`.
 2. **INTAKE (REAL)** — writes the cli-bug ticket brief file.
 3. **PREFLIGHT (REAL)** — brief piped through `scripts/check-brief-secrets.sh`
-   + `scripts/check-brief-risk.sh`; asserts clean / `risk: LOW`.
+   asserts a clean brief.
 4. **DISPATCH (STUB)** — stubbed executor: one-line in-place fix of the
    planted bug. Tests asserted FAIL before the fix, PASS after. This is
    the only dishonest step, and it is labelled STUB everywhere.
