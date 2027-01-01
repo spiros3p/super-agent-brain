@@ -28,7 +28,7 @@ One home for review policy. Reviewer procedure/output format: `.agents/skills/po
 
 ## Role scope gate (deleted step 8a)
 
-- The path-scope gate and its verdict ledger are deleted (v1 step 8a governance strip). Scope discipline lives in briefs + the review-lane diff check. Historical rationale: `DECISIONS/ADR-011-website-roles-and-lifecycle.md` (locked, unchanged).
+- The path-scope gate and its verdict ledger are deleted (v1 step 8a governance strip). Scope discipline lives in briefs + the review-lane diff check. Historical rationale: `DECISIONS/ADR-011-website-roles-and-lifecycle.md` (locked; see its v1 step 8a amendment).
 
 ## Method
 

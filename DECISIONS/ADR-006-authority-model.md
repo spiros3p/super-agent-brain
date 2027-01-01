@@ -6,6 +6,6 @@
 
 **Decision**:
 1. **`L2-dev` for development branches**: the orchestrator may merge feature PRs to `dev` in dev-capable repos only after all pre-merge gates in `AUTONOMY.md` pass (ticketed branch, CI green, cross-family review clean, no never-list items, `RISK-LOG.md` entry).
-2. **Owner-only production**: production PRs (`dev` -> `production`) are opened only after an explicit human request in the main chat, gated by `scripts/release-guard.sh`, and merged exclusively by the human owner.
+2. **Owner-only production**: production PRs (`dev` -> `production`) are opened only after an explicit human request in the main chat and merged exclusively by the human owner.
 
 **Consequences**: Fast autonomous iteration on `dev` with a hard human airgap protecting `production`.

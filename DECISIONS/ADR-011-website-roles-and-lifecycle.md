@@ -1,10 +1,12 @@
 # ADR-011 - Website delivery roles, scope enforcement, lifecycle, and governance
 
-**Status**: accepted
+**Status**: accepted (amended)
 **Date**: 2026-12-16
-**Related**: ADR-005, ADR-006, ADR-009, ADR-010, `scripts/role-scope.sh`, `.agents/skills/project-lifecycle/SKILL.md`
+**Related**: ADR-005, ADR-006, ADR-009, ADR-010, `.agents/skills/project-lifecycle/SKILL.md`
 
-**Context**: Website forks need role separation (design vs code vs tests), stage gates that stop agents from rushing ahead, mechanical scope enforcement instead of trust, and owner-held production gates with auditable access.
+**Amendment (v1 step 8a)**: the role-scope gate is deleted; role/path-scope enforcement is now briefs + the wrapper-bound review diff check (`REVIEW.md` §Role scope gate). Governance (§5 below) and the website lifecycle (§3, `templates/` + `.agents/skills/project-lifecycle/SKILL.md`) stay live. Decision text below is updated accordingly.
+
+**Context**: Website forks need role separation (design vs code vs tests), stage gates that stop agents from rushing ahead, explicit scope discipline instead of trust, and owner-held production gates with auditable access.
 
 **Decision**:
 
@@ -14,12 +16,12 @@
    - `tester` lane (`tester`/`tester-fallback`, editing `build` agent, cloned defaults): exclusive `--task-class test` (removed from build mapping), local-only, parity-registered. Only role that creates/edits/deletes tests, test config, fixtures, snapshots. Default suite: slim Playwright e2e (critical journeys, forms, primary-language completeness, language switching, SEO assertions meta/hreflang/sitemap/schema, perf smoke). Unit tests only when the stage spec justifies pure logic. Accessibility excluded by owner decision.
    - Pipeline: build -> tester -> review -> merge.
    - Bug routing: code bug -> build fixes code, test untouched. Suspected test bug -> tester writes evidence packet; orchestrator spawns audits-lane second opinion; only audit-confirmed test bugs are edited by tester, recorded on the ticket/PR.
-   - `scripts/dispatch-guard.sh` and `scripts/opencode-exec.sh` enforce designer/designer-class and tester/test-class exclusivity both directions.
-2. **Provenance and mechanical scope gate**:
-   - Every PR footer carries `- Role: build|designer|tester` (absent is refused at merge/audit; `pr-create.sh` derives it from `OPENCODE_LANE` and refuses a disagreeing `--role`).
-   - Each repo carries committed `.opencode-scope.json` with `designer`, `tester`, and `build_forbidden` path globs, read from the BASE ref at create/merge/audit (never the PR head, never the platform root). Template ships `templates/opencode-scope.json`; forks copy and extend `build_forbidden`. `.opencode-scope.json` itself is always forbidden in a PR diff.
-   - Every role fails closed when the config is missing or invalid. Build may not touch `build_forbidden` paths unless `scripts/record-verdict.sh` recorded a path-bound verdict row (`verdict=test-bug`, audit_ref matching an `audits`/`research` dispatch row for the ticket, glob, note) in `<state>/verdicts.tsv`. Gate introduction: a repo whose base has no `.opencode-scope.json` yet fails the gate closed; the first gate-introducing PR is owner-merged directly (recorded on the PR), after which fail-closed applies to every PR. Audit exemption is narrow: explicit HTTP 404 for the base config, diff limited to `.opencode-scope.json` plus brain markdown, regular modes only, under the 3000-file cap; no tool path creates such a PR (`pr-create.sh` refuses), so the owner creates it manually with a footer. The template repo ships `build_forbidden: []` with `"platform": true` because platform tests are not role-split. Verdicts are ticket+path scoped (not PR/head-SHA scoped): one audited verdict clears that path glob for that ticket's PRs, and the writer refuses globs whose first segment (or first character, for root globs) is a wildcard. Role-line limits (recorded): designer/tester are lane-checked at merge (latest builder-lane dispatch) and at audit (any matching lane dispatch, since audit is historical); `build` is exempt from the lane check because build is the pipeline default lane and `build_forbidden` + ticket-in-log still bind it. The `<state>` dir must be orchestrator-writable only; if an executor sandbox can write it, the gate downgrades to policy until platform infra excludes it. Env overrides (`ROLE_SCOPE_CONFIG`, `OPENCODE_EXEC_STATE`) are honored only under `ROLE_SCOPE_ALLOW_TESTS=1` (offline test harness).
-   - Enforcement at `scripts/pr-create.sh` (create-time), `scripts/check-pr-provenance.sh` (merged audit), and `scripts/pr-merge.sh` (merge-time), backed by `scripts/role-scope.sh`. Policy layer: briefs + review-lane diff check.
+   - Designer/designer-class and tester/test-class exclusivity both directions is brief + review-diff discipline (no script gate since v1 step 8a).
+2. **Provenance and scope discipline**:
+   - Every brief/PR carries `- Role: build|designer|tester`; the reviewer checks it against the lane and the diff (no script derivation/refusal since v1 step 8a).
+   - Path scope per role is stated in the brief: designer `design/**` only (zero code/HTML); tester tests/test config/fixtures/snapshots only; build neither, except audited test-bug evidence (see bug routing above). `.opencode-scope.json` (template `templates/opencode-scope.json`) may record the split in a fork but is not read by any script gate since v1 step 8a; `.opencode-scope.json` itself stays out of PR diffs.
+   - Test-bug verdicts stay evidence on the ticket/PR (tester evidence packet + audits-lane second opinion); there is no verdict ledger script since v1 step 8a.
+   - Enforcement: briefs + wrapper-bound review diff check (reviewer receives the merge-base..head diff). No create/merge/audit script gate since v1 step 8a.
 3. **Lifecycle and stage gates** (`.agents/skills/project-lifecycle/SKILL.md`, `templates/`):
    - No scaffold before owner-approved demand spec + stage roadmap.
    - Scaffold the current stage only.
@@ -41,6 +43,6 @@
    - Readable knowledge stays current in each fork: what / where / why / fallback / processor notes.
 6. **Review**: external `review` lane, different model family (ADR-005); PR footer `## Agents & models` fail-closed; platform brain PRs reviewed with `.agents/skills/ponytail-review/SKILL.md`; findings go to build as fix work, then orchestrator merges `dev`.
 
-**Consequences**: Designer and tester cannot silently widen scope; test ownership is mechanically gated at create/merge/audit except the verdict ledger, which lives in executor-writable state and is therefore policy-level until state moves outside executor-writable roots (recorded residual); stage advancement is owner-gated and evidenced; production credentials never reach editing executors.
+**Consequences**: Designer/tester scope and test ownership are brief + wrapper-bound review-diff discipline (no script gate/verdict ledger since v1 step 8a — a reviewer miss can widen silently, recorded residual); stage advancement is owner-gated and evidenced; production credentials never reach editing executors.
 
-**Fallbacks**: if Sveltia/CMS fallback fires, role/scope rules still apply (CMS config is build-owned unless a stage spec says otherwise). If a fork needs a different role split, it records a fork ADR-lite and updates `.opencode-scope.json` in a reviewed PR.
+**Fallbacks**: if Sveltia/CMS fallback fires, role/scope discipline still applies (CMS config is build-owned unless a stage spec says otherwise). If a fork needs a different role split, it records a fork ADR-lite and states the new split in briefs (review-diff checked).

@@ -34,7 +34,7 @@ Keep entries 1–3 lines. Add domain terms during `SETUP.md` and when `continuou
 - **ticket** - unit of authorized work (from human request or enabled check). Branch `opencode/<ticket-short-name>`. Outbound notification tickets use `<repo>#<YYYYMMDDHHMM>` and live in `TICKETS.json`.
 - **Mandate** - header of task brief recording what authorized ticket: scope, strength, policy version (`AUTONOMY.md` commit hash).
 - **trigger** - immutable intake event; unit of dedup and audit.
-- **lane** - routing rung in `opencode/models/<lane>.json` (`build`, `review`, `audits`, `decisions`, `architect`, `planning`, `seo`, `smoke`).
+- **lane** - routing rung; enumeration in `ROUTING.md` §Routing table, runner lane models in `sabo.toml` `[lanes]`.
 - **record-only** - proactive mode: observes and writes findings, opens no PRs, mutates no services.
 - **attention queue** - `ATTENTION.md`: everything needing human decision, one entry per item.
 - **TICKETS.json** - gitignored operational index of outbound messages awaiting or closed. Format in `TICKETS.example.json`; legacy `TICKETS.md` migrates on first read.
