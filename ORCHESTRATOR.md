@@ -32,7 +32,7 @@ You maintain brain (this repo markdown). Quality of your directions is product: 
 
 No dispatch without guard. Run before every dispatch:
 
-1. Resolve lane per `ROUTING.md` (`task-class` -> `lane` -> `opencode/models/<lane>.json`); set models in `sabo.toml` `[lanes]`.
+1. Resolve lane per `ROUTING.md` (`task-class` -> `lane` -> `opencode/models/<lane>.json`); set models in `sabo.toml` `[lanes]` — runner lanes come from `sabo.toml` (per-workspace), and `scripts/check-model-routing.sh` mirrors `build`/`review`/`build_fallback` against `opencode/models/*.json` (missing lanes WARN, mismatch FAIL).
 2. Brief carries mandate header + scope + acceptance criteria (`.agents/skills/executor-dispatch/SKILL.md`). No script guard since wave-3: block on any unresolved lane/scope/quota doubt. Secret scan runs in the runner at commit.
 3. Re-check `scripts/quota-meter.sh` before any flagship dispatch; queue when at/above warning.
 4. Confirm per-repo rule per `ROUTING.md` §Lane resolution (concurrency): no global cap, 1 active task per repo (parallel across repos), 1 ticket / 1 branch / 1 PR.

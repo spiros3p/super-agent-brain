@@ -434,21 +434,27 @@ PATH="$BIN_OK" DOCTOR_ROOT="$FIX" OPENCODE_EXEC_STATE="$FIX/state" \
 eq "reg-enconly-exit" "$rc" "0"
 if grep -qE '^PASS[[:space:]]+secret-registry' "$TMP/out"; then ok "reg-enconly-pass"; else bad "reg-enconly-pass"; fi
 
-# 40. Tiered deps (S3; R2): flock/pgrep absent -> FAIL + exit 1 each
-#     (free removed entirely); present in clean shim -> PASS lines.
+# 40. Tiered deps (S3; R2; GLM should): flock/gitleaks absent -> FAIL +
+#     exit 1 each; pgrep absent -> WARN exit 0 (free removed entirely);
+#     present in clean shim -> PASS lines.
 FIX="$TMP/fix-deps-present"; make_fixture "$FIX" match
 run_doctor "$BIN_OK" "$FIX"
 eq "deps-present-exit" "$rc" "0"
 for _db in flock pgrep supervisorctl setsid gitleaks curl; do
   if grep -qE "^PASS[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "deps-present-pass-$_db"; else bad "deps-present-pass-$_db"; fi
 done
-for _db in flock pgrep gitleaks; do
+for _db in flock gitleaks; do
   BIN_NODEP="$TMP/bin-no${_db}"; make_bin "$BIN_NODEP" "$_db"
   FIX="$TMP/fix-dep-no${_db}"; make_fixture "$FIX" match
   run_doctor "$BIN_NODEP" "$FIX"
   eq "dep-${_db}-absent-exit" "$rc" "1"
   if grep -qE "^FAIL[[:space:]]+binary-${_db}([[:space:]]|$)" "$TMP/out"; then ok "dep-${_db}-absent-fail"; else bad "dep-${_db}-absent-fail"; fi
 done
+BIN_NOPGREP="$TMP/bin-nopgrep"; make_bin "$BIN_NOPGREP" pgrep
+FIX="$TMP/fix-dep-nopgrep"; make_fixture "$FIX" match
+run_doctor "$BIN_NOPGREP" "$FIX"
+eq "dep-pgrep-absent-exit" "$rc" "0"
+if grep -qE '^WARN[[:space:]]+binary-pgrep([[:space:]]|$)' "$TMP/out"; then ok "dep-pgrep-absent-warn"; else bad "dep-pgrep-absent-warn"; fi
 
 # 41. Tiered deps (S3; R2; audit-fixes S1): supervisorctl/setsid/curl
 #     absent -> WARN (optional), exit still 0, no FAIL (free no longer
@@ -462,17 +468,20 @@ for _db in supervisorctl setsid curl; do
 done
 lacks "deps-optional-no-fail" "$TMP/out" "FAIL"
 
-# 43. Timeout tier (sonnet-audit S5 fix): absent timeout FAILs while
-#     EXEC_TIMEOUT_SEC is enabled (default), WARNs when explicitly 0.
+# 43. Timeout tier (GLM should): absent timeout WARNs (optional —
+#     run-tests.sh runs unbounded without it; sabo worker timeouts are
+#     internal sabo.toml [worker] values); dead EXEC_TIMEOUT_SEC key no
+#     longer consulted either way.
 BIN_TOUT="$TMP/bin-notimeout"; make_bin "$BIN_TOUT" timeout
 FIX="$TMP/fix-timeout-enabled"; make_fixture "$FIX" match
 run_doctor "$BIN_TOUT" "$FIX"
-eq "timeout-absent-enabled-exit" "$rc" "1"
-if grep -qE "^FAIL[[:space:]]+binary-timeout" "$TMP/out" && grep -qF "EXEC_TIMEOUT_SEC" "$TMP/out"; then ok "timeout-absent-enabled-fail"; else bad "timeout-absent-enabled-fail"; cat "$TMP/out"; fi
+eq "timeout-absent-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out" && grep -qF "run-tests.sh" "$TMP/out" && grep -qF "sabo worker timeouts are internal" "$TMP/out"; then ok "timeout-absent-warn"; else bad "timeout-absent-warn"; cat "$TMP/out"; fi
+lacks "timeout-no-dead-key" "$TMP/out" "EXEC_TIMEOUT_SEC"
 printf '# EXEC_TIMEOUT_SEC=0\n' >>"$FIX/scripts/workspace.conf"
 run_doctor "$BIN_TOUT" "$FIX"
-eq "timeout-absent-disabled-exit" "$rc" "0"
-if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-disabled-warn"; else bad "timeout-absent-disabled-warn"; cat "$TMP/out"; fi
+eq "timeout-absent-deadkey-exit" "$rc" "0"
+if grep -qE "^WARN[[:space:]]+binary-timeout" "$TMP/out"; then ok "timeout-absent-deadkey-warn"; else bad "timeout-absent-deadkey-warn"; cat "$TMP/out"; fi
 
 # 42. conf_value_local unit cases:
 #     cases (sourced conf-lib): local sibling wins, empty/absent local

@@ -15,7 +15,7 @@ usage() {
   cat <<'EOF'
 SABO (Super Agent Brain Orchestrating Platform)
 
-Usage: sabo <subcommand> [args...]
+Usage: sabo [--config <file>] <subcommand> [args...]
 
 Subcommands:
   init     Initialize a workspace: write sabo.toml + state DB (sabo.py)
@@ -33,6 +33,13 @@ Install SABO: clone-local ./scripts/sabo; no installer.
 Optional symlink: ln -s <clone>/scripts/sabo ~/bin/sabo
 EOF
 }
+# Leading --config <file> (documented prefix form) is scanned before
+# dispatch and passed through to sabo.py for runner subcommands.
+CONFIG_FILE=""
+while [ "$#" -gt 0 ] && [ "$1" = "--config" ]; do
+  [ "$#" -ge 2 ] || { echo "sabo: --config requires a value" >&2; usage >&2; exit 2; }
+  CONFIG_FILE="$2"; shift 2
+done
 [ "$#" -eq 0 ] && { usage >&2; exit 2; }
 SUBCOMMAND="$1"; shift
 case "$SUBCOMMAND" in
@@ -43,6 +50,11 @@ case "$SUBCOMMAND" in
     version="${version#"${version%%[![:space:]]*}"}"; version="${version%"${version##*[![:space:]]}"}"
     printf '%s\n' "$version" ;;
   doctor) exec "$SCRIPT_DIR/doctor.sh" "$@" ;;
-  init|add|run|status|log|retry|worker) exec python3 "$SCRIPT_DIR/sabo.py" "$SUBCOMMAND" "$@" ;;
+  init|add|run|status|log|retry|worker)
+    if [ -n "$CONFIG_FILE" ]; then
+      exec python3 "$SCRIPT_DIR/sabo.py" --config "$CONFIG_FILE" "$SUBCOMMAND" "$@"
+    else
+      exec python3 "$SCRIPT_DIR/sabo.py" "$SUBCOMMAND" "$@"
+    fi ;;
   *) echo "sabo: unknown subcommand: $SUBCOMMAND" >&2; usage >&2; exit 2 ;;
 esac

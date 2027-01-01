@@ -37,7 +37,7 @@
 
 **Reviewer diversity (`DECISIONS/ADR-005-reviewer-diversity.md`)**: reviewer must come from different model family than builder. Skip fallback rung matching builder's family. Review executor uses read-only `plan` agent: comments, never edits.
 
-**Lane files**: each opencode row maps to `opencode/models/<lane>.json` (default) and `<lane>-fallback.json` (fallback 1). Lane file declares `agent`, `model`, `variant`. `scripts/check-model-routing.sh` fails if table and lane files disagree.
+**Lane files**: each opencode row maps to `opencode/models/<lane>.json` (default) and `<lane>-fallback.json` (fallback 1). Lane file declares `agent`, `model`, `variant`. `scripts/check-model-routing.sh` fails if table and lane files disagree. Runner lanes come from per-workspace `sabo.toml` `[lanes]` (`build`/`review`/`build_fallback`); the checker mirrors them against these lane files — present non-empty toml models must match, missing toml/lanes WARN only.
 
 ## Verified-minimal profile
 
