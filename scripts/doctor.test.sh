@@ -542,6 +542,93 @@ run_doctor "$BIN_OK" "$FIX"
 eq "oc-pinmismatch-exit" "$rc" "1"
 if grep -qE '^FAIL[[:space:]]+harness-pin-opencode' "$TMP/out" && grep -qF "HARNESS_OPENCODE_PIN" "$TMP/out" && grep -qE '^PASS[[:space:]]+harness-opencode-standalone' "$TMP/out"; then ok "oc-pinmismatch-fail-names-pin"; else bad "oc-pinmismatch-fail-names-pin"; cat "$TMP/out"; fi
 
+# 47. Skill-index drift (PR-4): a generated local-skill fixture PASSes;
+# corrupting the SKILL_DIRECTORY.md description FAILs skill-index naming
+# the skill and exits 1; restoring the description PASSes again. The
+# generator runs under the restricted shim PATH in this case.
+FIX="$TMP/fix-skill-index"; make_fixture "$FIX" match
+mkdir -p "$FIX/.agents/skills/demo-skill"
+cp "$HERE/generate-skill-index.sh" "$FIX/scripts/generate-skill-index.sh"
+chmod +x "$FIX/scripts/generate-skill-index.sh"
+cat >"$FIX/.agents/skills/demo-skill/SKILL.md" <<'EOF'
+---
+name: demo-skill
+description: >
+  Demo skill for index tests. Use when a demo trigger arrives.
+---
+
+# Demo
+EOF
+cat >"$FIX/.agents/SKILL_DIRECTORY.md" <<'EOF'
+# Directory
+
+| Origin | Skill | Description | Locator |
+| --- | --- | --- | --- |
+| local | demo-skill | WRONG DESCRIPTION | .agents/skills/demo-skill |
+| https://example.invalid/curated | curated-only | Curated description stays | https://example.invalid/curated-only |
+EOF
+cat >"$FIX/.agents/SKILL_SOURCES.md" <<'EOF'
+# Sources
+
+## Trigger registry
+
+| Skill | Trigger | Signal |
+|---|---|---|
+| demo-skill | task | WRONG SIGNAL |
+EOF
+rc=0
+PATH="$BIN_OK" "$REAL_BASH" "$FIX/scripts/generate-skill-index.sh" --root "$FIX" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "skill-gen-exit" "$rc" "0"
+has "skill-gen-description" "$FIX/.agents/SKILL_DIRECTORY.md" "Demo skill for index tests"
+has "skill-gen-signal" "$FIX/.agents/SKILL_SOURCES.md" "a demo trigger arrives"
+has "skill-gen-curated-untouched" "$FIX/.agents/SKILL_DIRECTORY.md" "Curated description stays"
+run_doctor "$BIN_OK" "$FIX"
+eq "skill-index-clean-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+skill-index' "$TMP/out"; then ok "skill-index-clean-pass"; else bad "skill-index-clean-pass"; cat "$TMP/out"; fi
+cp "$FIX/.agents/SKILL_DIRECTORY.md" "$TMP/skill-dir-backup"
+sed -i 's/Demo skill for index tests/CORRUPTED DESCRIPTION/' "$FIX/.agents/SKILL_DIRECTORY.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "skill-index-drift-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+skill-index' "$TMP/out"; then ok "skill-index-drift-fail"; else bad "skill-index-drift-fail"; cat "$TMP/out"; fi
+has "skill-index-drift-names-skill" "$TMP/out" "demo-skill"
+cp "$TMP/skill-dir-backup" "$FIX/.agents/SKILL_DIRECTORY.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "skill-index-restored-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+skill-index' "$TMP/out"; then ok "skill-index-restored-pass"; else bad "skill-index-restored-pass"; cat "$TMP/out"; fi
+# Missing trigger-registry row also counts as drift (ideas-intake-style):
+# deleting the demo-skill registry row FAILs naming it; restoring PASSes.
+cp "$FIX/.agents/SKILL_SOURCES.md" "$TMP/skill-src-backup"
+sed -i '/demo-skill/d' "$FIX/.agents/SKILL_SOURCES.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "skill-index-missing-row-exit" "$rc" "1"
+if grep -qE '^FAIL[[:space:]]+skill-index' "$TMP/out"; then ok "skill-index-missing-row-fail"; else bad "skill-index-missing-row-fail"; cat "$TMP/out"; fi
+has "skill-index-missing-row-names-skill" "$TMP/out" "demo-skill"
+cp "$TMP/skill-src-backup" "$FIX/.agents/SKILL_SOURCES.md"
+run_doctor "$BIN_OK" "$FIX"
+eq "skill-index-row-restored-exit" "$rc" "0"
+if grep -qE '^PASS[[:space:]]+skill-index' "$TMP/out"; then ok "skill-index-row-restored-pass"; else bad "skill-index-row-restored-pass"; cat "$TMP/out"; fi
+
+# 48. Generator idempotence (PR-4): in the temp fixture copy above,
+# running the generator twice more yields no diff to either index.
+cp "$FIX/.agents/SKILL_DIRECTORY.md" "$TMP/skill-dir-snap"
+cp "$FIX/.agents/SKILL_SOURCES.md" "$TMP/skill-src-snap"
+rc=0
+PATH="$BIN_OK" "$REAL_BASH" "$FIX/scripts/generate-skill-index.sh" --root "$FIX" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "skill-gen-rerun1-exit" "$rc" "0"
+rc=0
+PATH="$BIN_OK" "$REAL_BASH" "$FIX/scripts/generate-skill-index.sh" --root "$FIX" \
+  >"$TMP/out" 2>"$TMP/err" || rc=$?
+eq "skill-gen-rerun2-exit" "$rc" "0"
+if cmp -s "$TMP/skill-dir-snap" "$FIX/.agents/SKILL_DIRECTORY.md" \
+   && cmp -s "$TMP/skill-src-snap" "$FIX/.agents/SKILL_SOURCES.md"; then
+  ok "skill-gen-idempotent"
+else
+  bad "skill-gen-idempotent"
+fi
+has "skill-gen-idempotent-curated" "$FIX/.agents/SKILL_DIRECTORY.md" "Curated description stays"
+
 echo "---"
 echo "passed: $PASS, failed: $FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

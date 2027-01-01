@@ -15,7 +15,6 @@ Every skill under `.agents/skills/` has a row here: upstream repo + pulled commi
 | ponytail-review | `.agents/skills/ponytail-review` | https://github.com/DietrichGebert/ponytail | `skills/ponytail-review/` | `c01848810e995f356b91dfcf5d1d24fa8c5dda67` | MIT (upstream `/LICENSE` Copyright (c) 2026 DietrichGebert, re-verified at HEAD 2026-12-27; no license copy vendored locally) | Locally adapted (`8e70dad` lineage: `Scope:` lead-in, `Out of scope`/`Regressions` groups, `Scope:` verdict kept); S12 2026-12-27 applied non-conflicting upstream HEAD change only (limits-probing sentence in Bug item); conflicting upstream removals of local adaptations not taken. Imported in `032b3a0` |
 | continuous-improvement | `.agents/skills/continuous-improvement` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `032b3a0`; `local` row in `.agents/SKILL_DIRECTORY.md`; edited locally since (e.g. `4e94fa3`) |
 | ideas-intake | `.agents/skills/ideas-intake` | local | — | — | local (project AGPL) | Local clean-room rewrite 2026-12-27 (audit-p0 L2) from the behavior of the `adc7970` port (Freddo-Espresso-Buddy/freb-workspace-orchestrator PR #108, ported 2026-12-25 in `6c2bc7f`; no upstream LICENSE found at HEAD `72e8ceb` checked 2026-12-27, so no upstream text retained beyond functional formats); behavior preserved, expression replaced; see ADR-013 addendum 2026-12-27 |
-| ideas-intake | task, path | Files dropped/edited in `IDEAS/raw/`; index/refresh IDEAS; ask what to work on next |
 | executor-dispatch | `.agents/skills/executor-dispatch` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `032b3a0`; `local` row in `.agents/SKILL_DIRECTORY.md` |
 | project-agent-skills-onboard | `.agents/skills/project-agent-skills-onboard` | local | `—` | `—` | MIT (`SKILL.md` frontmatter `license: MIT`, author manual; no separate LICENSE file) | Local-origin: added in `032b3a0`; `local` in both skill directories (`~/.agents` locator `~/.agents/skills/project-agent-skills-onboard`, content retained here) |
 | project-lifecycle | `.agents/skills/project-lifecycle` | local | `—` | `—` | unverified (no per-skill LICENSE/frontmatter license; repo `LICENSE` governs this repo) | Local-origin: added in `8469e3dc62e16a40b9a275f53ae0f48aa16afd47` (2026-12-16) with ADR-010/011 as stated source; `local` row in `.agents/SKILL_DIRECTORY.md` |
@@ -51,19 +50,20 @@ Match model-side v1: no runtime matcher/loader; model apply table vs each skill 
 
 | Skill | Trigger | Signal |
 |---|---|---|
-| caveman | keyword | `/caveman`, "caveman mode", "be brief", "less tokens"; stay on until "stop caveman" or "normal mode" |
-| continuous-improvement | task | End work session, weekly, on demand |
-| executor-dispatch | task | Accepted brief ready: enqueue, brief, launch executor |
-| frontend-design | task | Build new UI or reshape existing UI; visual design, typography choices |
-| grill-me | keyword | Explicit `/grill-me` only (`disable-model-invocation: true`); sharpen plan/design |
-| grilling | keyword | Any "grill" trigger phrase; user wants thinking stress-tested |
-| i18n-localization | task | Add UI text, add/ship language, review translation files |
-| ponytail | task, keyword | Any coding task; "ponytail", "be lazy", "simplest solution", "yagni", over-engineering/bloat complaints |
-| ponytail-review | keyword | "review this", "code review", "review the last commit", "review my PR", "is this over-engineered", `/ponytail-review` |
-| project-agent-skills-onboard | task | Materialize chosen skills into target project (pairs with project-skill-picker) |
-| project-lifecycle | task | Website fork work: stage gates, fork init, design/build/test roles |
-| project-skill-picker | task | Pick skills for new project from home lite index |
-| qa-only | keyword | "qa report only", "test but do not fix" |
-| task-intake | task | Any intake trigger arrive: human request, enabled check, CI event, in-flight follow-up |
-| webapp-testing | task | Add/run Playwright e2e coverage for site forks (journeys, forms, language switching, SEO) |
-| workspace-setup | keyword | "set up workspace", "run setup", "initialize workspace", `/workspace-setup` |
+| caveman | keyword | /caveman, "caveman mode", "talk like caveman", "be brief", "less tokens" |
+| continuous-improvement | task | the end of a work session, weekly, or on demand |
+| executor-dispatch | task | an accepted brief is ready for work |
+| frontend-design | task | building new UI or reshaping an existing one |
+| grill-me | keyword | A relentless interview to sharpen a plan or design |
+| grilling | keyword | the user wants to stress-test their thinking, or uses any 'grill' trigger phrases |
+| i18n-localization | task | adding UI text, adding or shipping a language, reviewing translation files, or building i18n into an app |
+| ideas-intake | task, path | files appear or change under IDEAS/raw/, when the owner wants IDEAS indexed, refreshed, or otherwise brought up to date, or when they ask what to work on next — backlog picks, roadmap items, next-step suggestions |
+| ponytail | task, keyword | any coding task (writing, fixing, refactoring, reviewing, choosing dependencies) and when the user says "ponytail", "be lazy", "simplest solution", "yagni", or complains about over-engineering or bloat |
+| ponytail-review | keyword | "review this", "code review", "review the last commit", "review my PR", "is this over-engineered", /ponytail-review |
+| project-agent-skills-onboard | task | Materialize chosen skills into a target project: pull remote skills from their index locators at latest default-branch HEAD and copy locally-owned skills into the project .agents root, generate AGENTS.md with a managed skills section, write the project SKILL_DIRECTORY.md and .agents/SKILL_SOURCES.md provenance, scaffold CONTEXT/HANDOFF stubs, then run an inline redundancy cleanup pass |
+| project-lifecycle | task | website forks |
+| project-skill-picker | task | Pick skills for a new project from the home lite index descriptions, grouped as a flow |
+| qa-only | keyword | qa report only or test but do not fix |
+| task-intake | task | any trigger arrives (human request, enabled check, CI event, or in-flight follow-up) |
+| webapp-testing | task | adding or running e2e coverage for critical journeys forms language switching and SEO assertions |
+| workspace-setup | keyword | setting up this workspace for a platform for the first time, adding/removing platform repositories, or reconfiguring harnesses and models |

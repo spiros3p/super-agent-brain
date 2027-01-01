@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Operator readiness check: verifies local harness binaries, git identity,
-# workspace.conf, lane model files, core script executable bits, harness
+# workspace.conf, lane model files, core script executable bits, skill-index
+# drift (generate-skill-index.sh --check), harness
 # version pins (HARNESS_DSH_PIN / HARNESS_OPENCODE_PIN in workspace.conf),
 # and unfilled template markers in root brain docs
 # (placeholders: instantiated workspace FAILs, template clone WARNs;
@@ -263,6 +264,35 @@ for s in run-tests.sh doctor.sh sabo check-brief-secrets.sh quota-meter.sh secre
     add_check FAIL "exec-scripts/$s" "missing: scripts/$s"
   fi
 done
+
+# --- Skill-index drift: local rows of .agents/SKILL_DIRECTORY.md and the
+# SKILL_SOURCES.md Trigger registry must equal generate-skill-index.sh
+# output (--check; missing rows count as drift). Remote/curated rows are
+# not compared (the generator leaves them untouched). No .agents/skills
+# dir at all (minimal fixture root) -> WARN skip; present but generator
+# or indexes missing/malformed -> FAIL. ---
+skill_gen="$ROOT/scripts/generate-skill-index.sh"
+if [ ! -f "$skill_gen" ]; then
+  skill_gen="$SCRIPT_DIR/generate-skill-index.sh"
+fi
+if [ ! -d "$ROOT/.agents/skills" ]; then
+  add_check WARN "skill-index" "skipped: no .agents/skills directory (minimal root)"
+elif [ ! -f "$skill_gen" ]; then
+  add_check FAIL "skill-index" "missing: scripts/generate-skill-index.sh"
+else
+  skill_rc=0
+  skill_out="$(bash "$skill_gen" --root "$ROOT" --check 2>&1)" || skill_rc=$?
+  skill_detail="${skill_out//$'\n'/; }"
+  if [ "$skill_rc" -eq 0 ]; then
+    add_check PASS "skill-index" "local skill rows match generator (SKILL_DIRECTORY.md + SKILL_SOURCES.md trigger registry)"
+  elif [ "$skill_rc" -eq 1 ]; then
+    add_check FAIL "skill-index" "drift (${skill_detail}); run bash scripts/generate-skill-index.sh"
+  else
+    add_check FAIL "skill-index" "generator failed (exit $skill_rc): ${skill_detail}; run bash scripts/generate-skill-index.sh"
+  fi
+  unset skill_rc skill_out skill_detail
+fi
+unset skill_gen
 
 # --- Routing parity delegated (not duplicated here). ---
 add_check WARN "routing-parity" "delegated: run scripts/check-model-routing.sh"
