@@ -15,7 +15,7 @@ Follow script phase by phase.
 
 1. **Workspace slug**:
    - Propose kebab-case `WORKSPACE_SLUG` from workspace directory name or platform name (e.g. `my-platform`).
-   - Slug namespaces local credentials (`~/.config/<workspace-slug>/`) and digest state (`~/.local/state/<workspace-slug>/`) via `# WORKSPACE_SLUG=<slug>` at top of `scripts/workspace.conf`.
+   - Slug namespaces local credentials (`~/.config/<workspace-slug>/`) via `# WORKSPACE_SLUG=<slug>` at top of `scripts/workspace.conf`.
 2. **Instruct the user to move their platform repositories into this workspace**:
    - Tell user:
      > *"Please move (or copy) all repositories associated with your platform into the root of this workspace directory (`$PWD`), or paste their git remote URLs if you want me to clone them via `scripts/bootstrap.sh`. Let me know once they are in place."*

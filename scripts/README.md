@@ -18,7 +18,6 @@
 | `tickets-remind.sh` / `tickets_remind.py` | Send one 24h reminder open tickets, mark 72h `stale`; failed unsent/resend + reminder sends counted by class (same summary line), exit 1 iff any failed (audit-p0 B4) |
 | `../pyproject.toml` | Root tool-only Python config: ruff (`line-length=120`, lint `select=["E","F"]`, baseline-minimal) + pytest `testpaths=["scripts/tests"]`; no `[build-system]`/`[project]` (scripts are loose modules) |
 | `tests/test_ticket_lib.py` | Offline pytest suite: `load_env` parity vs shared `env-fixtures/` (substitution/backtick/bad-key rejection, duplicate last-wins, quote strip), reminder pure helpers (`parse_opened`/`envelope_for`), send-failure classification/counting + nonzero exits (stubbed send, no network); `tests/conftest.py` puts `scripts/` on `sys.path` |
-| `tickets-remind.test.sh` | Offline tests for `tickets_remind.py` (unsent→open, idempotent 24h reminder, 72h stale, answered/closed untouched; stubbed send) |
 | `autoclose-info-tickets.py` | Auto-close stale `INFO` tickets older 72h (dry-run default; `--apply` closes) |
 | `doctor.sh` | Operator readiness check (binaries, git identity, `workspace.conf`, lane files, exec bits of kept scripts, harness pins, placeholders, secret-registry mode, optional `--network` via executor-preflight; ruleset check WARN-informational since wave-3); exit 0/1/2 |
 | `doctor.test.sh` | Offline tests for `doctor.sh` (PATH-shim binaries, fixture conf/pins, `--json` parse, missing binary/conf failures) |

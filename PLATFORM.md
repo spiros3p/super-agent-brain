@@ -37,7 +37,7 @@
 ### Conventions
 
 - **Polyrepo in one workspace**: each service is plain git clone inside workspace root (never git submodules; never subtrees), listed in `.gitignore` and `scripts/workspace.conf`.
-- **Zero worktrees**: one main checkout per repo, one active task per repo. Branch `opencode/<ticket>` from latest default branch; safe-attach (never `-B`). Keep branch after merge. See `OPERATIONS.md` §Deploy rules.
+- **Zero worktrees**: one main checkout per repo, one active task per repo. Branch `opencode/<ticket>` from latest default branch; safe-attach (never `-B`). Keep the branch until merge, then prune per RB-007 (`OPERATIONS.md` §Zero worktrees). See `OPERATIONS.md` §Deploy rules.
 - **Autonomy**: dev deploy is `L2-dev` for dev-capable repos; production is owner-only. See `AUTONOMY.md` and `OPERATIONS.md` §Deploy rules.
 
 ## Current state and orchestration topology

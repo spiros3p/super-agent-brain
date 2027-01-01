@@ -2,7 +2,7 @@
 
 **Status**: superseded by ADR-014
 **Date**: 2026-12-27
-**Related**: IDEA-028, `LICENSE`, `IDEAS/raw/2026-12-24-dh-super-agent-brain-productization.md §3.2`
+**Related**: IDEA-028, `LICENSE`, `IDEAS/raw/2026-12-24-dh-super-agent-brain-productization.md §3.2` (raw removed in v1 step 1, see tag v0.9.0)
 
 **Context**: IDEA-028 open: dh plan §3.2 recommends Apache-2.0 or clean MIT for Community (commercial restrictions only in hosted/enterprise layers), noting MITNC-1.0 (owner decision 2026-12-24, PR #30) creates enterprise legal-review friction. Market survey (`IDEAS/raw/2026-12-25-dsh-market-analogues-super-agent-brain-repo.md §1.2, §7`) reinforces Apache-2.0 Community norm. Explicit owner re-decision required — not silent adoption either way.
 

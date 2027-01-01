@@ -11,7 +11,7 @@ Source of truth for the standing orchestrator (default: `dsh`) and all dispatche
 - **No autonomous production deploy or merge**: a production PR is allowed only after an explicit owner request in the main agent chat; the owner merges. Prod deploy runs only from a merged PR (`assert-merged-pr`).
 - **Dev deploy is `L2-dev` (`AUTONOMY.md`)**: merge a feature PR to `dev` in a dev-capable repo only after all pre-merge gates pass.
 - **One-way notifications**: outbound notification channels (e.g. Telegram) inform the owner. The owner replies in the main orchestrator chat with `<repo>#<YYYYMMDDHHMM> <answer>`. Outbound channels never authorize work.
-- **Zero worktrees**: executors run in the repo main checkout. One active task per repo, queued in the runner state DB (`.sabo/state.db`). Branch `opencode/<ticket>`; keep the branch; return to base at the end.
+- **Zero worktrees**: executors run in the repo main checkout. One active task per repo, queued in the runner state DB (`.sabo/state.db`). Branch `opencode/<ticket>`; keep the branch until merge, then prune per RB-007; return to base at the end.
 - **Business invariants**: enforce all domain invariants listed in `BUSINESS.md`.
 
 ## ALIGNMENT GOVERNANCE
@@ -23,4 +23,4 @@ Children: [FILL: populated during `SETUP.md` from `PLATFORM.md` §Service index 
 
 ## RUNTIME
 
-Runs locally or on an always-on VPS. Scheduled checks run via system cron (daily digest 09:00, weekly digest Monday 09:00, ticket reminders 09:05 and 21:05 in your configured timezone). The digest runs in a headless read-only orchestrator session (`scripts/digest.sh`). Git is the persistence layer: end every work session by committing and pushing feature branches. `TICKETS.json` is gitignored operational state; do not commit it.
+Runs locally or on an always-on VPS. Task work runs via the sabo runner (`sabo worker` foreground loop or container entrypoint; no cron pump or digest since wave-3). Runner state is `.sabo/state.db`. Git is the persistence layer: end every work session by committing and pushing feature branches. `TICKETS.json` is gitignored operational state; do not commit it.
