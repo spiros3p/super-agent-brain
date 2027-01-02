@@ -8,6 +8,7 @@ may write files, commit, choose rc/stderr, or (review steps) emit a
 SABO_RESULT verdict. Every invocation is logged to invocations.jsonl.
 """
 
+import errno
 import importlib.util
 import json
 import os
@@ -455,23 +456,31 @@ def test_verify_fail_repair_pass_same_session(fx):
 
 
 def test_verify_absent_unverified_not_done(fx):
-    work, _bare = fx.make_repo(origin=True)
+    """R3/D1 (C9): no verify cmd still delivers — committed, pushed,
+    reviewed, PR'd; terminal unverified verify=none, never done, no stash."""
+    work, bare = fx.make_repo(origin=True)
     fx.add_repo(work, verify=None)  # no package.json/Makefile -> detect empty
-    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
     tid = fx.enqueue("no verify repo")
     fx.worker()
     row = fx.task_row(tid)
-    assert row["state"] == "unverified"
-    assert "verify=none" in fx.status(tid)
-    assert row["pushed_sha"] == "" and row["pr_url"] == ""
-    # nothing committed: ticket branch sits at the base tip
-    assert git(work, "rev-parse", f"opencode/{tid}") == git(work, "rev-parse", "main")
-    # MUST 2: dirty work stashed, checkout restored clean on base...
+    assert row["state"] == "unverified" and row["state"] != "done"
+    assert row["verify"] == "none" and "verify=none" in fx.status(tid)
+    assert row["pushed_sha"] and row["pushed_sha"] != git(bare, "rev-parse", "main")
+    assert row["pushed_sha"] == git(bare, "rev-parse", f"refs/heads/opencode/{tid}")
+    assert row["pr_url"] == "https://example.invalid/pull/42"
+    assert git(bare, "show", f"opencode/{tid}:hello.txt") == "good"
+    gh_bodies = [" ".join(inv["argv"]) for inv in fx.gh_invocations()]
+    assert gh_bodies and all("verify=none" in b for b in gh_bodies)
+    assert all("verify=pass" not in b for b in gh_bodies)
     ev = fx.finalize_evidence(tid)
-    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    assert not ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
     assert git(work, "branch", "--show-current") == "main"
     assert git(work, "status", "--porcelain") == ""
-    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    assert f"sabo-runner-{tid}" not in git(work, "stash", "list")
     # ...so the NEXT task in the same repo runs unblocked
     fx.add_repo(work)  # now register a verify cmd for the follow-up task
     fx.plan([
@@ -546,6 +555,49 @@ def test_local_only_repo(fx):
         "SELECT evidence_json FROM runs WHERE task_id = ?", (tid,)).fetchall()]
     conn.close()
     assert any('"local_only": 1' in e for e in evs)
+
+
+def test_local_only_no_verify_ends_unverified(fx):
+    """R3/D1: local-only + verify=none -> local commit kept, pushed_sha is
+    the local head, pr empty, terminal unverified (not done)."""
+    work, _bare = fx.make_repo(origin=False)
+    fx.add_repo(work, verify="")
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("local only no verify")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified" and row["state"] != "done"
+    assert row["verify"] == "none" and "verify=none" in fx.status(tid)
+    assert row["pushed_sha"] == git(work, "rev-parse", f"opencode/{tid}")
+    assert row["pr_url"] == "" and "pr=-" in fx.status(tid)
+    assert fx.gh_invocations() == []
+    assert git(work, "show", f"opencode/{tid}:hello.txt") == "good"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_verify_none_review_repair_passes_through(fx):
+    """R3/D1 guard: a review-repair round treats verify=none as
+    pass-through, not failure; delivery ends unverified with PR."""
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work, verify="")
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: add fix.txt\n"},
+        {"expect": "build", "files": {"fix.txt": "fixed"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("repair without verify")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified" and row["verify"] == "none" and row["review"] == "approved"
+    assert row["pr_url"] == "https://example.invalid/pull/42"
+    assert git(bare, "show", f"opencode/{tid}:fix.txt") == "fixed"
+    gh_bodies = [" ".join(inv["argv"]) for inv in fx.gh_invocations()]
+    assert gh_bodies and all("verify=none" in b for b in gh_bodies)
 
 
 def test_reclone_resume_origin_branch(fx):
@@ -771,6 +823,7 @@ def test_lane_env_hardening(fx):
     cfg = reviews[0]["opencode_config"]
     assert '"webfetch":"deny"' in cfg and '"websearch":"deny"' in cfg
     assert '"shell":"deny"' in cfg and '"*.env.example":"allow"' in cfg
+    assert '"*.env.sample":"allow"' in cfg and '"*.env.template":"allow"' in cfg
 
 
 def test_symlink_lock_identity(fx):
@@ -947,19 +1000,70 @@ def test_scanner_env_example_allowed_junk_patched(fx):
 
 
 def test_scanner_secret_path_quarantine(fx):
-    """SHOULD 5 + MUST 2 quarantine: a .env secret path is refused at
-    commit; cleanup scans, quarantines in place (no stash of secrets)."""
+    """R3/D2 (C10): a .env secret path is refused at commit; finalize moves
+    it FIRST to runs/<id>/quarantine/ (dir 0700, file 0600), scans+stashes
+    the remaining work, restores base clean; next task runs unblocked."""
     work, _bare = fx.make_repo(origin=True)
     fx.add_repo(work)
-    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "hello.txt": "good"}}])
+    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "sub/.env": "k2=v2\n", "hello.txt": "good"}}])
     tid = fx.enqueue("secret path", no_review=True)
     fx.worker()
     row = fx.task_row(tid)
     assert row["state"] == "failed"
+    qdir = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine"
+    qfile = qdir / ".env"
+    assert qfile.read_text() == "k=v\n"
+    assert (qdir / "sub" / ".env").read_text() == "k2=v2\n"
+    assert qdir.stat().st_mode & 0o777 == 0o700
+    assert qfile.stat().st_mode & 0o777 == 0o600
+    assert not (work / ".env").exists()
     ev = fx.finalize_evidence(tid)
-    assert ev.get("quarantine") and not ev.get("stash_ref")
-    assert git(work, "branch", "--show-current") == f"opencode/{tid}"
-    assert ".env" in git(work, "status", "--porcelain")
+    assert ev.get("quarantine") and sorted(ev.get("quarantined") or []) == [".env", "sub/.env"]
+    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after quarantine", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_env_template_allowed_e2e(fx):
+    """R3/C11: .env.template allowed like .example/.sample end-to-end."""
+    mod = load_sabo_module()
+    assert not mod.secret_name_match(".env.template")
+    assert not mod.secret_name_match(".env.example") and not mod.secret_name_match(".env.sample")
+    assert mod.secret_name_match(".env") and mod.secret_name_match(".env.local")
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {".env.template": "EXAMPLE=placeholder\n", "hello.txt": "good"}}])
+    tid = fx.enqueue("env template ok", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    assert git(bare, "show", f"opencode/{tid}:.env.template") == "EXAMPLE=placeholder"
+    assert not (fx.ws / ".sabo" / "runs" / str(tid) / "quarantine").exists()
+
+
+def test_quarantine_exdev_fallback_keeps_content_mode_removes_source(tmp_path, monkeypatch):
+    """R3/D2: EXDEV on the same-fs rename falls back to copy+verify+shred:
+    content kept, quarantined file 0600, source removed."""
+    mod = load_sabo_module()
+    src = tmp_path / "checkout"
+    src.mkdir()
+    secret = src / ".env"
+    secret.write_text("k=v-secret\n")
+    secret.chmod(0o644)
+    dst = tmp_path / "state" / "quarantine" / ".env"
+
+    def boom(_a, _b):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    monkeypatch.setattr(os, "replace", boom)
+    mod._qmove(secret, dst)
+    assert dst.read_text() == "k=v-secret\n"
+    assert dst.stat().st_mode & 0o777 == 0o600
+    assert not secret.exists()
 
 
 def test_bad_run_timeout_fails_clean_no_spin(fx):
@@ -1625,6 +1729,54 @@ def test_sigkill_mid_build_orphan_killed_stash_preserved_retry_clean(fx):
         fx.sabo("retry", tid, "finish it")
         fx.worker()
         assert fx.task_row(tid)["state"] == "done"
+    finally:
+        _stop_worker(proc, sig=9)
+        if stub_pid and _pid_alive(stub_pid):
+            os.kill(stub_pid, 9)
+
+
+def test_sigkill_recovery_quarantines_secret_and_stashes_orphan(fx):
+    """R3: SIGKILL orphan dirty edits go through the SAME preserve helper:
+    secret-named file quarantined (0700/0600), other work stashed, clean."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 60,
+              "files": {".env": "k=v\n", "partial.txt": "partial work"}}])
+    tid = fx.enqueue("kill me with secret", no_review=True)
+    proc = _start_worker(fx)
+    stub_pid = None
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not fx.started():
+            time.sleep(0.1)
+        assert fx.started(), "stub build never started"
+        stub_pid = fx.started()[0]["pid"]
+        deadline = time.time() + 10
+        while time.time() < deadline and not ((work / "partial.txt").exists() and (work / ".env").exists()):
+            time.sleep(0.1)
+        assert (work / "partial.txt").exists() and (work / ".env").exists()
+        proc.kill()  # SIGKILL: finalize never runs
+        proc.wait(timeout=10)
+        assert _pid_alive(stub_pid), "orphan should survive the worker SIGKILL"
+        fx.worker()  # recovery pass via shared preserve_dirty helper
+        assert _wait_dead(stub_pid), "tagged orphan was not killed by recovery"
+        row = fx.task_row(tid)
+        assert row["state"] == "interrupted"
+        qdir = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine"
+        qfile = qdir / ".env"
+        assert qfile.read_text() == "k=v\n"
+        assert qdir.stat().st_mode & 0o777 == 0o700
+        assert qfile.stat().st_mode & 0o777 == 0o600
+        assert not (work / ".env").exists()
+        assert git(work, "status", "--porcelain") == ""
+        assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+        conn = fx.db()
+        ev = json.loads(conn.execute(
+            "SELECT evidence_json FROM runs WHERE task_id=? AND lane='build' ORDER BY id LIMIT 1",
+            (tid,)).fetchone()[0])
+        conn.close()
+        assert ev.get("run_tag") and ev.get("interrupted") is True
+        assert ev.get("stash_ref") and ev.get("quarantined") == [".env"]
     finally:
         _stop_worker(proc, sig=9)
         if stub_pid and _pid_alive(stub_pid):

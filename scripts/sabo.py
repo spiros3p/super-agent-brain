@@ -3,9 +3,10 @@
 CLI: init/add/run/status/log/retry/worker. No env seams (F23) except gh-agent.env load.
 Verdict = last non-empty line (padding-strict); diffs from merge-base; finalize cleanup all paths.
 States queued->running->verifying->pushing->reviewing->pushing->done; terminal failed/unverified/pushed_no_pr/interrupted.
-Local-only repos end done+local_only=1 (PF5), the only done-without-PR path.
+Local-only verify=pass ends done+local_only=1 (PF5), the only done-without-PR path; verify=none ends unverified (D1).
 """
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -35,7 +36,7 @@ JUNK_SEGMENTS = {"node_modules", "__pycache__", ".ds_store"}
 DIFF_CAP_BYTES = 61440
 UNTRACKED_CAP_BYTES = 1048576  # per-file untracked hash cap; size suffix catches appends past cap
 REVIEW_CFG = ('{"agent":{"plan":{"permission":{"*":"deny","read":{"*":"allow","*.env":"deny",'
-              '"*.env.*":"deny","*.env.example":"allow"},"glob":"allow","grep":"deny","skill":"allow",'
+              '"*.env.*":"deny","*.env.example":"allow","*.env.sample":"allow","*.env.template":"allow"},"glob":"allow","grep":"deny","skill":"allow",'
               '"question":"allow","webfetch":"deny","websearch":"deny","shell":"deny","edit":"deny"}}}}')
 _STOP = threading.Event()  # SIGINT/SIGTERM stop flag (spawn slices + poll loop)
 _ACTIVE_PROCS = {}
@@ -403,7 +404,7 @@ def secret_name_match(path):
         if s == "id_rsa.pub":
             continue
         if s == ".env" or s.startswith(".env."):
-            if s.endswith(".example") or s.endswith(".sample"):
+            if s.endswith((".example", ".sample", ".template")):
                 continue
             return True
         if s.endswith(".pem") or s.endswith(".key") or s.startswith("id_rsa"):
@@ -688,7 +689,7 @@ def recover_interrupted(conn, cfg=None, config_path=None):
             try:
                 ex = Executor(cfg, config_path, conn, dict(row))
                 if effective_dirty(ex.repo, ex.is_platform).strip(): ex._preserve_dirty(ev)
-            except Exception: pass  # preserve best-effort here (shared helper lands R3); still mark interrupted
+            except Exception: pass  # preserve best-effort here via shared preserve_dirty; still mark interrupted
         if not cas(conn, row["id"], ACTIVE_STATES, "interrupted", pid=None, pid_start=None): continue
         for run in open_runs:
             run_ev = {**json.loads(run["evidence_json"] or "{}"), **ev, "interrupted": True}
@@ -698,7 +699,74 @@ def gh_pr_list_url(cfg, repo, branch):
     timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); res = run_cmd([(cfg.get("lanes") or {}).get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
     if res.returncode == 124: raise Fail(f"gh pr list timed out after {timeout}s")
     m = re.search(r"https?://[^\s\"',}\]]+", res.stdout or "") if res.returncode == 0 else None; return m.group(0) if m else ""
-
+def _dirty_entries(repo):
+    res = git(repo, "status", "--porcelain", "-z", "--untracked-files=all"); toks, out, i = (res.stdout.split("\0") if res.returncode == 0 else []), [], 0
+    while i < len(toks):
+        entry = toks[i]; i += 1
+        if len(entry) < 4: continue
+        xy, path = entry[:2], entry[3:]
+        if xy[0] in "RC" and i < len(toks): i += 1  # rename/copy orig token, ungated
+        out.append((xy, path))
+    return out
+def _shred(path):
+    try:
+        size, done = path.stat().st_size, 0
+        with path.open("r+b") as fh:
+            while done < size:
+                n = fh.write(b"\0" * min(65536, size - done)); done += n or 65536
+            fh.flush(); os.fsync(fh.fileno())
+    except OSError: pass
+def _qmove(src, dst):  # D2: same-fs rename; EXDEV copy(0600)+verify+shred source
+    dst.parent.mkdir(parents=True, exist_ok=True); os.chmod(dst.parent, 0o700)
+    try: os.replace(src, dst)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV: raise
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, dst)
+            for p in src.rglob("*"):
+                if p.is_file() and not p.is_symlink():
+                    if (dst / p.relative_to(src)).stat().st_size != p.stat().st_size: raise Fail(f"quarantine copy verify failed for {src}")
+                    _shred(p)
+            shutil.rmtree(src)
+        elif src.is_symlink(): dst.symlink_to(os.readlink(src)); src.unlink()
+        else:
+            with src.open("rb") as fi, os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fo: shutil.copyfileobj(fi, fo)
+            if dst.stat().st_size != src.stat().st_size:
+                dst.unlink(missing_ok=True); raise Fail(f"quarantine copy verify failed for {src}")
+            _shred(src); src.unlink()
+    if dst.is_dir() and not dst.is_symlink():
+        os.chmod(dst, 0o700)
+        for p in dst.rglob("*"):
+            if not p.is_symlink(): os.chmod(p, 0o700 if p.is_dir() else 0o600)
+    elif dst.is_file() and not dst.is_symlink(): os.chmod(dst, 0o600)
+def preserve_dirty(cfg, repo, state_dir, ticket, branch, is_platform, ev):  # shared finalize+recovery (D2)
+    repo, excl = Path(repo), ([":!ATTENTION.md", ":!RISK-LOG.md"] if is_platform else [])
+    secrets = [p for xy, p in _dirty_entries(repo) if xy not in (" D", "D ") and secret_name_match(p) and ((repo / p).exists() or (repo / p).is_symlink())]
+    if secrets:  # move secret-named FIRST, before any content scan of the rest
+        qdir = Path(state_dir) / "runs" / str(ticket) / "quarantine"; qdir.mkdir(parents=True, exist_ok=True); os.chmod(qdir, 0o700)
+        moved = [_qmove(repo / rel, qdir / rel) or rel for rel in secrets]
+        ev["quarantined"], ev["quarantine_dir"], ev["quarantine"] = moved, str(qdir), str(qdir)
+    junk_hit = next((p for xy, p in _dirty_entries(repo) if xy not in (" D", "D ") and ("?" in xy or "A" in xy or "R" in xy or "C" in xy) and junk_name_match(p)), "")
+    git(repo, *(["add", "-N", "-A"] + (["--"] + excl if excl else [])))
+    diff_u0 = git(repo, "diff", "HEAD", "--text", "-U0", "--no-color", "--no-ext-diff", "--no-textconv").stdout
+    try:
+        brief_secrets_scan(cfg, repo, branch, diff_u0)
+        full_diff = git(repo, "diff", "HEAD", "--text").stdout
+        gitleaks_detect_scan(cfg, full_diff, "finalize dirty diff")
+    except Fail as exc:  # remainder credential hit: as today, no patch, remainder left dirty
+        git(repo, "reset", "-q"); ev["quarantine"] = f"scan-blocked: {exc}"; return
+    if junk_hit:
+        patch_path = Path(state_dir) / "runs" / str(ticket) / "blocked.patch"; patch_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(patch_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, (full_diff or "").encode(errors="replace")); os.close(fd)
+        git(repo, "reset", "--hard", "-q", "HEAD")
+        clean_args = ["clean", "-fd", "-q"] + (["-e", "ATTENTION.md", "-e", "RISK-LOG.md"] if is_platform else []); git(repo, *clean_args)
+        ev["patch"], ev["junk_path"] = str(patch_path), junk_hit; return
+    git(repo, "reset", "-q")
+    if not [p for _xy, p in _dirty_entries(repo) if not (is_platform and p in PLATFORM_EXEMPT)]: return
+    stash_args = ["stash", "push", "--include-untracked", "-m", f"sabo-runner-{ticket}"] + (["--"] + excl if excl else [])
+    res = git(repo, *stash_args)
+    if res.returncode == 0: ev["stash_ref"] = git_out(repo, "rev-parse", "stash@{0}") or "unknown"
+    else: ev["stash_failed"] = (res.stderr or "").strip()[:200]
 class Executor:
     def __init__(self, cfg, config_path, conn, task):
         self.cfg, self.conn = cfg, conn; self.task, self.repo = dict(task), Path(task["repo_path"])
@@ -858,72 +926,8 @@ class Executor:
             tmp = p.with_name(p.name + ".tmp")
             tmp.write_text(new, encoding="utf-8"); tmp.replace(p)
         return f"ok quarantined-deleted={quarantined}" if quarantined else "ok"
-    def _preserve_dirty(self, ev):
-        repo = self.repo
-        excludes = []
-        if self.is_platform:
-            excludes = [":!ATTENTION.md", ":!RISK-LOG.md"]
-        res = git(repo, "status", "--porcelain", "-z")
-        paths, secret_hit, junk_hit = [], "", ""
-        if res.returncode == 0:
-            toks = res.stdout.split("\0")
-            i = 0
-            while i < len(toks):
-                entry = toks[i]
-                i += 1
-                if len(entry) < 4:
-                    continue
-                xy, path = entry[:2], entry[3:]
-                if xy[0] in "RC" and i < len(toks):
-                    i += 1  # -z rename/copy: orig-path token follows, ungated
-                if xy == " D" or xy == "D ":
-                    continue
-                paths.append(path)
-                if secret_name_match(path):
-                    secret_hit = path
-                if ("?" in xy or "A" in xy or "R" in xy or "C" in xy) and junk_name_match(path):
-                    junk_hit = path
-        add_args = ["add", "-N", "-A"] + (["--"] + excludes if excludes else [])
-        git(repo, *add_args)
-        diff_u0 = git(repo, "diff", "HEAD", "--text", "-U0", "--no-color",
-                      "--no-ext-diff", "--no-textconv").stdout
-        try:
-            brief_secrets_scan(self.cfg, repo, self.branch, diff_u0)
-            full_diff = git(repo, "diff", "HEAD", "--text").stdout
-            gitleaks_detect_scan(self.cfg, full_diff, "finalize dirty diff")
-        except Fail as exc:
-            git(repo, "reset", "-q")
-            ev["quarantine"] = f"scan-blocked: {exc}"
-            return
-        if secret_hit:
-            git(repo, "reset", "-q")
-            ev["quarantine"] = f"secret path by name: {secret_hit}"
-            return
-        if junk_hit:
-            patch_dir = self.state_dir / "runs" / self.ticket
-            patch_dir.mkdir(parents=True, exist_ok=True)
-            patch_path = patch_dir / "blocked.patch"
-            fd = os.open(patch_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            os.write(fd, (full_diff or "").encode(errors="replace"))
-            os.close(fd)
-            git(repo, "reset", "--hard", "-q", "HEAD")
-            clean_args = ["clean", "-fd", "-q"]
-            if self.is_platform:
-                clean_args += ["-e", "ATTENTION.md", "-e", "RISK-LOG.md"]
-            git(repo, *clean_args)
-            ev["patch"] = str(patch_path)
-            ev["junk_path"] = junk_hit
-            return
-        git(repo, "reset", "-q")
-        stash_args = ["stash", "push", "--include-untracked", "-m", f"sabo-runner-{self.ticket}"]
-        if excludes:
-            stash_args += ["--"] + excludes
-        res = git(repo, *stash_args)
-        if res.returncode == 0:
-            ref = git_out(repo, "rev-parse", "stash@{0}")
-            ev["stash_ref"] = ref or "unknown"
-        else:
-            ev["stash_failed"] = (res.stderr or "").strip()[:200]
+    def _preserve_dirty(self, ev):  # delegate: shared helper also used by recovery
+        preserve_dirty(self.cfg, self.repo, self.state_dir, self.ticket, self.branch, self.is_platform, ev)
     def execute(self):
         tid = self.task["id"]  # already claimed queued->running by execute_task
         try:
@@ -943,11 +947,7 @@ class Executor:
                     raise Fail(f"build spawn failed rc={rc} for ticket {self.ticket}")
                 rc, out, err = fb
             c2_precheck(self.repo, self.branch, pre_head)
-            verdict_v = self.run_verify(verify_cmd, pre_head)
-            if verdict_v == "none":
-                cas(self.conn, tid, {"verifying", "running"}, "unverified", verify="none")
-                self.finish_notify("unverified")
-                return
+            verdict_v = self.run_verify(verify_cmd, pre_head)  # D1: "none" delivers like pass, terminal unverified
             if verdict_v == "fail":
                 cas(self.conn, tid, {"verifying", "running"}, "failed", verify="fail")
                 self.finish_notify("failed")
@@ -955,7 +955,7 @@ class Executor:
             no_review = bool(self.task.get("no_review"))
             message = f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}"
             # commit+push BEFORE review (scanner/path gates + remote==local in commit_push)
-            cas(self.conn, tid, {"verifying", "running"}, "pushing", verify="pass")
+            cas(self.conn, tid, {"verifying", "running"}, "pushing", verify=verdict_v)
             head = self.commit_push(message, merge_base_sha, has_origin)
             pre_head = head
             review_state = "skipped"
@@ -983,7 +983,7 @@ class Executor:
                     if rc_r != 0:
                         raise Fail(f"review repair build failed rc={rc_r} for {self.ticket}")
                     c2_precheck(self.repo, self.branch, pre_head)
-                    if self.run_verify(verify_cmd, pre_head) != "pass":
+                    if self.run_verify(verify_cmd, pre_head) not in ("pass", "none"):  # D1 guard: none is pass-through
                         cas(self.conn, tid, {"reviewing"}, "failed", verify="fail")
                         self.finish_notify("failed")
                         return
@@ -992,7 +992,7 @@ class Executor:
                     pre_head = head
                     cas(self.conn, tid, {"pushing"}, "reviewing")
             cas(self.conn, tid, {"reviewing", "pushing"}, "pushing", review=review_state)
-            self.create_pr(base_name, has_origin, head, review_state)
+            self.create_pr(base_name, has_origin, head, review_state, verdict_v)
         finally:
             self.finalize_cleanup()
     def commit_push(self, message, empty_at, has_origin):
@@ -1009,30 +1009,29 @@ class Executor:
                 raise Fail(f"push guarantee violated: remote {remote or 'unknown'} != local {head}")
         cas(self.conn, self.task["id"], {"pushing"}, "pushing", pushed_sha=head)
         return head
-    def create_pr(self, base_name, has_origin, head, review_state):
-        tid = self.task["id"]
+    def create_pr(self, base_name, has_origin, head, review_state, verify_verdict="pass"):
+        tid = self.task["id"]; term = "unverified" if verify_verdict == "none" else "done"  # D1: none never done
         if not has_origin:
-            cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url="")
+            cas(self.conn, tid, {"pushing"}, term, pushed_sha=head, pr_url="")
             merge_evidence(self.conn, self.last_run_id(), local_only=1)
-            self.finish_notify("done")
-            return
+            self.finish_notify(term); return
         gh = self.cfg["lanes"].get("gh_bin") or "gh"
         res = run_cmd([gh, "pr", "create", "--head", self.branch, "--base", base_name,
                        "--title", f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}",
-                       "--body", f"sabo task {self.ticket} verify=pass review={review_state} pushed={head}"],
+                       "--body", f"sabo task {self.ticket} verify={verify_verdict} review={review_state} pushed={head}"],
                       cwd=self.repo, timeout=self.net_timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
         if res.returncode == 124: raise Fail(f"gh pr create timed out after {self.net_timeout}s for {self.ticket}")
         url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
         if res.returncode != 0 or not url:
             found = gh_pr_list_url(self.cfg, self.repo, self.branch)
             if found:  # PR already exists for this branch (e.g. retry of done): reuse it
-                cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=found)
-                self.finish_notify("done"); return
+                cas(self.conn, tid, {"pushing"}, term, pushed_sha=head, pr_url=found)
+                self.finish_notify(term); return
             cas(self.conn, tid, {"pushing"}, "pushed_no_pr", pushed_sha=head, pr_url=self.task.get("pr_url") or "")  # known URL never blanked
             merge_evidence(self.conn, self.last_run_id(), local_only=0, pushed_no_pr=1)
             self.finish_notify("pushed_no_pr"); return
-        cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=url)
-        self.finish_notify("done")
+        cas(self.conn, tid, {"pushing"}, term, pushed_sha=head, pr_url=url)
+        self.finish_notify(term)
     def last_run_id(self):
         row = self.conn.execute("SELECT MAX(id) AS m FROM runs WHERE task_id = ?", (self.task["id"],)).fetchone()
         return row["m"] if row and row["m"] else 0
