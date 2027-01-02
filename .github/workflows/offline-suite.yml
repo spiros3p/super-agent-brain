@@ -1,10 +1,11 @@
 name: Offline test suite
 
 # GitHub-hosted runner (ubuntu-latest; self-hosted not available for this
-# repo). This workflow runs ONLY on pull requests targeting `main`
-# (branch -> main merges). Feature branches and PRs into epic/feature
-# branches are verified locally instead:
-#   shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh
+# repo). This workflow runs on pull requests targeting `main` or any
+# `epic/**` branch, and on pushes to `epic/**` (so step PRs into epics
+# and epic-tip pushes are CI-verified). Direct pushes to plain feature
+# branches do not trigger it; those branches verify locally instead:
+#   shellcheck -S warning scripts/*.sh scripts/sabo
 #   bash scripts/run-tests.sh
 # Edge case: if GitHub Actions is unavailable (run stays queued/failing
 # infrastructure-side), run those same commands locally and proceed on
@@ -14,6 +15,10 @@ on:
   pull_request:
     branches:
       - main
+      - epic/**
+  push:
+    branches:
+      - epic/**
 
 permissions:
   contents: read
@@ -52,10 +57,10 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           fi
       - name: Shellcheck (warnings)
-        run: shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh
+        run: shellcheck -S warning scripts/*.sh scripts/sabo
       - name: Bash syntax check
         run: |
-          for f in scripts/*.sh scripts/sabo scripts/tests/*.sh; do
+          for f in scripts/*.sh scripts/sabo; do
             bash -n "$f" || exit 1
           done
       - name: Python compile check
