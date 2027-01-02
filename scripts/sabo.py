@@ -1123,8 +1123,18 @@ def rewrite_repos(path, repo):  # C12: replace/insert ONLY this [[repos]] block;
         blocks.append((i, j, name)); i = j
     new = _repo_block_lines(repo)
     target = next((b for b in blocks if b[2] == repo.get("name", "")), None)
-    if target:
-        s, e, _n = target; lines[s:e] = new + (["\n"] if e < len(lines) else [])
+    if target:  # managed keys only; comments/unknown keys in block byte-preserved
+        s, e, _n = target; managed = {"name": repo.get("name", ""), "path": repo.get("path", ""), "verify": repo.get("verify", "")}
+        if repo.get("base"): managed["base"] = repo["base"]
+        handled = set()
+        for k in range(s + 1, e):
+            m = re.match(r"(\s*)(name|path|verify|base)(\s*=)", lines[k])
+            if m and m.group(2) in managed and m.group(2) not in handled:
+                lines[k] = f"{m.group(2)} = {toml_str(managed[m.group(2)])}\n"; handled.add(m.group(2))
+        missing = [k for k in ("name", "path", "verify", "base") if k in managed and k not in handled]
+        if missing:
+            ni = next((k for k in range(s + 1, e) if re.match(r"\s*name\s*=", lines[k])), s + 1)
+            lines[ni + 1:ni + 1] = [f"{k} = {toml_str(managed[k])}\n" for k in missing]
     elif blocks:
         e = blocks[-1][1]; sep = ["\n"] if e and lines[e - 1].strip() else []
         lines[e:e] = sep + new + (["\n"] if e < len(lines) else [])

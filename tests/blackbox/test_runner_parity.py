@@ -2270,7 +2270,7 @@ def test_add_preserves_comment_owner_byte_identical_appended_key_placement(fx):
     owner_tail = '[owner]\nname = "team"\n# owner comment\nappended_key = "keep-me"\n'
     (fx.ws / "sabo.toml").write_text(
         '# keep-this-comment\nstate_db = ".sabo/state.db"\ncustom_top = "keep"\n\n'
-        f'[[repos]]\nname = "app"\npath = {s(work)}\nverify = "old-verify"\nbase = "develop"\n\n'
+        f'[[repos]]\n# keep-inline\nname = "app"\npath = {s(work)}\nextra = "keep"\nverify = "old-verify"\nbase = "develop"\n# keep-after\n\n'
         f'[lanes]\nbuild = "main/model"\nopencode_bin = {s(fx.bin / "opencode-stub")}\n'
         f'gh_bin = {s(fx.bin / "gh-stub")}\ngitleaks_bin = {s(fx.bin / "gitleaks-stub")}\n\n'
         f'[worker]\npoll_seconds = 1\n\n{owner_tail}')
@@ -2278,6 +2278,7 @@ def test_add_preserves_comment_owner_byte_identical_appended_key_placement(fx):
     text = (fx.ws / "sabo.toml").read_text()
     assert text.startswith('# keep-this-comment\nstate_db = ".sabo/state.db"\ncustom_top = "keep"\n')
     assert owner_tail in text  # [owner] table + EOF-appended key byte-identical
+    assert "# keep-inline" in text and 'extra = "keep"' in text and "# keep-after" in text  # in/after block preserved
     assert "\n[worker]\npoll_seconds = 1\n\n[owner]\n" in text
     with (fx.ws / "sabo.toml").open("rb") as fh:
         cfg = tomllib.load(fh)
