@@ -957,9 +957,92 @@ def test_scanner_secret_path_quarantine(fx):
     row = fx.task_row(tid)
     assert row["state"] == "failed"
     ev = fx.finalize_evidence(tid)
-    assert ev.get("quarantine") and not ev.get("stash_ref")
-    assert git(work, "branch", "--show-current") == f"opencode/{tid}"
-    assert ".env" in git(work, "status", "--porcelain")
+    assert ev.get("quarantine") and sorted(ev.get("quarantined") or []) == [".env", "sub/.env"]
+    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after quarantine", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_preserve_secret_junk_other_stashed(fx):
+    """R3 delta: secret-named + junk + other work together: secret goes to
+    quarantine, junk+other work is STASHED (not reset/cleaned away),
+    checkout clean on base, next task runs."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "node_modules/junk.js": "x", "other.txt": "keepme\n"}}])
+    tid = fx.enqueue("secret junk other", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "failed"
+    qfile = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine" / ".env"
+    assert qfile.read_text() == "k=v\n"
+    assert not (work / ".env").exists()
+    ev = fx.finalize_evidence(tid)
+    assert ev.get("patch") and Path(ev["patch"]).exists()
+    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    stash_show = git(work, "ls-tree", "-r", "--name-only", "stash@{0}^3")  # untracked-work commit
+    assert "node_modules/junk.js" in stash_show and "other.txt" in stash_show
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after secret junk", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_env_template_allowed_e2e(fx):
+    """R3/C11: .env.template allowed like .example/.sample end-to-end."""
+    mod = load_sabo_module()
+    assert not mod.secret_name_match(".env.template")
+    assert not mod.secret_name_match(".env.example") and not mod.secret_name_match(".env.sample")
+    assert mod.secret_name_match(".env") and mod.secret_name_match(".env.local")
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {".env.template": "EXAMPLE=placeholder\n", "hello.txt": "good"}}])
+    tid = fx.enqueue("env template ok", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    assert git(bare, "show", f"opencode/{tid}:.env.template") == "EXAMPLE=placeholder"
+    assert not (fx.ws / ".sabo" / "runs" / str(tid) / "quarantine").exists()
+
+
+def test_secret_name_refusal_r5_scaffold_safe():
+    """R5: refuse .envrc/.netrc/*.p12/*.pfx/id_ed25519*; templates and
+    id_rsa.pub carve-outs stay; no secrets*/credential* prefix regression."""
+    mod = load_sabo_module()
+    for refused in (".envrc", "sub/.envrc", ".netrc", "home/.netrc", "cert.p12", "sub/cert.p12",
+                    "cert.pfx", "sub/cert.pfx", "id_ed25519", "deploy/id_ed25519.pub",
+                    ".env", ".env.local", ".env.production", "x.pem", "x.key", "id_rsa", "id_rsa.bak"):
+        assert mod.secret_name_match(refused), refused
+    for allowed in (".env.template", ".env.example", ".env.sample", "sub/.env.template",
+                    "sub/.env.example", "sub/.env.sample", "id_rsa.pub",
+                    "secrets.json", "secrets/config.ts", "credentials.md", "credentials/README.md"):
+        assert not mod.secret_name_match(allowed), allowed
+
+
+def test_quarantine_exdev_fallback_keeps_content_mode_removes_source(tmp_path, monkeypatch):
+    """R3/D2: EXDEV on the same-fs rename falls back to copy+verify+shred:
+    content kept, quarantined file 0600, source removed."""
+    mod = load_sabo_module()
+    src = tmp_path / "checkout"
+    src.mkdir()
+    secret = src / ".env"
+    secret.write_text("k=v-secret\n")
+    secret.chmod(0o644)
+    dst = tmp_path / "state" / "quarantine" / ".env"
+
+    def boom(_a, _b):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    monkeypatch.setattr(os, "replace", boom)
+    mod._qmove(secret, dst)
+    assert dst.read_text() == "k=v-secret\n"
+    assert dst.stat().st_mode & 0o777 == 0o600
+    assert not secret.exists()
 
 
 def test_bad_run_timeout_fails_clean_no_spin(fx):
