@@ -251,3 +251,21 @@ GLM review findings fixed or residuals explicitly accepted.
   merge/deploy). Version call at end: **v1.0.2 vs v1.1.0** —
   owner picks on final PR (patch-level correctness vs base
   override + session isolation as features); nothing pre-tagged.
+
+## Residuals accepted
+
+- **Interrupted tasks rebuild from scratch.** Partial work is
+  preserved in the stash; retry re-runs the build from base.
+  Correct (work not lost, checkout clean), not efficient;
+  efficiency deferred, not a correctness defect.
+- **No live-harness gate.** D6 live-smoke dropped by owner. The
+  runner is stub-proven only (stubbed `opencode`/`gh`/`gitleaks`,
+  throwaway repos + local bare remotes); absence of live-host
+  validation is accepted.
+- **Name-refusal set.** `secret_name_match` refuses `.env*`
+  (except `.env.template`/`.example`/`.sample`), `.envrc`,
+  `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`
+  (except `id_rsa.pub`), and `id_ed25519*`. Rationale:
+  scaffold-safe refusal covers real credential filenames without
+  re-adding `secrets*`/`credential*` prefixes (v1 C3 regression);
+  content scanners stay the backstop for other secret-shaped files.

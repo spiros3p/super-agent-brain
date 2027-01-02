@@ -401,7 +401,8 @@ def secret_name_match(path):
         if s == ".env" or s.startswith(".env."):
             if s.endswith((".example", ".sample", ".template")): continue
             return True
-        if s.endswith(".pem") or s.endswith(".key") or s.startswith("id_rsa"): return True
+        if s in (".envrc", ".netrc"): return True
+        if s.endswith((".pem", ".key", ".p12", ".pfx")) or s.startswith(("id_rsa", "id_ed25519")): return True
     return False
 
 def junk_name_match(path):
