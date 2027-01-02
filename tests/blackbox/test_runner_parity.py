@@ -148,6 +148,8 @@ if pf.exists():
     plan = json.loads(pf.read_text())
 if plan.get("hang") and sys.argv[1:3] == ["pr", "create"]:
     time.sleep(float(plan["hang"]))
+if plan.get("hang_list") and sys.argv[1:3] == ["pr", "list"]:
+    time.sleep(float(plan["hang_list"]))
 if sys.argv[1:3] == ["pr", "list"]:
     if plan.get("list_rc"):
         print("gh: list failed", file=sys.stderr)
@@ -1925,6 +1927,39 @@ def test_hanging_pr_create_fails_bounded(tmp_path):
     assert fx.task_row(tid)["state"] == "failed"
     err = error_text(fx, tid)
     assert "pr create" in err and "timed out" in err
+
+
+def test_hanging_pr_list_fails_bounded(tmp_path):
+    """R2 delta: hanging gh pr list (C1 lookup) fails the task with a
+    timed-out reason (not pushed_no_pr), lock released."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.gh_plan({"rc": 1, "hang_list": 30})
+    tid = fx.enqueue("hanging pr list", no_review=True)
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    err = error_text(fx, tid)
+    assert "pr list" in err and "timed out" in err
+
+
+def test_init_bad_timeout_clean_error(tmp_path, monkeypatch):
+    """R2 delta: sabo init --force over a toml with a bad timeout value
+    fails cleanly naming the key (no traceback)."""
+    monkeypatch.delenv("WORKSPACE_SLUG", raising=False)
+    ws = tmp_path / "ws"
+    (ws / "scripts").mkdir(parents=True)
+    (ws / "sabo.toml").write_text('[worker]\nnet_timeout_seconds = "bad"\n')
+    import subprocess as _sp
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "WORKSPACE_SLUG")}
+    env["HOME"] = str(tmp_path / "home")
+    sabo_py = Path(__file__).resolve().parents[2] / "scripts" / "sabo.py"
+    res = _sp.run([sys.executable, str(sabo_py), "--config", str(ws / "sabo.toml"), "init", "--dir", str(ws), "--force"],
+                  capture_output=True, text=True, env=env, cwd=str(ws))
+    assert res.returncode == 1
+    assert "net_timeout_seconds" in res.stderr and "Traceback" not in res.stderr
 
 
 def test_fetch_retry_succeeds_after_two_failures(tmp_path, monkeypatch):

@@ -695,8 +695,8 @@ def recover_interrupted(conn, cfg=None, config_path=None):
             conn.execute("UPDATE runs SET ended_at = ?, rc = -1, evidence_json = ? WHERE id = ?", (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), json.dumps(run_ev), run["id"]))
         conn.commit()
 def gh_pr_list_url(cfg, repo, branch):
-    timeout = _worker_timeout(cfg, "net_timeout_seconds", 120)
-    res = run_cmd([(cfg.get("lanes") or {}).get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
+    timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); res = run_cmd([(cfg.get("lanes") or {}).get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
+    if res.returncode == 124: raise Fail(f"gh pr list timed out after {timeout}s")
     m = re.search(r"https?://[^\s\"',}\]]+", res.stdout or "") if res.returncode == 0 else None; return m.group(0) if m else ""
 
 class Executor:
@@ -1489,7 +1489,8 @@ def main(argv=None):
     dispatch = {"init": cmd_init, "add": cmd_add, "run": cmd_run, "status": cmd_status,
                 "log": cmd_log, "retry": cmd_retry, "worker": cmd_worker}
     if cmd in dispatch:
-        return dispatch[cmd](cfg, config_path, args)
+        try: return dispatch[cmd](cfg, config_path, args)
+        except Fail as exc: print(f"sabo: {exc}", file=sys.stderr); return 1
     print(f"sabo: unknown subcommand: {cmd}", file=sys.stderr)
     print(USAGE, file=sys.stderr)
     return 2
