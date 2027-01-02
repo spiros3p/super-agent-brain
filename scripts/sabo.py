@@ -291,7 +291,7 @@ def _pin_xdg(env, root):  # D5 v0.9 MODEL_STATE: per-session XDG trio 0700 + aut
     if auth.is_file() and auth.resolve() != link.resolve():
         link.unlink(missing_ok=True)
         if not link.is_symlink(): link.symlink_to(auth)
-    env.update(XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache), OPENCODE_DISABLE_AUTOUPDATE="1")
+    env.update(XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache), OPENCODE_DISABLE_AUTOUPDATE="1")  # DATA/CONFIG stay ambient: live probe 2027-01-02 proved pinning XDG_DATA_HOME breaks opencode-go model resolution even with auth symlink (global opencode.db carries provider state); per-ticket isolation deferred to container storage work
     return env
 
 def _spawn_env(tag, lane_kind="build", session_dir=None):
