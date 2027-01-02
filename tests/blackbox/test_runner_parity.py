@@ -11,6 +11,7 @@ SABO_RESULT verdict. Every invocation is logged to invocations.jsonl.
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -136,7 +137,7 @@ sys.exit(rc)
 '''
 
 GH_STUB = r'''
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 with open(here / "invocations-gh.jsonl", "a") as fh:
@@ -145,6 +146,8 @@ plan = {}
 pf = here / "gh-plan.json"
 if pf.exists():
     plan = json.loads(pf.read_text())
+if plan.get("hang") and sys.argv[1:3] == ["pr", "create"]:
+    time.sleep(float(plan["hang"]))
 if sys.argv[1:3] == ["pr", "list"]:
     if plan.get("list_rc"):
         print("gh: list failed", file=sys.stderr)
@@ -157,6 +160,52 @@ if plan.get("rc"):
     sys.exit(int(plan["rc"]))
 print("https://example.invalid/pull/42")
 '''
+
+FAKE_GIT = r'''
+import json, os, sys, time
+from pathlib import Path
+here = Path(__file__).resolve().parent
+args = sys.argv[1:]
+sub = args[2] if args[:1] == ["-C"] and len(args) > 2 else (args[0] if args else "")
+mode = {}
+mf = here / "git-fake-mode.json"
+if mf.exists():
+    mode = json.loads(mf.read_text())
+if sub in ("fetch", "ls-remote", "push"):
+    cf = here / "git-fake-counts.json"
+    counts = json.loads(cf.read_text()) if cf.exists() else {}
+    counts[sub] = counts.get(sub, 0) + 1
+    cf.write_text(json.dumps(counts))
+    if mode.get("hang") == sub:
+        time.sleep(30)
+    if sub == "fetch" and counts[sub] <= int(mode.get("fetch_fail_times", 0)):
+        print("fake fetch failed", file=sys.stderr)
+        sys.exit(1)
+os.execv(REAL_GIT, [REAL_GIT] + args)
+'''
+
+
+def install_fake_git(fx, monkeypatch, mode):
+    """Put a `git` shim first on PATH: delegates to real git except the
+    scripted fetch/ls-remote/push misbehavior in git-fake-mode.json."""
+    shim = fx.tmp / "fakegit"
+    shim.mkdir(exist_ok=True)
+    write_exe(shim / "git", FAKE_GIT.replace("REAL_GIT", repr(shutil.which("git"))))
+    (shim / "git-fake-mode.json").write_text(json.dumps(mode))
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    return shim
+
+
+def fake_git_counts(fx):
+    f = fx.tmp / "fakegit" / "git-fake-counts.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def error_text(fx, tid):
+    conn = fx.db()
+    rows = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? ORDER BY id", (tid,)).fetchall()
+    conn.close()
+    return "\n".join(json.loads(r[0]).get("error", "") for r in rows)
 
 
 def git(cwd, *args):
@@ -171,7 +220,7 @@ def write_exe(path, body):
 
 
 class Fx:
-    def __init__(self, tmp_path, gitleaks_rc=0, build_fallback="", run_timeout=60, notify_url=""):
+    def __init__(self, tmp_path, gitleaks_rc=0, build_fallback="", run_timeout=60, notify_url="", net_timeout=120, review_timeout=900):
         self.tmp = tmp_path
         self.ws = tmp_path / "ws"
         self.ws.mkdir()
@@ -183,6 +232,8 @@ class Fx:
         (self.bin / "gh-plan.json").write_text("{}")
         write_exe(self.bin / "gitleaks-stub", f"import sys\nsys.exit({gitleaks_rc})\n")
         self.run_timeout = run_timeout
+        self.net_timeout = net_timeout
+        self.review_timeout = review_timeout
         self.notify_url = notify_url
         self.write_config(build_fallback)
 
@@ -196,6 +247,7 @@ class Fx:
             f'gh_bin = {s(self.bin / "gh-stub")}\n'
             f'gitleaks_bin = {s(self.bin / "gitleaks-stub")}\n\n[worker]\n'
             f'poll_seconds = 1\nrun_timeout_seconds = {int(self.run_timeout)}\nverify_timeout_seconds = 60\n'
+            f'net_timeout_seconds = {int(self.net_timeout)}\nreview_timeout_seconds = {int(self.review_timeout)}\n'
             f'notify_url = {s(self.notify_url)}\n')
 
     def make_repo(self, origin=True, name="app"):
@@ -908,32 +960,26 @@ def test_scanner_secret_path_quarantine(fx):
     assert ".env" in git(work, "status", "--porcelain")
 
 
-def test_constructor_failure_no_spin(fx):
-    """MUST: bad run_timeout_seconds kills Executor construction; the
-    pre-claimed task must fail terminally (worker --once exits promptly,
-    no relaunch spin, runs rows do not grow)."""
+def test_bad_run_timeout_fails_clean_no_spin(fx):
+    """R2(5): bad run_timeout_seconds is validated in load_config — the
+    worker exits promptly rc=1 naming the key (no traceback/ValueError),
+    claims nothing (task stays queued, no runs rows, no spin)."""
     work, _bare = fx.make_repo(origin=True)
     fx.add_repo(work)
+    tid = fx.enqueue("bad config task", no_review=True)
     toml = (fx.ws / "sabo.toml").read_text()
     (fx.ws / "sabo.toml").write_text(toml.replace("run_timeout_seconds = 60", 'run_timeout_seconds = "bad"'))
-    tid = fx.enqueue("bad config task", no_review=True)
-    t0 = time.monotonic()
-    res = subprocess.run([sys.executable, str(SABO), "worker", "--once"], cwd=str(fx.ws),
-                         capture_output=True, text=True, timeout=20)
-    assert res.returncode == 0 and time.monotonic() - t0 < 15
-    row = fx.task_row(tid)
-    assert row["state"] == "failed"
-    conn = fx.db()
-    n1 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
-    ev = conn.execute("SELECT evidence_json FROM runs WHERE task_id = ? ORDER BY id", (tid,)).fetchone()[0]
-    conn.close()
-    assert n1 == 1 and "invalid literal" in ev
-    fx.worker()  # terminated task: no relaunch, no runs growth
-    assert fx.task_row(tid)["state"] == "failed"
-    conn = fx.db()
-    n2 = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
-    conn.close()
-    assert n2 == n1
+    for _ in range(2):  # repeated worker starts: same clean failure, no spin/growth
+        t0 = time.monotonic()
+        res = subprocess.run([sys.executable, str(SABO), "worker", "--once"], cwd=str(fx.ws),
+                             capture_output=True, text=True, timeout=20)
+        assert res.returncode == 1 and time.monotonic() - t0 < 15
+        assert "run_timeout_seconds" in res.stderr and "Traceback" not in res.stderr and "ValueError" not in res.stderr
+        assert fx.task_row(tid)["state"] == "queued"
+        conn = fx.db()
+        n = conn.execute("SELECT COUNT(*) FROM runs WHERE task_id = ?", (tid,)).fetchone()[0]
+        conn.close()
+        assert n == 0
 
 
 def test_sigterm_during_verify(fx):
@@ -1663,15 +1709,16 @@ def test_fail_streak_gate_force_and_done_reset(fx):
 
 
 def test_fail_streak_fallback_path(tmp_path):
-    """R1(1): _fallback_fail raw UPDATE (Executor construction blowup)
-    also increments fail_streak."""
+    """R1(1): _fallback_fail raw UPDATE (setup/construction blowup path
+    in execute_task) also increments fail_streak. Driven directly now
+    that bad timeouts fail clean at load_config instead (R2(5))."""
     fx = Fx(tmp_path)
     work, _bare = fx.make_repo(origin=True)
     fx.add_repo(work)
-    toml = (fx.ws / "sabo.toml").read_text()
-    (fx.ws / "sabo.toml").write_text(toml.replace("run_timeout_seconds = 60", 'run_timeout_seconds = "bad"'))
-    tid = fx.enqueue("bad config task", no_review=True)
-    fx.worker()
+    tid = fx.enqueue("fallback task", no_review=True)
+    mod = load_sabo_module()
+    conn = mod.connect(fx.ws / ".sabo" / "state.db")
+    mod._fallback_fail(conn, int(tid), "boom"); conn.close()
     row = fx.task_row(tid)
     assert row["state"] == "failed" and row["fail_streak"] == 1
 
@@ -1779,3 +1826,213 @@ def test_pr_outage_keeps_prior_url(fx):
     row = fx.task_row(tid)
     assert row["state"] == "pushed_no_pr"
     assert row["pr_url"] == "https://example.invalid/pull/42"
+
+
+def test_verify_token_free_gh_keeps_token(fx, monkeypatch):
+    """R2(1) C6: verify child env has no GH_TOKEN (same builder as agent
+    spawn: SABO_RUN_ID kept, inherited OPENCODE_CONFIG_CONTENT stripped);
+    the gh child keeps GH_TOKEN."""
+    monkeypatch.setenv("GH_TOKEN", "tok-secret-123")
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "inherited-cfg")
+    work, _bare = fx.make_repo(origin=True)
+    out = fx.tmp / "verify-env.json"
+    (work / "env_check.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "rec = {'gh_token': os.environ.get('GH_TOKEN'), 'sabo_run_id': os.environ.get('SABO_RUN_ID', ''), "
+        "'opencode_config': os.environ.get('OPENCODE_CONFIG_CONTENT')}\n"
+        f"open({json.dumps(str(out))}, 'w').write(json.dumps(rec))\n"
+        "sys.exit(0 if pathlib.Path('hello.txt').exists() else 1)\n")
+    git(work, "add", "-A"); git(work, "commit", "-q", "-m", "env check"); git(work, "push", "-q", "origin", "main")
+    fx.add_repo(work, verify="python3 env_check.py")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("token boundary", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    rec = json.loads(out.read_text())
+    assert rec["gh_token"] is None and rec["sabo_run_id"] and rec["opencode_config"] is None
+    builds = build_invocations(fx)
+    assert builds and builds[0]["gh_token"] is None and builds[0]["opencode_config"] is None
+    creates = [g for g in fx.gh_invocations() if g["argv"][:2] == ["pr", "create"]]
+    assert creates and creates[0]["gh_token"] == "tok-secret-123"
+
+
+def test_hanging_fetch_fails_bounded_no_spawn(tmp_path, monkeypatch):
+    """R2(2) C7: hanging fetch is bounded by net_timeout_seconds —
+    a timeout is terminal (retry is for rc failures, R2(3)) — task
+    fails pre-spawn with a timed-out reason, lock released after."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("hanging fetch", no_review=True)
+    install_fake_git(fx, monkeypatch, {"hang": "fetch"})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    assert fx.invocations() == []
+    assert fake_git_counts(fx).get("fetch") == 1
+    err = error_text(fx, tid)
+    assert "fetch" in err and "timed out" in err
+    (fx.tmp / "fakegit" / "git-fake-mode.json").write_text("{}")  # lock released: next task runs
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after fetch hang", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_hanging_ls_remote_fails_bounded(tmp_path, monkeypatch):
+    """R2(2) C7: hanging ls-remote (remote_branch_sha) fails bounded
+    with a timed-out reason instead of hanging under the lock."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("hanging ls-remote", no_review=True)
+    install_fake_git(fx, monkeypatch, {"hang": "ls-remote"})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    err = error_text(fx, tid)
+    assert "ls-remote" in err and "timed out" in err
+
+
+def test_hanging_push_fails_bounded(tmp_path, monkeypatch):
+    """R2(2) C7: hanging push fails bounded with a timed-out reason."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("hanging push", no_review=True)
+    install_fake_git(fx, monkeypatch, {"hang": "push"})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    err = error_text(fx, tid)
+    assert "push" in err and "timed out" in err
+
+
+def test_hanging_pr_create_fails_bounded(tmp_path):
+    """R2(2) C7: hanging gh pr create fails bounded; task is failed
+    (not pushed_no_pr) with a timed-out reason."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.gh_plan({"hang": 30})
+    tid = fx.enqueue("hanging pr create", no_review=True)
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    err = error_text(fx, tid)
+    assert "pr create" in err and "timed out" in err
+
+
+def test_fetch_retry_succeeds_after_two_failures(tmp_path, monkeypatch):
+    """R2(3) C8: fetch fails twice then succeeds (3rd attempt) ->
+    build spawns and the task completes."""
+    fx = Fx(tmp_path)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("flaky fetch", no_review=True)
+    install_fake_git(fx, monkeypatch, {"fetch_fail_times": 2})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed >= 5.5 and elapsed < 25  # 2s + 4s backoff between attempts
+    assert fx.task_row(tid)["state"] == "done"
+    assert fake_git_counts(fx).get("fetch") == 3
+    assert len(build_invocations(fx)) == 1
+
+
+def test_fetch_fails_thrice_failed_pre_spawn(tmp_path, monkeypatch):
+    """R2(3) C8: fetch fails all 3 attempts -> task failed pre-spawn
+    (zero build spawns) with the fetch reason in evidence."""
+    fx = Fx(tmp_path)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("dead fetch", no_review=True)
+    install_fake_git(fx, monkeypatch, {"fetch_fail_times": 99})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed >= 5.5 and elapsed < 25
+    assert fx.task_row(tid)["state"] == "failed"
+    assert fx.invocations() == []
+    assert fake_git_counts(fx).get("fetch") == 3
+    err = error_text(fx, tid)
+    assert "fetch failed" in err and "3 attempts" in err
+
+
+def test_sleeping_reviewer_killed_at_review_timeout(tmp_path):
+    """R2(4) D4: review-lane spawn is bounded by review_timeout_seconds
+    (2s fixture), not run_timeout_seconds (60s): sleeping reviewer is
+    killed, verdict unverified, task failed well inside the bound."""
+    fx = Fx(tmp_path, run_timeout=60, review_timeout=2)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "sleep": 30, "verdict": "approved"},
+    ])
+    tid = fx.enqueue("sleeping reviewer")
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 20
+    row = fx.task_row(tid)
+    assert row["state"] == "failed" and row["review"] == "unverified"
+    assert len(fx.started()) == 2  # build + review both started; review killed
+
+
+def test_sleeping_build_unaffected_by_review_timeout(tmp_path):
+    """R2(4) D4: build spawns keep run_timeout_seconds — a 4s build
+    sleep survives a 2s review timeout untouched."""
+    fx = Fx(tmp_path, run_timeout=60, review_timeout=2)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 4, "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("slow build", no_review=True)
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed >= 4 and fx.task_row(tid)["state"] == "done"
+    builds = build_invocations(fx)
+    assert builds and builds[-1]["ended"] - builds[-1]["started"] >= 3.9
+
+
+@pytest.mark.parametrize("key", ["net_timeout_seconds", "review_timeout_seconds", "verify_timeout_seconds"])
+def test_bad_timeout_fails_clean_naming_key(fx, key):
+    """R2(5): each [worker] timeout int is validated in load_config:
+    worker exits rc=1 naming the key, no traceback/ValueError, task
+    stays queued and runs once the config is fixed."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("bad timeout task", no_review=True)
+    toml_path = fx.ws / "sabo.toml"
+    orig = toml_path.read_text()
+    broken = "\n".join(f'{key} = "bad"' if l.startswith(f"{key} =") else l for l in orig.splitlines()) + "\n"
+    assert broken != orig
+    toml_path.write_text(broken)
+    res = subprocess.run([sys.executable, str(SABO), "worker", "--once"], cwd=str(fx.ws),
+                         capture_output=True, text=True, timeout=20)
+    assert res.returncode == 1 and key in res.stderr
+    assert "Traceback" not in res.stderr and "ValueError" not in res.stderr
+    assert fx.task_row(tid)["state"] == "queued"
+    toml_path.write_text(orig)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+
+
+def test_timeout_parsers_fail_clean_unit(tmp_path):
+    """R2(5): load_config/gh_pr_list_url/write_toml all raise Fail
+    naming the offending key (never a bare ValueError)."""
+    mod = load_sabo_module()
+    cfg = mod.load_config(tmp_path / "missing.toml")
+    assert cfg["worker"]["net_timeout_seconds"] == 120 and cfg["worker"]["review_timeout_seconds"] == 900
+    assert cfg["worker"]["run_timeout_seconds"] == 3600 and cfg["worker"]["verify_timeout_seconds"] == 900
+    for key in ("net_timeout_seconds", "review_timeout_seconds", "run_timeout_seconds", "verify_timeout_seconds"):
+        p = tmp_path / f"{key}.toml"
+        p.write_text(f'[worker]\n{key} = "bad"\n')
+        with pytest.raises(mod.Fail, match=key):
+            mod.load_config(p)
+        bad = mod.load_config(tmp_path / "missing.toml"); bad["worker"][key] = "bad"
+        with pytest.raises(mod.Fail, match=key):
+            mod.write_toml(tmp_path / "out.toml", bad)
+    cfg["worker"]["net_timeout_seconds"] = -1
+    with pytest.raises(mod.Fail, match="net_timeout_seconds"):
+        mod.gh_pr_list_url(cfg, ".", "b")
