@@ -53,6 +53,17 @@ CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);"""
 class Fail(Exception):
     pass
 
+TIMEOUT_DEFAULTS = {"run_timeout_seconds": 3600, "verify_timeout_seconds": 900, "net_timeout_seconds": 120, "review_timeout_seconds": 900}
+
+def _timeout_seconds(raw, key, default):
+    if raw in (None, ""): return default
+    try: val = int(raw) if not isinstance(raw, float) or raw.is_integer() else -1
+    except (TypeError, ValueError, OverflowError): val = -1
+    if isinstance(raw, bool) or val < 0: raise Fail(f"invalid [worker] {key}={raw!r}: expected non-negative integer seconds")
+    return val
+
+def _worker_timeout(cfg, key, default): return _timeout_seconds((cfg.get("worker") or {}).get(key), key, default)
+
 def toml_str(value):
     return json.dumps(str(value), ensure_ascii=False)
 
@@ -74,7 +85,7 @@ def write_toml(path, cfg):
         lines.append(f"{key} = {toml_str(lanes.get(key, ''))}")
     worker = cfg.get("worker", {})
     lines += ["", "[worker]"]
-    for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds"): lines.append(f"{key} = {int(worker.get(key, 0) or 0)}")
+    for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds", "review_timeout_seconds"): lines.append(f"{key} = {_worker_timeout(cfg, key, TIMEOUT_DEFAULTS.get(key, 0))}")
     lines.append(f"notify_url = {toml_str(worker.get('notify_url', ''))}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -82,7 +93,7 @@ def load_config(path):
     cfg = {"repos": [], "state_db": ".sabo/state.db", "workspace": "",
            "lanes": {"build": "", "review": "", "plan": "", "build_fallback": "",
                      "opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"},
-           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120, "verify_timeout_seconds": 900, "notify_url": ""}}
+           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120, "review_timeout_seconds": 900, "verify_timeout_seconds": 900, "notify_url": ""}}
     if path.exists():
         with path.open("rb") as fh:
             raw = tomllib.load(fh)
@@ -92,18 +103,17 @@ def load_config(path):
         for key in raw.get("lanes", {}):
             if isinstance(raw["lanes"][key], str):
                 cfg["lanes"][key] = raw["lanes"][key]
-        for key in ("poll_seconds","run_timeout_seconds","verify_timeout_seconds","net_timeout_seconds","notify_url"):
+        for key in ("poll_seconds","run_timeout_seconds","verify_timeout_seconds","net_timeout_seconds","review_timeout_seconds","notify_url"):
             if key in raw.get("worker", {}):
                 cfg["worker"][key] = raw["worker"][key]
         cfg["repos"] = [r for r in raw.get("repos", []) if isinstance(r, dict)]
+    for key, dflt in TIMEOUT_DEFAULTS.items(): cfg["worker"][key] = _worker_timeout(cfg, key, dflt)  # fail-clean: Fail names the key, never bare ValueError
     for key, dflt in {"opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"}.items():
-        val = cfg["lanes"].get(key) or cfg.get(key) or ""
-        cfg["lanes"][key] = val if isinstance(val, str) and val else dflt
+        val = cfg["lanes"].get(key) or cfg.get(key) or ""; cfg["lanes"][key] = val if isinstance(val, str) and val else dflt
     return cfg
 
 def state_db_path(cfg, config_path):
-    raw = cfg.get("state_db") or ".sabo/state.db"
-    p = Path(raw)
+    raw = cfg.get("state_db") or ".sabo/state.db"; p = Path(raw)
     return p if p.is_absolute() else config_path.resolve().parent / p
 
 def connect(db_path):
@@ -208,8 +218,8 @@ def trust_block():
         if not _TRUST["v"].strip(): raise Fail(f"empty trust preamble: {p}")
     return _TRUST["v"]
 
-def git(repo, *args, check=False):
-    res = run_cmd(["git", "-C", str(repo), *args])
+def git(repo, *args, check=False, timeout=0):
+    res = run_cmd(["git", "-C", str(repo), *args], timeout=timeout)
     if check and res.returncode != 0:
         raise Fail(f"git {' '.join(args)} failed rc={res.returncode}: {(res.stderr or '').strip()[:300]}")
     return res
@@ -286,6 +296,12 @@ def kill_tagged_leftovers(tag):
                 os.kill(pid, 9)
             except OSError: pass
 
+def _spawn_env(tag, lane_kind="build"):
+    env = dict(os.environ); env.pop("GH_TOKEN", None); env["SABO_RUN_ID"] = tag or uuid.uuid4().hex
+    if lane_kind == "review": env["OPENCODE_CONFIG_CONTENT"] = REVIEW_CFG
+    else: env.pop("OPENCODE_CONFIG_CONTENT", None)  # build lanes strip inherited cfg (bash env -u)
+    return env
+
 def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, lane_kind="build", tag=None):
     argv = [cfg["lanes"]["opencode_bin"], "run", "--standalone"]
     if agent: argv += ["--agent", agent]
@@ -293,13 +309,7 @@ def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, la
     argv.append("--auto")
     if session_id: argv += ["--session", session_id]
     argv.append(prompt)
-    env = dict(os.environ); env.pop("GH_TOKEN", None)
-    lane_cfg = REVIEW_CFG if lane_kind == "review" else None
-    if lane_cfg:
-        env["OPENCODE_CONFIG_CONTENT"] = lane_cfg
-    else:  # build lanes strip inherited cfg (bash env -u)
-        env.pop("OPENCODE_CONFIG_CONTENT", None)
-    env["SABO_RUN_ID"] = tag = tag or uuid.uuid4().hex
+    env = _spawn_env(tag, lane_kind); tag = env["SABO_RUN_ID"]
     try:
         proc = subprocess.Popen(argv, cwd=str(repo_path), env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -556,15 +566,20 @@ def c2_precheck(repo, branch, pre_head):
         raise Fail(f"HEAD {cur_head} is not descended from pre-spawn {pre_head} (rewritten history)")
     git(repo, "reset", "--soft", pre_head, check=True)
 
-def attach_branch(repo, branch, platform=False, base_override=""):
+def attach_branch(repo, branch, platform=False, base_override="", net_timeout=120):
     has_origin = git(repo, "remote", "get-url", "origin").returncode == 0
     recorded = git_out(repo, "config", "--get", f"branch.{branch}.opencodeBase")
     override = (base_override or "").strip().removeprefix("refs/remotes/origin/").removeprefix("refs/heads/").removeprefix("origin/")
     if has_origin:
         git(repo, "remote", "set-head", "origin", "--auto")
-        res = git(repo, "fetch", "--prune", "origin")
+        net_timeout = _timeout_seconds(net_timeout, "net_timeout_seconds", 120); res = None
+        for delay in (0, 2, 4):  # C8: retry only the fetch (3 attempts, 2s/4s backoff), not whole attach; a timeout is terminal (C7)
+            if delay: time.sleep(delay)
+            res = git(repo, "fetch", "--prune", "origin", timeout=net_timeout)
+            if res.returncode in (0, 124): break
         if res.returncode != 0:
-            raise Fail(f"fetch failed in {repo}; sync before dispatch")
+            if res.returncode == 124: raise Fail(f"fetch timed out after {net_timeout}s in {repo}; sync before dispatch")
+            raise Fail(f"fetch failed in {repo} after 3 attempts ({(res.stderr or '').strip()[:300]}); sync before dispatch")
         head_ref = git_out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
         if override:
             base_name = override
@@ -589,8 +604,7 @@ def attach_branch(repo, branch, platform=False, base_override=""):
                     base_name = cand
                     break
         if not base_name:
-            cur = git_out(repo, "branch", "--show-current")
-            base_name = cur if cur and not cur.startswith("opencode/") else "main"
+            cur = git_out(repo, "branch", "--show-current"); base_name = cur if cur and not cur.startswith("opencode/") else "main"
         base_ref = f"refs/heads/{base_name}"
         if not has_ref(repo, base_ref):
             raise Fail(f"local-only repo (no origin): base branch {base_override or base_name} does not exist")
@@ -598,8 +612,7 @@ def attach_branch(repo, branch, platform=False, base_override=""):
         raise Fail(f"recorded base {recorded} != current base {base_name} on {branch}; merge base and rerun")
     if effective_dirty(repo, platform).strip():
         raise Fail(f"dirty tree in {repo}; refusing dispatch on a dirty checkout")
-    local_sha = git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
-    origin_sha = ""
+    local_sha = git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"); origin_sha = ""
     if has_origin:
         origin_sha = git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}")
     if local_sha and origin_sha and local_sha != origin_sha:
@@ -618,16 +631,14 @@ def attach_branch(repo, branch, platform=False, base_override=""):
         git(repo, "checkout", "-q", "-b", branch, base_ref, check=True)
     if not recorded:
         git(repo, "config", f"branch.{branch}.opencodeBase", base_name)
-    base_sha = git_out(repo, "rev-parse", base_ref)
-    pre_head = git_out(repo, "rev-parse", "HEAD")
-    merge_base_sha = git_out(repo, "merge-base", base_ref, "HEAD") or base_sha
+    base_sha = git_out(repo, "rev-parse", base_ref); pre_head = git_out(repo, "rev-parse", "HEAD"); merge_base_sha = git_out(repo, "merge-base", base_ref, "HEAD") or base_sha
     return base_name, base_sha, pre_head, has_origin, merge_base_sha
 
-def remote_branch_sha(repo, branch):
-    res = git(repo, "ls-remote", "origin", f"refs/heads/{branch}")
-    if res.returncode != 0 or not res.stdout.strip():
-        return ""
-    return res.stdout.split()[0]
+def remote_branch_sha(repo, branch, timeout=120):
+    timeout = _timeout_seconds(timeout, "net_timeout_seconds", 120)
+    res = git(repo, "ls-remote", "origin", f"refs/heads/{branch}", timeout=timeout)
+    if res.returncode == 124: raise Fail(f"ls-remote timed out after {timeout}s in {repo}")
+    return "" if res.returncode != 0 or not res.stdout.strip() else res.stdout.split()[0]
 
 def notify(cfg, task_row, state):
     url = cfg["worker"].get("notify_url") or ""
@@ -684,26 +695,18 @@ def recover_interrupted(conn, cfg=None, config_path=None):
             conn.execute("UPDATE runs SET ended_at = ?, rc = -1, evidence_json = ? WHERE id = ?", (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), json.dumps(run_ev), run["id"]))
         conn.commit()
 def gh_pr_list_url(cfg, repo, branch):
-    raw = cfg["worker"].get("net_timeout_seconds"); timeout = int(raw) if raw not in (None, "") else 120
-    res = run_cmd([cfg["lanes"].get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout)
-    m = re.search(r"https?://[^\s\"',}\]]+", res.stdout or "") if res.returncode == 0 else None
-    return m.group(0) if m else ""
+    timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); res = run_cmd([(cfg.get("lanes") or {}).get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
+    if res.returncode == 124: raise Fail(f"gh pr list timed out after {timeout}s")
+    m = re.search(r"https?://[^\s\"',}\]]+", res.stdout or "") if res.returncode == 0 else None; return m.group(0) if m else ""
 
 class Executor:
     def __init__(self, cfg, config_path, conn, task):
-        self.cfg, self.conn = cfg, conn
-        self.task, self.repo = dict(task), Path(task["repo_path"])
-        self.branch, self.session_id = task["branch"], task["session_id"]
-        self.ticket = str(task["id"])
-        self.state_dir = state_db_path(cfg, config_path).parent
-        self.config_dir = Path(config_path).resolve().parent
-        self.is_platform = self.repo.resolve() == self.config_dir
-        self.run_timeout = int(cfg["worker"].get("run_timeout_seconds") or 0)
-        self.verify_timeout = int(cfg["worker"].get("verify_timeout_seconds") or 900)
-        self.start_branch = self.base_name = ""
-        self.attached = False
-        self.spawned = False
-        self.review_round = 0
+        self.cfg, self.conn = cfg, conn; self.task, self.repo = dict(task), Path(task["repo_path"])
+        self.branch, self.session_id = task["branch"], task["session_id"]; self.ticket = str(task["id"])
+        self.state_dir = state_db_path(cfg, config_path).parent; self.config_dir = Path(config_path).resolve().parent
+        self.is_platform = self.repo.resolve() == self.config_dir; self.start_branch = self.base_name = ""
+        self.run_timeout = _worker_timeout(cfg, "run_timeout_seconds", 3600); self.verify_timeout = _worker_timeout(cfg, "verify_timeout_seconds", 900)
+        self.net_timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); self.review_timeout = _worker_timeout(cfg, "review_timeout_seconds", 900); self.attached = False; self.spawned = False; self.review_round = 0
     def spawn(self, lane_label, model, agent, prompt):
         prompt = trust_block().rstrip("\n") + "\n" + prompt
         lane_kind = "review" if lane_label.startswith("review") else "build"
@@ -713,8 +716,8 @@ class Executor:
             session_id = f"{self.session_id}_review{self.review_round}_{uuid.uuid4().hex[:8]}"
         ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex)}  # journaled BEFORE spawn
         run_id = journal_start(self.conn, self.task["id"], lane_label, ev); self.spawned = True
-        rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt,
-                                           self.run_timeout, lane_kind=lane_kind, tag=tag)
+        rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt,  # D4: review timeout ONLY for review lane
+                                           self.review_timeout if lane_kind == "review" else self.run_timeout, lane_kind=lane_kind, tag=tag)
         journal_end(self.conn, run_id, rc, {**ev, "stdout": out, "stderr": err, "run_tag": tag})
         if rc == 130 and _STOP.is_set():  # graceful stop: leave task active for F18 recovery
             raise InterruptedError("worker stopped by signal")
@@ -726,7 +729,7 @@ class Executor:
         while True:
             run_id = journal_start(self.conn, self.task["id"], "verify",  # tag journaled BEFORE spawn
                                    {"cmd": verify_cmd, "turn": turns, "run_tag": (tag := uuid.uuid4().hex)})
-            venv = {**os.environ, "SABO_RUN_ID": tag}
+            venv = _spawn_env(tag)  # C6: same builder as agent spawn (GH_TOKEN stripped, SABO_RUN_ID kept)
             res = run_cmd(["bash", "-c", verify_cmd], cwd=self.repo, timeout=self.verify_timeout, env=venv)
             journal_end(self.conn, run_id, res.returncode,
                         {"cmd": verify_cmd, "turn": turns, "run_tag": tag, "stdout": res.stdout, "stderr": res.stderr})
@@ -925,11 +928,9 @@ class Executor:
         tid = self.task["id"]  # already claimed queued->running by execute_task
         try:
             self.start_branch = git_out(self.repo, "branch", "--show-current")
-            session_dir = self.state_dir / "sessions" / self.session_id
-            session_dir.mkdir(parents=True, exist_ok=True)
-            (session_dir / "session-created").touch(exist_ok=True)
+            session_dir = self.state_dir / "sessions" / self.session_id; session_dir.mkdir(parents=True, exist_ok=True); (session_dir / "session-created").touch(exist_ok=True)
             base_name, base_sha, pre_head, has_origin, merge_base_sha = attach_branch(
-                self.repo, self.branch, platform=self.is_platform, base_override=self.task.get("base_override") or "")
+                self.repo, self.branch, platform=self.is_platform, base_override=self.task.get("base_override") or "", net_timeout=self.net_timeout)
             self.base_name = base_name
             self.attached = True
             self.task["base"] = base_name
@@ -999,10 +1000,11 @@ class Executor:
                             empty_at, platform=self.is_platform)
         if has_origin:
             gitleaks_range_scan(self.cfg, self.repo, self.branch)
-            res = git(self.repo, "push", "origin", self.branch)
+            res = git(self.repo, "push", "origin", self.branch, timeout=self.net_timeout)
+            if res.returncode == 124: raise Fail(f"push timed out after {self.net_timeout}s for {self.ticket}")
             if res.returncode != 0:
                 raise Fail(f"push failed for {self.ticket}: {(res.stderr or '').strip()[:300]}")
-            remote = remote_branch_sha(self.repo, self.branch)
+            remote = remote_branch_sha(self.repo, self.branch, timeout=self.net_timeout)
             if remote != head:
                 raise Fail(f"push guarantee violated: remote {remote or 'unknown'} != local {head}")
         cas(self.conn, self.task["id"], {"pushing"}, "pushing", pushed_sha=head)
@@ -1018,7 +1020,8 @@ class Executor:
         res = run_cmd([gh, "pr", "create", "--head", self.branch, "--base", base_name,
                        "--title", f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}",
                        "--body", f"sabo task {self.ticket} verify=pass review={review_state} pushed={head}"],
-                      cwd=self.repo)
+                      cwd=self.repo, timeout=self.net_timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
+        if res.returncode == 124: raise Fail(f"gh pr create timed out after {self.net_timeout}s for {self.ticket}")
         url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
         if res.returncode != 0 or not url:
             found = gh_pr_list_url(self.cfg, self.repo, self.branch)
@@ -1068,8 +1071,7 @@ def execute_task(cfg, config_path, db_path, task_id):
                 base_override = repo.get("base", "") or ""
                 break
         task = dict(row)
-        task["no_review"] = bool(row["no_review"])
-        task["verify_cmd"] = verify_cmd; task["base_override"] = base_override
+        task["no_review"] = bool(row["no_review"]); task["verify_cmd"] = verify_cmd; task["base_override"] = base_override
         if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid(), pid_start=pid_start_time(os.getpid())):
             return
         ex = None
@@ -1482,11 +1484,13 @@ def main(argv=None):
         print(USAGE, end="")
         return 0 if rest else 2
     cmd, args = rest[0], rest[1:]
-    cfg = load_config(config_path)
+    try: cfg = load_config(config_path)
+    except Fail as exc: print(f"sabo: {exc}", file=sys.stderr); return 1
     dispatch = {"init": cmd_init, "add": cmd_add, "run": cmd_run, "status": cmd_status,
                 "log": cmd_log, "retry": cmd_retry, "worker": cmd_worker}
     if cmd in dispatch:
-        return dispatch[cmd](cfg, config_path, args)
+        try: return dispatch[cmd](cfg, config_path, args)
+        except Fail as exc: print(f"sabo: {exc}", file=sys.stderr); return 1
     print(f"sabo: unknown subcommand: {cmd}", file=sys.stderr)
     print(USAGE, file=sys.stderr)
     return 2
