@@ -6,23 +6,7 @@ States queued->running->verifying->pushing->reviewing->pushing->done; terminal f
 Local-only verify=pass ends done+local_only=1 (PF5), the only done-without-PR path; verify=none ends unverified (D1).
 """
 
-import errno
-import fcntl
-import hashlib
-import json
-import os
-import re
-import shutil
-import signal
-import sqlite3
-import subprocess
-import sys
-import tempfile
-import threading
-import time
-import tomllib
-import urllib.request
-import uuid
+import errno, fcntl, hashlib, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, tomllib, urllib.request, uuid
 from pathlib import Path
 
 ACTIVE_STATES = ("running", "verifying", "reviewing", "pushing")
@@ -50,24 +34,21 @@ CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEX
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL,
   lane TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, rc INTEGER, evidence_json TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);"""
-
-class Fail(Exception):
-    pass
-
+class Fail(Exception): pass
 TIMEOUT_DEFAULTS = {"run_timeout_seconds": 3600, "verify_timeout_seconds": 900, "net_timeout_seconds": 120, "review_timeout_seconds": 900}
-
-def _timeout_seconds(raw, key, default):
+STATE_MAX_DEFAULT = 16106127360
+def _nonneg_int(raw, key, default, unit=""):
     if raw in (None, ""): return default
     try: val = int(raw) if not isinstance(raw, float) or raw.is_integer() else -1
     except (TypeError, ValueError, OverflowError): val = -1
-    if isinstance(raw, bool) or val < 0: raise Fail(f"invalid [worker] {key}={raw!r}: expected non-negative integer seconds")
+    if isinstance(raw, bool) or val < 0: raise Fail(f"invalid [worker] {key}={raw!r}: expected non-negative integer{unit}")
     return val
-
+def _timeout_seconds(raw, key, default): return _nonneg_int(raw, key, default, " seconds")
+def _state_max_bytes(raw): return _nonneg_int(raw, "state_max_bytes", STATE_MAX_DEFAULT, " bytes")
 def _worker_timeout(cfg, key, default): return _timeout_seconds((cfg.get("worker") or {}).get(key), key, default)
-
+def _worker_state_max(cfg): return _state_max_bytes((cfg.get("worker") or {}).get("state_max_bytes"))
 def toml_str(value):
     return json.dumps(str(value), ensure_ascii=False)
-
 def write_toml(path, cfg):  # init-create only (C12: cmd_add rewrites [[repos]] blocks in place, never full-rewrite)
     lines = []
     if cfg.get("state_db"): lines.append(f"state_db = {toml_str(cfg['state_db'])}")
@@ -81,14 +62,14 @@ def write_toml(path, cfg):  # init-create only (C12: cmd_add rewrites [[repos]] 
     worker = cfg.get("worker", {})
     lines += ["", "[worker]"]
     for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds", "review_timeout_seconds"): lines.append(f"{key} = {_worker_timeout(cfg, key, TIMEOUT_DEFAULTS.get(key, 0))}")
+    lines.append(f"state_max_bytes = {_worker_state_max(cfg)}")
     lines.append(f"notify_url = {toml_str(worker.get('notify_url', ''))}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
 def load_config(path):
     cfg = {"repos": [], "state_db": ".sabo/state.db", "workspace": "",
            "lanes": {"build": "", "review": "", "plan": "", "build_fallback": "",
                      "opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"},
-           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120, "review_timeout_seconds": 900, "verify_timeout_seconds": 900, "notify_url": ""}}
+           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120, "review_timeout_seconds": 900, "verify_timeout_seconds": 900, "state_max_bytes": STATE_MAX_DEFAULT, "notify_url": ""}}
     if path.exists():
         with path.open("rb") as fh:
             raw = tomllib.load(fh)
@@ -98,19 +79,18 @@ def load_config(path):
         for key in raw.get("lanes", {}):
             if isinstance(raw["lanes"][key], str):
                 cfg["lanes"][key] = raw["lanes"][key]
-        for key in ("poll_seconds","run_timeout_seconds","verify_timeout_seconds","net_timeout_seconds","review_timeout_seconds","notify_url"):
+        for key in ("poll_seconds","run_timeout_seconds","verify_timeout_seconds","net_timeout_seconds","review_timeout_seconds","state_max_bytes","notify_url"):
             if key in raw.get("worker", {}):
                 cfg["worker"][key] = raw["worker"][key]
         cfg["repos"] = [r for r in raw.get("repos", []) if isinstance(r, dict)]
     for key, dflt in TIMEOUT_DEFAULTS.items(): cfg["worker"][key] = _worker_timeout(cfg, key, dflt)  # fail-clean: Fail names the key, never bare ValueError
+    cfg["worker"]["state_max_bytes"] = _worker_state_max(cfg)
     for key, dflt in {"opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"}.items():
         val = cfg["lanes"].get(key) or cfg.get(key) or ""; cfg["lanes"][key] = val if isinstance(val, str) and val else dflt
     return cfg
-
 def state_db_path(cfg, config_path):
     raw = cfg.get("state_db") or ".sabo/state.db"; p = Path(raw)
     return p if p.is_absolute() else config_path.resolve().parent / p
-
 def connect(db_path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=30); conn.row_factory = sqlite3.Row
@@ -122,7 +102,6 @@ def connect(db_path):
 def pid_start_time(pid):
     try: return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])  # field 22
     except Exception: return None
-
 def cas(conn, task_id, expected, new_state, **fields):
     allowed = {"verify", "review", "pushed_sha", "pr_url", "pid", "pid_start", "repo_path", "task"}
     sets = ["state = ?", "updated = ?"]
@@ -139,19 +118,16 @@ def cas(conn, task_id, expected, new_state, **fields):
                        [*vals, task_id, *expected])
     conn.commit()
     return cur.rowcount == 1
-
 def journal_start(conn, task_id, lane, evidence):
     cur = conn.execute("INSERT INTO runs (task_id, lane, started_at, evidence_json) VALUES (?, ?, ?, ?)",
                        (task_id, lane, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         json.dumps(redact_ev(evidence))))
     conn.commit()
     return cur.lastrowid
-
 def journal_end(conn, run_id, rc, evidence):
     conn.execute("UPDATE runs SET ended_at = ?, rc = ?, evidence_json = ? WHERE id = ?",
                  (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), rc, json.dumps(redact_ev(evidence)), run_id))
     conn.commit()
-
 def _persist_journal_failure(conn, task_id, run_id):
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()); ev = '{"redaction_failed": true}'
     try:
@@ -159,14 +135,12 @@ def _persist_journal_failure(conn, task_id, run_id):
         else: conn.execute("INSERT INTO runs (task_id,lane,started_at,ended_at,rc,evidence_json) VALUES (?, 'finalize', ?, ?, 1, ?)", (task_id, now, now, ev))
         conn.commit()
     except Exception: pass
-
 def merge_evidence(conn, run_id, **extra):
     row = conn.execute("SELECT evidence_json FROM runs WHERE id = ?", (run_id,)).fetchone()
     ev = json.loads(row["evidence_json"]) if row else {}
     ev.update(redact_ev(extra))
     conn.execute("UPDATE runs SET evidence_json = ? WHERE id = ?", (json.dumps(ev), run_id)); conn.commit()
     return ev
-
 def run_cmd(argv, cwd=None, timeout=0, env=None, input_text=None):
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd) if cwd else None, env=env,
@@ -186,7 +160,6 @@ def run_cmd(argv, cwd=None, timeout=0, env=None, input_text=None):
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE_PROCS.pop(proc.pid, None)
-
 def redact_text(text):
     if not isinstance(text, str) or not text: return text
     reg = Path(__file__).resolve().parent / "secret-registry.sh"
@@ -194,12 +167,10 @@ def redact_text(text):
     res = run_cmd(["bash", str(reg), "redact", "--all"], input_text=text)
     if res.returncode != 0: raise Fail("redaction failed (fail-closed): secret-registry redact failed; refusing to journal raw text")
     return res.stdout
-
 def redact_ev(ev):
     return {k: redact_text(v) if isinstance(v, str) else v for k, v in ev.items()}
 
 _TRUST = {}
-
 def trust_block():
     if "v" not in _TRUST:
         p = Path(__file__).resolve().parent / "trust-preamble.txt"
@@ -209,35 +180,28 @@ def trust_block():
             raise Fail(f"missing trust preamble: {p} ({exc})")
         if not _TRUST["v"].strip(): raise Fail(f"empty trust preamble: {p}")
     return _TRUST["v"]
-
 def git(repo, *args, check=False, timeout=0):
     res = run_cmd(["git", "-C", str(repo), *args], timeout=timeout)
     if check and res.returncode != 0: raise Fail(f"git {' '.join(args)} failed rc={res.returncode}: {(res.stderr or '').strip()[:300]}")
     return res
-
 def git_out(repo, *args):
     res = git(repo, *args)
     return res.stdout.strip() if res.returncode == 0 else ""
-
 def has_ref(repo, ref):
     return git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0
-
 def is_ancestor(repo, anc, desc):
     return git(repo, "merge-base", "--is-ancestor", anc, desc).returncode == 0
-
 def dirty_text(repo):
     res = git(repo, "status", "--porcelain")
     if res.returncode != 0: raise Fail(f"git status failed in {repo} rc={res.returncode}")
     return res.stdout
 
 PLATFORM_EXEMPT = ("ATTENTION.md", "RISK-LOG.md")
-
 def effective_dirty(repo, platform=False):
     text = dirty_text(repo)
     if not platform: return text
     return "".join(l for l in text.splitlines(keepends=True)
                    if l[3:].strip() not in PLATFORM_EXEMPT)
-
 def canonical_repo_key(repo_path):
     res = git(repo_path, "rev-parse", "--git-common-dir")
     if res.returncode == 0 and res.stdout.strip():
@@ -245,11 +209,9 @@ def canonical_repo_key(repo_path):
         if not common.is_absolute(): common = Path(repo_path) / common
         return str(common.resolve())
     return str(Path(repo_path).resolve())
-
 def repo_lock_path(state_dir, repo_path):
     digest = hashlib.sha1(canonical_repo_key(repo_path).encode()).hexdigest()
     return state_dir / "locks" / f"{digest}.lock"
-
 def kill_tagged_leftovers(tag):
     if not tag or not Path("/proc").is_dir(): return
     skip = set()
@@ -282,16 +244,20 @@ def kill_tagged_leftovers(tag):
                 os.kill(pid, 9)
             except OSError: pass
 
-def _pin_xdg(env, root):  # D5 v0.9 MODEL_STATE: per-session XDG trio 0700 + auth symlink -> real auth (resolved pre-pin; OPENCODE_AUTH_FILE > ambient XDG > ~/.local/share)
+def _pin_xdg(env, root):  # D5+R5b: per-session XDG quartet 0700; auth symlink -> real auth; config/opencode -> shared real config (resolved pre-pin)
     auth = Path(env.get("OPENCODE_AUTH_FILE") or (Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "auth.json"))
-    data, state, cache = root / "data", root / "state", root / "cache"
-    for d in (root, data, data / "opencode", state, cache):
+    real_cfg = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    data, state, cache, config = root / "data", root / "state", root / "cache", root / "config"
+    for d in (root, data, data / "opencode", state, cache, config):
         d.mkdir(parents=True, exist_ok=True); os.chmod(d, 0o700)
     link = data / "opencode" / "auth.json"
     if auth.is_file() and auth.resolve() != link.resolve():
         link.unlink(missing_ok=True)
         if not link.is_symlink(): link.symlink_to(auth)
-    env.update(XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache), OPENCODE_DISABLE_AUTOUPDATE="1")  # DATA/CONFIG stay ambient: live probe 2027-01-02 proved pinning XDG_DATA_HOME breaks opencode-go model resolution even with auth symlink (global opencode.db carries provider state); per-ticket isolation deferred to container storage work
+    cfg_link = config / "opencode"
+    if cfg_link.is_symlink() and cfg_link.resolve() != real_cfg.resolve(): cfg_link.unlink()
+    if not cfg_link.is_symlink() and not cfg_link.exists(): cfg_link.symlink_to(real_cfg)
+    env.update(XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache), XDG_CONFIG_HOME=str(config), OPENCODE_DISABLE_AUTOUPDATE="1")  # DATA stays ambient (epic un-pin: pinning XDG_DATA_HOME breaks opencode-go resolution); CONFIG pinned+symlinked per R5b
     return env
 
 def _spawn_env(tag, lane_kind="build", session_dir=None):
@@ -620,17 +586,42 @@ def notify(cfg, task_row, state):
     except Exception:
         pass  # fire-and-forget: notify failure never changes task state
 
-def gc_sessions(state_dir):
-    root = state_dir / "sessions"
-    if not root.is_dir(): return
-    cutoff = time.time() - 7 * 86400
-    for child in root.iterdir():
-        if not child.is_dir(): continue
+def _tree_bytes(root):
+    total = 0
+    if not root.is_dir(): return 0
+    for p in root.rglob("*"):
         try:
-            newest = child.stat().st_mtime
-            for p in child.rglob("*"): newest = max(newest, p.stat().st_mtime)
-        except OSError: continue
+            if p.is_file() and not p.is_symlink(): total += p.stat().st_size
+        except OSError: pass
+    return total
+
+def _active_sessions(conn):
+    marks = ",".join("?" for _ in ACTIVE_STATES)
+    return [r["session_id"] for r in conn.execute(f"SELECT session_id FROM tasks WHERE state IN ({marks})", ACTIVE_STATES).fetchall() if r["session_id"]]
+
+def gc_sessions(state_dir, max_bytes=None, active=()):
+    root = state_dir / "sessions"; cutoff = time.time() - 7 * 86400
+    max_bytes = STATE_MAX_DEFAULT if max_bytes is None else int(max_bytes); active = tuple(active or ())
+    def cands():
+        if not root.is_dir(): return []
+        out = []
+        for child in root.iterdir():
+            if not child.is_dir() or child.is_symlink() or child.name == "quarantine" or (child / "quarantine").exists(): continue
+            if any(child.name == sid or child.name.startswith(sid + "_") for sid in active): continue
+            try:
+                newest = child.stat().st_mtime
+                for p in child.rglob("*"): newest = max(newest, p.stat().st_mtime)
+            except OSError: continue
+            out.append((newest, child))
+        return sorted(out)
+    for newest, child in cands():
         if newest < cutoff: shutil.rmtree(child, ignore_errors=True)
+    soft = max_bytes * 4 // 5; size = _tree_bytes(state_dir)
+    if size >= soft:
+        for _newest, child in cands():  # oldest-first beyond 7-day rule until under 80%
+            if size < soft: break
+            shutil.rmtree(child, ignore_errors=True); size = _tree_bytes(state_dir)
+    return size, size >= max_bytes
 
 def recover_interrupted(conn, cfg=None, config_path=None):
     marks = ",".join("?" for _ in ACTIVE_STATES)
@@ -742,7 +733,7 @@ class Executor:
             self.review_round += 1
             session_id = f"{self.session_id}_review{self.review_round}_{uuid.uuid4().hex[:8]}"
         session_dir = self.state_dir / "sessions" / session_id  # D5: XDG root per spawn session (build ses_sabo_<tid>, review suffixed)
-        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex), "xdg_data_home": str(session_dir / "data"), "xdg_state_home": str(session_dir / "state"), "xdg_cache_home": str(session_dir / "cache")}  # journaled BEFORE spawn
+        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex), "xdg_data_home": str(session_dir / "data"), "xdg_state_home": str(session_dir / "state"), "xdg_cache_home": str(session_dir / "cache"), "xdg_config_home": str(session_dir / "config")}  # journaled BEFORE spawn
         run_id = journal_start(self.conn, self.task["id"], lane_label, ev); self.spawned = True
         spawn_timeout = self.review_timeout if lane_kind == "review" else self.run_timeout  # D4: review timeout ONLY for review lane
         rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt, spawn_timeout, lane_kind=lane_kind, tag=tag, session_dir=session_dir)
@@ -1356,17 +1347,20 @@ def cmd_worker(cfg, config_path, args):
     try:
         conn = connect(db_path)
         recover_interrupted(conn, cfg, config_path)
+        active = _active_sessions(conn)
         conn.close()
-        gc_sessions(db_path.parent)
-        last_gc = time.monotonic()
-        failures = 0
-        poll = 5
+        state_max = _worker_state_max(cfg)
+        state_bytes, over_hard = gc_sessions(db_path.parent, state_max, active)
+        if over_hard: print(f"sabo worker: storage ceiling hard-stop .sabo={state_bytes} >= state_max_bytes={state_max}; refusing new spawns", file=sys.stderr, flush=True)
+        last_gc = time.monotonic(); failures = 0; poll = 5; ceiling_seen = set()
         while True:
             if _STOP.is_set():
                 rc = 130
                 break
-            if time.monotonic() - last_gc >= 3600:  # hourly session GC (default on; >= daily, covers XDG dirs under sessions/ incl. review-suffixed)
-                try: gc_sessions(db_path.parent)
+            if time.monotonic() - last_gc >= 3600:  # hourly GC: 7-day + 80% soft-cap reap; computes .sabo size
+                try:
+                    conn = connect(db_path); active = _active_sessions(conn); conn.close()
+                    state_bytes, over_hard = gc_sessions(db_path.parent, state_max, active)
                 except Exception: pass
                 last_gc = time.monotonic()
             for _tid in [t for t, (th, _k) in threads.items() if not th.is_alive()]:
@@ -1374,6 +1368,7 @@ def cmd_worker(cfg, config_path, args):
             try:
                 cfg = load_config(config_path)
                 poll = float(cfg["worker"].get("poll_seconds") or 5)
+                state_max = _worker_state_max(cfg)
                 conn = connect(db_path)
                 rows = conn.execute("SELECT id, repo_path FROM tasks WHERE state = 'queued' ORDER BY id").fetchall()
                 conn.close()
@@ -1385,12 +1380,22 @@ def cmd_worker(cfg, config_path, args):
                     break
                 _STOP.wait(min(poll * (2 ** min(failures, 4)), 60))
                 continue
+            if over_hard:  # re-check size each poll so manual shrink unblocks without restart
+                state_bytes = _tree_bytes(db_path.parent); over_hard = state_bytes >= state_max
             active_repos = {key for _tid, (th, key) in threads.items() if th.is_alive()}
             launched = False
             for row in rows:
                 if _STOP.is_set():
                     break
                 if row["id"] in threads and threads[row["id"]][0].is_alive():
+                    continue
+                if over_hard:  # hard ceiling: keep queued, journal evidence once, keep polling
+                    if row["id"] not in ceiling_seen:
+                        ceiling_seen.add(row["id"])
+                        msg = f"storage ceiling: .sabo={state_bytes} >= state_max_bytes={state_max}; spawn refused"
+                        print(f"sabo worker: {msg} (task {row['id']} stays queued)", file=sys.stderr, flush=True)
+                        ev = {"error": msg, "storage_ceiling": True, "state_bytes": state_bytes, "state_max_bytes": state_max}
+                        conn = connect(db_path); rid = journal_start(conn, row["id"], "storage", ev); journal_end(conn, rid, 1, ev); conn.close()
                     continue
                 try:
                     key = canonical_repo_key(row["repo_path"])

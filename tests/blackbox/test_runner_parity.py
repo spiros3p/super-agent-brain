@@ -133,6 +133,9 @@ with open(here / "invocations.jsonl", "a") as fh:
                          "agent": agent, "cwd": os.getcwd(), "prompt": prompt[:4000],
                          "pid": os.getpid(), "started": started, "ended": time.time(),
                          "gh_token": os.environ.get("GH_TOKEN"),
+                         "xdg_data": os.environ.get("XDG_DATA_HOME"), "xdg_state": os.environ.get("XDG_STATE_HOME"),
+                         "xdg_cache": os.environ.get("XDG_CACHE_HOME"), "xdg_config": os.environ.get("XDG_CONFIG_HOME"),
+                         "disable_autoupdate": os.environ.get("OPENCODE_DISABLE_AUTOUPDATE"),
                          "opencode_config": os.environ.get("OPENCODE_CONFIG_CONTENT")}) + "\n")
 sys.exit(rc)
 '''
@@ -223,7 +226,7 @@ def write_exe(path, body):
 
 
 class Fx:
-    def __init__(self, tmp_path, gitleaks_rc=0, build_fallback="", run_timeout=60, notify_url="", net_timeout=120, review_timeout=900):
+    def __init__(self, tmp_path, gitleaks_rc=0, build_fallback="", run_timeout=60, notify_url="", net_timeout=120, review_timeout=900, state_max_bytes=None):
         self.tmp = tmp_path
         self.ws = tmp_path / "ws"
         self.ws.mkdir()
@@ -238,6 +241,7 @@ class Fx:
         self.net_timeout = net_timeout
         self.review_timeout = review_timeout
         self.notify_url = notify_url
+        self.state_max_bytes = state_max_bytes
         self.write_config(build_fallback)
 
     def write_config(self, build_fallback=""):
@@ -251,7 +255,8 @@ class Fx:
             f'gitleaks_bin = {s(self.bin / "gitleaks-stub")}\n\n[worker]\n'
             f'poll_seconds = 1\nrun_timeout_seconds = {int(self.run_timeout)}\nverify_timeout_seconds = 60\n'
             f'net_timeout_seconds = {int(self.net_timeout)}\nreview_timeout_seconds = {int(self.review_timeout)}\n'
-            f'notify_url = {s(self.notify_url)}\n')
+            + (f'state_max_bytes = {int(self.state_max_bytes)}\n' if self.state_max_bytes is not None else '')
+            + f'notify_url = {s(self.notify_url)}\n')
 
     def make_repo(self, origin=True, name="app"):
         work = self.tmp / name
@@ -557,6 +562,49 @@ def test_local_only_repo(fx):
     assert any('"local_only": 1' in e for e in evs)
 
 
+def test_local_only_no_verify_ends_unverified(fx):
+    """R3/D1: local-only + verify=none -> local commit kept, pushed_sha is
+    the local head, pr empty, terminal unverified (not done)."""
+    work, _bare = fx.make_repo(origin=False)
+    fx.add_repo(work, verify="")
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("local only no verify")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified" and row["state"] != "done"
+    assert row["verify"] == "none" and "verify=none" in fx.status(tid)
+    assert row["pushed_sha"] == git(work, "rev-parse", f"opencode/{tid}")
+    assert row["pr_url"] == "" and "pr=-" in fx.status(tid)
+    assert fx.gh_invocations() == []
+    assert git(work, "show", f"opencode/{tid}:hello.txt") == "good"
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+
+
+def test_verify_none_review_repair_passes_through(fx):
+    """R3/D1 guard: a review-repair round treats verify=none as
+    pass-through, not failure; delivery ends unverified with PR."""
+    work, bare = fx.make_repo(origin=True)
+    fx.add_repo(work, verify="")
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "rejected", "stdout": "Must: add fix.txt\n"},
+        {"expect": "build", "files": {"fix.txt": "fixed"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("repair without verify")
+    fx.worker()
+    row = fx.task_row(tid)
+    assert row["state"] == "unverified" and row["verify"] == "none" and row["review"] == "approved"
+    assert row["pr_url"] == "https://example.invalid/pull/42"
+    assert git(bare, "show", f"opencode/{tid}:fix.txt") == "fixed"
+    gh_bodies = [" ".join(inv["argv"]) for inv in fx.gh_invocations()]
+    assert gh_bodies and all("verify=none" in b for b in gh_bodies)
+
+
 def test_reclone_resume_origin_branch(fx):
     work, bare = fx.make_repo(origin=True)
     fx.add_repo(work)
@@ -780,6 +828,7 @@ def test_lane_env_hardening(fx):
     cfg = reviews[0]["opencode_config"]
     assert '"webfetch":"deny"' in cfg and '"websearch":"deny"' in cfg
     assert '"shell":"deny"' in cfg and '"*.env.example":"allow"' in cfg
+    assert '"*.env.sample":"allow"' in cfg and '"*.env.template":"allow"' in cfg
 
 
 def test_symlink_lock_identity(fx):
@@ -1731,6 +1780,54 @@ def test_sigkill_mid_build_orphan_killed_stash_preserved_retry_clean(fx):
             os.kill(stub_pid, 9)
 
 
+def test_sigkill_recovery_quarantines_secret_and_stashes_orphan(fx):
+    """R3: SIGKILL orphan dirty edits go through the SAME preserve helper:
+    secret-named file quarantined (0700/0600), other work stashed, clean."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "sleep": 60,
+              "files": {".env": "k=v\n", "partial.txt": "partial work"}}])
+    tid = fx.enqueue("kill me with secret", no_review=True)
+    proc = _start_worker(fx)
+    stub_pid = None
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline and not fx.started():
+            time.sleep(0.1)
+        assert fx.started(), "stub build never started"
+        stub_pid = fx.started()[0]["pid"]
+        deadline = time.time() + 10
+        while time.time() < deadline and not ((work / "partial.txt").exists() and (work / ".env").exists()):
+            time.sleep(0.1)
+        assert (work / "partial.txt").exists() and (work / ".env").exists()
+        proc.kill()  # SIGKILL: finalize never runs
+        proc.wait(timeout=10)
+        assert _pid_alive(stub_pid), "orphan should survive the worker SIGKILL"
+        fx.worker()  # recovery pass via shared preserve_dirty helper
+        assert _wait_dead(stub_pid), "tagged orphan was not killed by recovery"
+        row = fx.task_row(tid)
+        assert row["state"] == "interrupted"
+        qdir = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine"
+        qfile = qdir / ".env"
+        assert qfile.read_text() == "k=v\n"
+        assert qdir.stat().st_mode & 0o777 == 0o700
+        assert qfile.stat().st_mode & 0o777 == 0o600
+        assert not (work / ".env").exists()
+        assert git(work, "status", "--porcelain") == ""
+        assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+        conn = fx.db()
+        ev = json.loads(conn.execute(
+            "SELECT evidence_json FROM runs WHERE task_id=? AND lane='build' ORDER BY id LIMIT 1",
+            (tid,)).fetchone()[0])
+        conn.close()
+        assert ev.get("run_tag") and ev.get("interrupted") is True
+        assert ev.get("stash_ref") and ev.get("quarantined") == [".env"]
+    finally:
+        _stop_worker(proc, sig=9)
+        if stub_pid and _pid_alive(stub_pid):
+            os.kill(stub_pid, 9)
+
+
 def test_sigkill_mid_verify_kills_verify_child(fx):
     """R1(3): verify runs carry SABO_RUN_ID (journaled before spawn);
     SIGKILL mid-verify -> recovery kills the verify child."""
@@ -2171,3 +2268,273 @@ def test_timeout_parsers_fail_clean_unit(tmp_path):
     cfg["worker"]["net_timeout_seconds"] = -1
     with pytest.raises(mod.Fail, match="net_timeout_seconds"):
         mod.gh_pr_list_url(cfg, ".", "b")
+
+
+def test_add_preserves_comment_owner_byte_identical_appended_key_placement(fx):
+    """R4/C12: sabo add rewrites ONLY the target [[repos]] block; comments,
+    unknown [owner] table and a key appended at EOF (under [owner]) stay
+    byte-identical/in place; base= survives re-add; re-add idempotent;
+    blocks stay before [lanes]/[owner] so EOF-appended keys land in the
+    last table, never in a repo entry."""
+    import tomllib
+    work, _bare = fx.make_repo(origin=True)
+    work2, _b2 = fx.make_repo(origin=True, name="app2")
+
+    def s(v):
+        return json.dumps(str(v))
+
+    owner_tail = '[owner]\nname = "team"\n# owner comment\nappended_key = "keep-me"\n'
+    (fx.ws / "sabo.toml").write_text(
+        '# keep-this-comment\nstate_db = ".sabo/state.db"\ncustom_top = "keep"\n\n'
+        f'[[repos]]\n# keep-inline\nname = "app"\npath = {s(work)}\nextra = "keep"\nverify = "old-verify"\nbase = "develop"\n# keep-after\n\n'
+        f'[lanes]\nbuild = "main/model"\nopencode_bin = {s(fx.bin / "opencode-stub")}\n'
+        f'gh_bin = {s(fx.bin / "gh-stub")}\ngitleaks_bin = {s(fx.bin / "gitleaks-stub")}\n\n'
+        f'[worker]\npoll_seconds = 1\n\n{owner_tail}')
+    fx.sabo("add", str(work), "--verify", "python3 verify.py")
+    text = (fx.ws / "sabo.toml").read_text()
+    assert text.startswith('# keep-this-comment\nstate_db = ".sabo/state.db"\ncustom_top = "keep"\n')
+    assert owner_tail in text  # [owner] table + EOF-appended key byte-identical
+    assert "# keep-inline" in text and 'extra = "keep"' in text and "# keep-after" in text  # in/after block preserved
+    assert "\n[worker]\npoll_seconds = 1\n\n[owner]\n" in text
+    with (fx.ws / "sabo.toml").open("rb") as fh:
+        cfg = tomllib.load(fh)
+    assert cfg["custom_top"] == "keep" and cfg["owner"]["appended_key"] == "keep-me"
+    assert len(cfg["repos"]) == 1 and cfg["repos"][0]["name"] == "app"
+    assert Path(cfg["repos"][0]["path"]) == work.resolve()
+    assert cfg["repos"][0]["verify"] == "python3 verify.py" and cfg["repos"][0]["base"] == "develop"  # base= survives
+    assert text.index("[[repos]]") < text.index("[lanes]") < text.index("[owner]")
+    first = text
+    fx.sabo("add", str(work), "--verify", "python3 verify.py")
+    assert (fx.ws / "sabo.toml").read_text() == first  # idempotent re-add
+    with (fx.ws / "sabo.toml").open("a") as fh:
+        fh.write('eof_key = "under-owner"\n')
+    with (fx.ws / "sabo.toml").open("rb") as fh:
+        cfg2 = tomllib.load(fh)
+    assert cfg2["owner"]["eof_key"] == "under-owner"  # appended at EOF lands in last table
+    assert all("eof_key" not in r for r in cfg2["repos"])
+    fx.sabo("add", str(work2), "--verify", "python3 verify.py")
+    text2 = (fx.ws / "sabo.toml").read_text()
+    assert owner_tail in text2 and 'eof_key = "under-owner"\n' in text2
+    assert text2.rindex("[[repos]]") < text2.index("[lanes]")  # new block inserted before tables, not at EOF
+    with (fx.ws / "sabo.toml").open("rb") as fh:
+        cfg3 = tomllib.load(fh)
+    assert [r["name"] for r in cfg3["repos"]] == ["app", "app2"]
+    assert cfg3["repos"][0]["base"] == "develop" and cfg3["owner"]["appended_key"] == "keep-me"
+
+
+def test_spawn_env_xdg_distinct_per_ticket_0700_auth_symlink(fx):
+    """R4/D5+R5b: every opencode spawn keeps XDG_DATA_HOME ambient (epic
+    un-pin fix), pins STATE/CACHE/CONFIG to per-session dirs under
+    state/sessions/<session_id>/ (0700), sets OPENCODE_DISABLE_AUTOUPDATE=1,
+    links auth under session data to the real auth file, and symlinks
+    <XDG_CONFIG_HOME>/opencode to the real shared config dir."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    real_auth = fx.tmp / "real-auth" / "auth.json"
+    real_auth.parent.mkdir(parents=True)
+    real_auth.write_text('{"opencode-go": {"key": "fake"}}\n')
+    real_config = fx.tmp / "real-config" / "opencode"
+    real_config.mkdir(parents=True)
+    (real_config / "opencode.json").write_text('{"model": "opencode-go/fake"}\n')
+    env = {"OPENCODE_AUTH_FILE": str(real_auth), "XDG_CONFIG_HOME": str(real_config.parent), "XDG_DATA_HOME": "/sentinel/xdg-data"}
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid1 = fx.enqueue("xdg one")
+    fx.sabo("worker", "--once", env_extra=env)
+    assert fx.task_row(tid1)["state"] == "done"
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("xdg two", no_review=True)
+    fx.sabo("worker", "--once", env_extra=env)
+    assert fx.task_row(tid2)["state"] == "done"
+    invs = fx.invocations()
+    assert invs
+    for inv in invs:
+        assert inv["disable_autoupdate"] == "1"
+        assert inv["xdg_data"] == "/sentinel/xdg-data"  # DATA stays ambient (un-pin)
+        root = Path(inv["xdg_state"]).parent
+        assert root.parent.name == "sessions"
+        assert inv["xdg_state"] == str(root / "state") and inv["xdg_cache"] == str(root / "cache")
+        assert inv["xdg_config"] == str(root / "config")
+        for d in (root, root / "data", root / "data" / "opencode", Path(inv["xdg_state"]), Path(inv["xdg_cache"]), Path(inv["xdg_config"])):
+            assert d.is_dir() and (d.stat().st_mode & 0o777) == 0o700, d
+        link = root / "data" / "opencode" / "auth.json"
+        assert link.is_symlink() and link.resolve() == real_auth.resolve()
+        cfg_link = Path(inv["xdg_config"]) / "opencode"
+        assert cfg_link.is_symlink() and cfg_link.resolve() == real_config.resolve()
+        assert (cfg_link / "opencode.json").read_text() == '{"model": "opencode-go/fake"}\n'  # shared config resolves
+    builds = build_invocations(fx)
+    assert len(builds) == 2 and builds[0]["xdg_state"] != builds[1]["xdg_state"]  # distinct per ticket
+    assert f"ses_sabo_{tid1}" in builds[0]["xdg_state"] and f"ses_sabo_{tid2}" in builds[1]["xdg_state"]
+    reviews = review_invocations(fx)
+    assert reviews and reviews[0]["xdg_state"] != builds[0]["xdg_state"]  # review has its own session dir
+
+
+def test_missing_session_stub_fallback_succeeds_with_evidence(fx):
+    """R4/D5: a session-not-found spawn failure retries once without
+    --session; the fallback is journaled in run evidence and the ticket
+    is not failed for the stale session id alone."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("stale session", no_review=True)
+    fx.plan([
+        {"expect": "build", "rc": 1, "stderr": f"Error: session not found: ses_sabo_{tid}"},
+        {"expect": "build", "files": {"hello.txt": "good"}},
+    ])
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"  # not failed for stale session alone
+    builds = build_invocations(fx)
+    assert len(builds) == 2
+    assert "--session" in builds[0]["argv"] and builds[0]["session"] == f"ses_sabo_{tid}"
+    assert "--session" not in builds[1]["argv"] and builds[1]["session"] is None  # retry without --session
+    conn = fx.db()
+    evs = [json.loads(r[0]) for r in conn.execute(
+        "SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'build' ORDER BY id", (tid,))]
+    conn.close()
+    assert any(ev.get("session_fallback") is True for ev in evs)
+    assert any(ev.get("missing_session") == f"ses_sabo_{tid}" for ev in evs)
+
+
+def test_sweep_redacts_jsonl_and_db_wal_artifacts(tmp_path):
+    """R4/D5: finalize sweep redacts .jsonl/.json session artifacts in
+    place and removes binary XDG db/-wal/-shm artifacts, so no raw
+    registered probe survives anywhere under the session dir."""
+    fx = Fx(tmp_path)
+    probe = "probe-secret-XYZ-12345"
+    env = _register_probe(tmp_path, probe)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("sweep xdg", no_review=True)
+    sess = fx.ws / ".sabo" / "sessions" / f"ses_sabo_{tid}"
+    data = sess / "data" / "opencode"
+    data.mkdir(parents=True)
+    (sess / "sess.jsonl").write_text(f"line {probe}\n")
+    (sess / "sess.json").write_text('{"k": "%s"}\n' % probe)
+    (data / "opencode.db").write_bytes(b"db " + probe.encode() + b"\n")
+    (data / "opencode.db-wal").write_bytes(b"wal " + probe.encode() + b"\n")
+    (data / "opencode.db-shm").write_bytes(b"shm " + probe.encode() + b"\n")
+    fx.sabo("worker", "--once", env_extra=env)
+    assert fx.task_row(tid)["state"] == "done"
+    assert probe not in (sess / "sess.jsonl").read_text() and "[REDACTED]" in (sess / "sess.jsonl").read_text()
+    assert probe not in (sess / "sess.json").read_text() and "[REDACTED]" in (sess / "sess.json").read_text()
+    for name in ("opencode.db", "opencode.db-wal", "opencode.db-shm"):
+        assert not (data / name).exists(), name
+    for p in sess.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            assert probe.encode() not in p.read_bytes(), p
+
+
+def test_gc_reaps_old_xdg_session_dirs(fx):
+    """R4/D5: gc_sessions (worker start + hourly in-loop) reaps old
+    session dirs including their XDG subdirs/artifacts."""
+    root = fx.ws / ".sabo" / "sessions"
+    old = root / "ses_sabo_old"
+    fresh = root / "ses_sabo_fresh"
+    (old / "data" / "opencode").mkdir(parents=True)
+    (fresh / "data" / "opencode").mkdir(parents=True)
+    old_db = old / "data" / "opencode" / "opencode.db-wal"
+    fresh_db = fresh / "data" / "opencode" / "opencode.db-wal"
+    old_db.write_text("x")
+    fresh_db.write_text("x")
+    old_t = time.time() - 8 * 86400
+    for p in sorted(old.rglob("*"), key=lambda p: len(str(p)), reverse=True):
+        os.utime(p, (old_t, old_t))
+    os.utime(old, (old_t, old_t))
+    fx.worker()  # startup GC
+    assert not old.exists() and fresh.exists() and fresh_db.exists()
+
+
+def test_storage_soft_cap_reaps_oldest_sessions_keeps_active_and_quarantine(fx):
+    """R5b: over 80% soft cap, gc_sessions reaps session dirs oldest-first
+    beyond the 7-day rule until under 80%, skipping active/running session
+    dirs, quarantine, and state.db."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("active holder")
+    conn = fx.db()
+    conn.execute("UPDATE tasks SET state = 'running', pid = ?, pid_start = NULL WHERE id = ?",
+                 (os.getpid(), int(tid)))
+    conn.commit(); conn.close()
+    root = fx.ws / ".sabo" / "sessions"
+    active = root / f"ses_sabo_{tid}"
+    old = root / "ses_sabo_oldest"
+    newer = root / "ses_sabo_newer"
+    for d in (active, old, newer):
+        (d / "data").mkdir(parents=True)
+    (active / "blob").write_bytes(b"a" * 200000)
+    (old / "blob").write_bytes(b"b" * 100000)
+    (newer / "blob").write_bytes(b"c" * 100000)
+    quarantine = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine"
+    quarantine.mkdir(parents=True)
+    (quarantine / "keep.txt").write_text("keep-me")
+    now = time.time()
+    for d, age in ((old, 3600), (newer, 1800), (active, 0)):
+        for p in sorted(d.rglob("*"), key=lambda x: len(str(x)), reverse=True):
+            os.utime(p, (now - age, now - age))
+        os.utime(d, (now - age, now - age))
+    mod = load_sabo_module()
+    total = mod._tree_bytes(fx.ws / ".sabo")
+    max_bytes = max(1, int((total - 50000) * 5 / 4))  # soft=0.8*max ~= total-50k
+    with (fx.ws / "sabo.toml").open("a") as fh:
+        fh.write(f"\nstate_max_bytes = {max_bytes}\n")
+    res = fx.sabo("worker", "--once")
+    assert "storage ceiling" not in res.stderr
+    assert not old.exists(), "oldest non-active session dir should be reaped for soft cap"
+    assert newer.exists() and active.exists(), "newer + active session dirs stay"
+    assert quarantine.exists() and (quarantine / "keep.txt").read_text() == "keep-me"
+    assert (fx.ws / ".sabo" / "state.db").exists()
+
+
+def test_storage_hard_cap_refuses_spawn_with_evidence_then_unblocks_after_shrink(tmp_path):
+    """R5b: >=100% hard cap keeps tasks queued with storage-ceiling evidence,
+    makes no spawn, and worker proceeds once the tree is manually shrunk."""
+    fx = Fx(tmp_path)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    tid = fx.enqueue("blocked by ceiling", no_review=True)
+    big = fx.ws / ".sabo" / "big.bin"
+    big.write_bytes(b"x" * 200000)
+    mod = load_sabo_module()
+    total = mod._tree_bytes(fx.ws / ".sabo")
+    max_bytes = max(1, total // 2)
+    with (fx.ws / "sabo.toml").open("a") as fh:
+        fh.write(f"\nstate_max_bytes = {max_bytes}\n")
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    res = fx.sabo("worker", "--once")
+    assert "storage ceiling" in res.stderr
+    assert fx.task_row(tid)["state"] == "queued"
+    assert not fx.invocations()
+    conn = fx.db()
+    evs = [json.loads(r[0]) for r in conn.execute(
+        "SELECT evidence_json FROM runs WHERE task_id = ? ORDER BY id", (int(tid),))]
+    conn.close()
+    assert any("storage ceiling" in (ev.get("error") or "") or ev.get("storage_ceiling") for ev in evs)
+    big.unlink()  # manual shrink
+    fx.sabo("worker", "--once")
+    assert fx.task_row(tid)["state"] == "done"
+    assert build_invocations(fx) and build_invocations(fx)[0]["agent"] == "build"
+
+
+def test_truncated_review_sets_diff_truncated_in_evidence_and_pr_body(fx):
+    """R4 (GLM §2 recorded): a review diff cut at 61440 bytes sets
+    diff_truncated in the review evidence and in the PR body."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good", "big.txt": "x" * 70000 + "\n"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
+    tid = fx.enqueue("big diff")
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "done"
+    conn = fx.db()
+    evs = [json.loads(r[0]) for r in conn.execute(
+        "SELECT evidence_json FROM runs WHERE task_id = ? AND lane = 'review' ORDER BY id", (tid,))]
+    conn.close()
+    assert evs and any(ev.get("diff_truncated") is True for ev in evs)
+    gh_bodies = [" ".join(inv["argv"]) for inv in fx.gh_invocations() if inv["argv"][:2] == ["pr", "create"]]
+    assert gh_bodies and all("diff_truncated=true" in b for b in gh_bodies)
+    reviews = review_invocations(fx)
+    assert reviews and "[diff truncated at 61440 bytes]" in reviews[0]["prompt"]
