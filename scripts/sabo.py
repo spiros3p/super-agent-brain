@@ -68,22 +68,16 @@ def _worker_timeout(cfg, key, default): return _timeout_seconds((cfg.get("worker
 def toml_str(value):
     return json.dumps(str(value), ensure_ascii=False)
 
-def write_toml(path, cfg):
+def write_toml(path, cfg):  # init-create only (C12: cmd_add rewrites [[repos]] blocks in place, never full-rewrite)
     lines = []
-    if cfg.get("state_db"):
-        lines.append(f"state_db = {toml_str(cfg['state_db'])}")
-    if cfg.get("workspace"):
-        lines.append(f"workspace = {toml_str(cfg['workspace'])}")
+    if cfg.get("state_db"): lines.append(f"state_db = {toml_str(cfg['state_db'])}")
+    if cfg.get("workspace"): lines.append(f"workspace = {toml_str(cfg['workspace'])}")
     for repo in cfg.get("repos", []):
-        lines += ["", "[[repos]]", f"name = {toml_str(repo.get('name', ''))}",
-                  f"path = {toml_str(repo.get('path', ''))}",
-                  f"verify = {toml_str(repo.get('verify', ''))}"]
-        if repo.get("base"):
-            lines.append(f"base = {toml_str(repo['base'])}")
+        lines += ["", "[[repos]]", f"name = {toml_str(repo.get('name', ''))}", f"path = {toml_str(repo.get('path', ''))}", f"verify = {toml_str(repo.get('verify', ''))}"]
+        if repo.get("base"): lines.append(f"base = {toml_str(repo['base'])}")
     lanes = cfg.get("lanes", {})
     lines += ["", "[lanes]"]
-    for key in ("build", "review", "plan", "build_fallback", "opencode_bin", "gh_bin", "gitleaks_bin"):
-        lines.append(f"{key} = {toml_str(lanes.get(key, ''))}")
+    for key in ("build", "review", "plan", "build_fallback", "opencode_bin", "gh_bin", "gitleaks_bin"): lines.append(f"{key} = {toml_str(lanes.get(key, ''))}")
     worker = cfg.get("worker", {})
     lines += ["", "[worker]"]
     for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds", "review_timeout_seconds"): lines.append(f"{key} = {_worker_timeout(cfg, key, TIMEOUT_DEFAULTS.get(key, 0))}")
@@ -194,14 +188,11 @@ def run_cmd(argv, cwd=None, timeout=0, env=None, input_text=None):
             _ACTIVE_PROCS.pop(proc.pid, None)
 
 def redact_text(text):
-    if not isinstance(text, str) or not text:
-        return text
+    if not isinstance(text, str) or not text: return text
     reg = Path(__file__).resolve().parent / "secret-registry.sh"
-    if not reg.exists():
-        raise Fail(f"redaction failed (fail-closed): missing {reg}")
+    if not reg.exists(): raise Fail(f"redaction failed (fail-closed): missing {reg}")
     res = run_cmd(["bash", str(reg), "redact", "--all"], input_text=text)
-    if res.returncode != 0:
-        raise Fail("redaction failed (fail-closed): secret-registry redact failed; refusing to journal raw text")
+    if res.returncode != 0: raise Fail("redaction failed (fail-closed): secret-registry redact failed; refusing to journal raw text")
     return res.stdout
 
 def redact_ev(ev):
@@ -221,8 +212,7 @@ def trust_block():
 
 def git(repo, *args, check=False, timeout=0):
     res = run_cmd(["git", "-C", str(repo), *args], timeout=timeout)
-    if check and res.returncode != 0:
-        raise Fail(f"git {' '.join(args)} failed rc={res.returncode}: {(res.stderr or '').strip()[:300]}")
+    if check and res.returncode != 0: raise Fail(f"git {' '.join(args)} failed rc={res.returncode}: {(res.stderr or '').strip()[:300]}")
     return res
 
 def git_out(repo, *args):
@@ -237,16 +227,14 @@ def is_ancestor(repo, anc, desc):
 
 def dirty_text(repo):
     res = git(repo, "status", "--porcelain")
-    if res.returncode != 0:
-        raise Fail(f"git status failed in {repo} rc={res.returncode}")
+    if res.returncode != 0: raise Fail(f"git status failed in {repo} rc={res.returncode}")
     return res.stdout
 
 PLATFORM_EXEMPT = ("ATTENTION.md", "RISK-LOG.md")
 
 def effective_dirty(repo, platform=False):
     text = dirty_text(repo)
-    if not platform:
-        return text
+    if not platform: return text
     return "".join(l for l in text.splitlines(keepends=True)
                    if l[3:].strip() not in PLATFORM_EXEMPT)
 
@@ -263,8 +251,7 @@ def repo_lock_path(state_dir, repo_path):
     return state_dir / "locks" / f"{digest}.lock"
 
 def kill_tagged_leftovers(tag):
-    if not tag or not Path("/proc").is_dir():
-        return
+    if not tag or not Path("/proc").is_dir(): return
     skip = set()
     pid = os.getpid()
     while pid and pid > 1 and pid not in skip:
@@ -281,8 +268,7 @@ def kill_tagged_leftovers(tag):
             env = (entry / "environ").read_bytes()
         except OSError:
             continue
-        if f"SABO_RUN_ID={tag}".encode() in env.split(b"\0"):
-            victims.append(int(entry.name))
+        if f"SABO_RUN_ID={tag}".encode() in env.split(b"\0"): victims.append(int(entry.name))
     for pid in victims:
         try:
             os.kill(pid, 15)
@@ -290,27 +276,39 @@ def kill_tagged_leftovers(tag):
             pass
     deadline = time.time() + 2
     for pid in victims:
-        while time.time() < deadline and Path(f"/proc/{pid}").exists():
-            time.sleep(0.05)
+        while time.time() < deadline and Path(f"/proc/{pid}").exists(): time.sleep(0.05)
         if Path(f"/proc/{pid}").exists():
             try:
                 os.kill(pid, 9)
             except OSError: pass
 
-def _spawn_env(tag, lane_kind="build"):
+def _pin_xdg(env, root):  # D5 v0.9 MODEL_STATE: per-session XDG trio 0700 + auth symlink -> real auth (resolved pre-pin; OPENCODE_AUTH_FILE > ambient XDG > ~/.local/share)
+    auth = Path(env.get("OPENCODE_AUTH_FILE") or (Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode" / "auth.json"))
+    data, state, cache = root / "data", root / "state", root / "cache"
+    for d in (root, data, data / "opencode", state, cache):
+        d.mkdir(parents=True, exist_ok=True); os.chmod(d, 0o700)
+    link = data / "opencode" / "auth.json"
+    if auth.is_file() and auth.resolve() != link.resolve():
+        link.unlink(missing_ok=True)
+        if not link.is_symlink(): link.symlink_to(auth)
+    env.update(XDG_DATA_HOME=str(data), XDG_STATE_HOME=str(state), XDG_CACHE_HOME=str(cache), OPENCODE_DISABLE_AUTOUPDATE="1")
+    return env
+
+def _spawn_env(tag, lane_kind="build", session_dir=None):
     env = dict(os.environ); env.pop("GH_TOKEN", None); env["SABO_RUN_ID"] = tag or uuid.uuid4().hex
     if lane_kind == "review": env["OPENCODE_CONFIG_CONTENT"] = REVIEW_CFG
     else: env.pop("OPENCODE_CONFIG_CONTENT", None)  # build lanes strip inherited cfg (bash env -u)
+    if session_dir: _pin_xdg(env, Path(session_dir))  # opencode spawns only; verify (no session_dir) keeps ambient XDG
     return env
 
-def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, lane_kind="build", tag=None):
+def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, lane_kind="build", tag=None, session_dir=None):
     argv = [cfg["lanes"]["opencode_bin"], "run", "--standalone"]
     if agent: argv += ["--agent", agent]
     if model: argv += ["-m", model]
     argv.append("--auto")
     if session_id: argv += ["--session", session_id]
     argv.append(prompt)
-    env = _spawn_env(tag, lane_kind); tag = env["SABO_RUN_ID"]
+    env = _spawn_env(tag, lane_kind, session_dir); tag = env["SABO_RUN_ID"]
     try:
         proc = subprocess.Popen(argv, cwd=str(repo_path), env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -375,8 +373,7 @@ def tree_digest(repo):
             h.update(b"\0" + rel.encode(errors="replace") + b"\0")
             pth = Path(repo) / rel
             try:
-                if pth.is_symlink():
-                    h.update(os.readlink(pth).encode(errors="replace"))
+                if pth.is_symlink(): h.update(os.readlink(pth).encode(errors="replace"))
                 else:
                     size = pth.stat().st_size
                     with pth.open("rb") as fh:
@@ -392,8 +389,7 @@ def provider_match(stderr_text):
 
 def resolve_gitleaks(cfg):
     val = cfg["lanes"].get("gitleaks_bin") or "gitleaks"
-    if "/" in val:
-        return val if Path(val).exists() else None
+    if "/" in val: return val if Path(val).exists() else None
     return shutil.which(val)
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbe4904"
@@ -401,14 +397,11 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbe4904"
 def secret_name_match(path):
     for seg in path.split("/"):
         s = seg.lower()
-        if s == "id_rsa.pub":
-            continue
+        if s == "id_rsa.pub": continue
         if s == ".env" or s.startswith(".env."):
-            if s.endswith((".example", ".sample", ".template")):
-                continue
+            if s.endswith((".example", ".sample", ".template")): continue
             return True
-        if s.endswith(".pem") or s.endswith(".key") or s.startswith("id_rsa"):
-            return True
+        if s.endswith(".pem") or s.endswith(".key") or s.startswith("id_rsa"): return True
     return False
 
 def junk_name_match(path):
@@ -421,8 +414,7 @@ def parse_name_status_z(text):
     while i < len(parts):
         status = parts[i]
         i += 1
-        if not status:
-            continue
+        if not status: continue
         if status[0] in "RC":
             i += 1  # source path, ungated
             path = parts[i] if i < len(parts) else ""
@@ -435,12 +427,10 @@ def parse_name_status_z(text):
 
 def check_staged_paths(repo):
     res = git(repo, "diff", "--cached", "--name-status", "-z")
-    if res.returncode != 0:
-        raise Fail("git diff --cached --name-status failed")
+    if res.returncode != 0: raise Fail("git diff --cached --name-status failed")
     secret, junk = [], []
     for status, path in parse_name_status_z(res.stdout):
-        if not path or status == "D":
-            continue
+        if not path or status == "D": continue
         if secret_name_match(path): secret.append(path)
         if status[0] in "ARC" and junk_name_match(path): junk.append(path)
     if secret:
@@ -472,8 +462,7 @@ def brief_secrets_scan(cfg, repo, branch, diff_u0):
         exc_ref = f"{base}:scripts/secret-exceptions.tsv"
         if base != EMPTY_TREE and git(repo, "cat-file", "-e", exc_ref).returncode == 0:
             shown = git(repo, "show", f"{base}:scripts/secret-exceptions.tsv")
-            if shown.returncode != 0:
-                raise Fail(f"git show {base}:scripts/secret-exceptions.tsv failed")
+            if shown.returncode != 0: raise Fail(f"git show {base}:scripts/secret-exceptions.tsv failed")
             exc.write_text(shown.stdout)
         per_file, cur, in_hunk = {}, None, False
         for line in diff_u0.splitlines():
@@ -490,35 +479,26 @@ def brief_secrets_scan(cfg, repo, branch, diff_u0):
             if not added: continue
             res = run_cmd(["bash", str(checker), "--exceptions", str(exc), "--label", path],
                           input_text="\n".join(added) + "\n")
-            if res.returncode != 0:
-                raise Fail(f"credential scan blocked (check-brief-secrets rc={res.returncode} file={path}): "
-                           f"{(res.stderr or '').strip()[:200]}")
+            if res.returncode != 0: raise Fail(f"credential scan blocked (check-brief-secrets rc={res.returncode} file={path}): {(res.stderr or '').strip()[:200]}")
 
 def gitleaks_detect_scan(cfg, diff_text, label):
     gl = resolve_gitleaks(cfg)
-    if not gl:
-        raise Fail(f"credential scan blocked ({label}): gitleaks not on PATH; scanner required "
-                   "(install pinned gitleaks or set lanes.gitleaks_bin in sabo.toml)")
+    if not gl: raise Fail(f"credential scan blocked ({label}): gitleaks not on PATH; scanner required (install pinned gitleaks or set lanes.gitleaks_bin in sabo.toml)")
     help_res = run_cmd([gl, "detect", "--help"])
     help_text = (help_res.stdout or "") + (help_res.stderr or "")
     flags = []
-    if "--no-git" in help_text:
-        flags.append("--no-git")
-    if "--redact" in help_text:
-        flags.append("--redact")
+    if "--no-git" in help_text: flags.append("--no-git")
+    if "--redact" in help_text: flags.append("--redact")
     with tempfile.TemporaryDirectory(prefix="sabo-scan-") as td:
         patch = Path(td) / "diff.patch"
         patch.write_text(diff_text, encoding="utf-8", errors="replace")
         res = run_cmd([gl, "detect", "--source", str(patch), *flags])
-    if res.returncode != 0:
-        raise Fail(f"credential scan blocked ({label}): gitleaks rc={res.returncode} "
-                   f"{(res.stderr or res.stdout or '').strip()[:300]}")
+    if res.returncode != 0: raise Fail(f"credential scan blocked ({label}): gitleaks rc={res.returncode} {(res.stderr or res.stdout or '').strip()[:300]}")
 
 def gitleaks_range_scan(cfg, repo, branch):
     base = resolve_scan_base(repo, branch)
     rng = f"{base}..HEAD"
-    if not git_out(repo, "rev-list", "-n", "1", rng):
-        return
+    if not git_out(repo, "rev-list", "-n", "1", rng): return
     gl = resolve_gitleaks(cfg)
     if not gl:
         raise Fail("credential range scan blocked: gitleaks not on PATH; scanner required")
@@ -538,8 +518,7 @@ def scan_staged(cfg, repo, branch, staged_text, staged_u0):
 
 def commit_local(cfg, repo, branch, ticket, message, empty_at, platform=False):
     git(repo, "add", "-A", check=True)
-    if platform:
-        git(repo, "reset", "-q", "--", "ATTENTION.md", "RISK-LOG.md")
+    if platform: git(repo, "reset", "-q", "--", "ATTENTION.md", "RISK-LOG.md")
     check_staged_paths(repo)
     staged = git(repo, "diff", "--cached", "--text").stdout
     if staged.strip():
@@ -552,19 +531,15 @@ def commit_local(cfg, repo, branch, ticket, message, empty_at, platform=False):
             git(repo, "reset", "-q")
             raise Fail(f"git commit failed rc={res.returncode}: {(res.stderr or '').strip()[:300]}")
     head = git_out(repo, "rev-parse", "HEAD")
-    if head == empty_at:
-        raise Fail(f"empty patch: no changes on {branch} for ticket {ticket}")
+    if head == empty_at: raise Fail(f"empty patch: no changes on {branch} for ticket {ticket}")
     return head
 
 def c2_precheck(repo, branch, pre_head):
     cur_branch = git_out(repo, "branch", "--show-current")
     cur_head = git_out(repo, "rev-parse", "HEAD")
-    if not pre_head or not cur_head or cur_head == pre_head:
-        return
-    if cur_branch != branch:
-        raise Fail(f"work stranded: HEAD {cur_head} on '{cur_branch}' != pre-spawn {pre_head} on {branch}")
-    if not is_ancestor(repo, pre_head, cur_head):
-        raise Fail(f"HEAD {cur_head} is not descended from pre-spawn {pre_head} (rewritten history)")
+    if not pre_head or not cur_head or cur_head == pre_head: return
+    if cur_branch != branch: raise Fail(f"work stranded: HEAD {cur_head} on '{cur_branch}' != pre-spawn {pre_head} on {branch}")
+    if not is_ancestor(repo, pre_head, cur_head): raise Fail(f"HEAD {cur_head} is not descended from pre-spawn {pre_head} (rewritten history)")
     git(repo, "reset", "--soft", pre_head, check=True)
 
 def attach_branch(repo, branch, platform=False, base_override="", net_timeout=120):
@@ -582,8 +557,7 @@ def attach_branch(repo, branch, platform=False, base_override="", net_timeout=12
             if res.returncode == 124: raise Fail(f"fetch timed out after {net_timeout}s in {repo}; sync before dispatch")
             raise Fail(f"fetch failed in {repo} after 3 attempts ({(res.stderr or '').strip()[:300]}); sync before dispatch")
         head_ref = git_out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-        if override:
-            base_name = override
+        if override: base_name = override
         elif head_ref:
             base_name = head_ref.removeprefix("refs/remotes/origin/")
         elif has_ref(repo, "refs/remotes/origin/dev"):
@@ -591,11 +565,9 @@ def attach_branch(repo, branch, platform=False, base_override="", net_timeout=12
         else:
             base_name = "main"
         base_ref = f"refs/remotes/origin/{base_name}"
-        if not has_ref(repo, base_ref):
-            raise Fail(f"base branch {base_override or base_ref} does not exist (origin/HEAD={head_ref or 'unknown'})")
+        if not has_ref(repo, base_ref): raise Fail(f"base branch {base_override or base_ref} does not exist (origin/HEAD={head_ref or 'unknown'})")
     else:
-        if override:
-            base_name = override
+        if override: base_name = override
         elif recorded and has_ref(repo, f"refs/heads/{recorded}"):
             base_name = recorded
         else:
@@ -607,12 +579,9 @@ def attach_branch(repo, branch, platform=False, base_override="", net_timeout=12
         if not base_name:
             cur = git_out(repo, "branch", "--show-current"); base_name = cur if cur and not cur.startswith("opencode/") else "main"
         base_ref = f"refs/heads/{base_name}"
-        if not has_ref(repo, base_ref):
-            raise Fail(f"local-only repo (no origin): base branch {base_override or base_name} does not exist")
-    if recorded and recorded != base_name:
-        raise Fail(f"recorded base {recorded} != current base {base_name} on {branch}; merge base and rerun")
-    if effective_dirty(repo, platform).strip():
-        raise Fail(f"dirty tree in {repo}; refusing dispatch on a dirty checkout")
+        if not has_ref(repo, base_ref): raise Fail(f"local-only repo (no origin): base branch {base_override or base_name} does not exist")
+    if recorded and recorded != base_name: raise Fail(f"recorded base {recorded} != current base {base_name} on {branch}; merge base and rerun")
+    if effective_dirty(repo, platform).strip(): raise Fail(f"dirty tree in {repo}; refusing dispatch on a dirty checkout")
     local_sha = git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"); origin_sha = ""
     if has_origin:
         origin_sha = git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}")
@@ -630,8 +599,7 @@ def attach_branch(repo, branch, platform=False, base_override="", net_timeout=12
         git(repo, "checkout", "-q", "-b", branch, f"refs/remotes/origin/{branch}", check=True)
     else:
         git(repo, "checkout", "-q", "-b", branch, base_ref, check=True)
-    if not recorded:
-        git(repo, "config", f"branch.{branch}.opencodeBase", base_name)
+    if not recorded: git(repo, "config", f"branch.{branch}.opencodeBase", base_name)
     base_sha = git_out(repo, "rev-parse", base_ref); pre_head = git_out(repo, "rev-parse", "HEAD"); merge_base_sha = git_out(repo, "merge-base", base_ref, "HEAD") or base_sha
     return base_name, base_sha, pre_head, has_origin, merge_base_sha
 
@@ -643,11 +611,8 @@ def remote_branch_sha(repo, branch, timeout=120):
 
 def notify(cfg, task_row, state):
     url = cfg["worker"].get("notify_url") or ""
-    if not url:
-        return
-    payload = json.dumps({"task": task_row["id"], "repo": task_row["repo"], "state": state,
-                          "verify": task_row["verify"], "review": task_row["review"],
-                          "pushed": task_row["pushed_sha"], "pr": task_row["pr_url"]}).encode()
+    if not url: return
+    payload = json.dumps({"task": task_row["id"], "repo": task_row["repo"], "state": state, "verify": task_row["verify"], "review": task_row["review"], "pushed": task_row["pushed_sha"], "pr": task_row["pr_url"]}).encode()
     try:
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=5).close()
@@ -656,20 +621,15 @@ def notify(cfg, task_row, state):
 
 def gc_sessions(state_dir):
     root = state_dir / "sessions"
-    if not root.is_dir():
-        return
+    if not root.is_dir(): return
     cutoff = time.time() - 7 * 86400
     for child in root.iterdir():
-        if not child.is_dir():
-            continue
+        if not child.is_dir(): continue
         try:
             newest = child.stat().st_mtime
-            for p in child.rglob("*"):
-                newest = max(newest, p.stat().st_mtime)
-        except OSError:
-            continue
-        if newest < cutoff:
-            shutil.rmtree(child, ignore_errors=True)
+            for p in child.rglob("*"): newest = max(newest, p.stat().st_mtime)
+        except OSError: continue
+        if newest < cutoff: shutil.rmtree(child, ignore_errors=True)
 
 def recover_interrupted(conn, cfg=None, config_path=None):
     marks = ",".join("?" for _ in ACTIVE_STATES)
@@ -772,7 +732,7 @@ class Executor:
         self.state_dir = state_db_path(cfg, config_path).parent; self.config_dir = Path(config_path).resolve().parent
         self.is_platform = self.repo.resolve() == self.config_dir; self.start_branch = self.base_name = ""
         self.run_timeout = _worker_timeout(cfg, "run_timeout_seconds", 3600); self.verify_timeout = _worker_timeout(cfg, "verify_timeout_seconds", 900)
-        self.net_timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); self.review_timeout = _worker_timeout(cfg, "review_timeout_seconds", 900); self.attached = False; self.spawned = False; self.review_round = 0
+        self.net_timeout = _worker_timeout(cfg, "net_timeout_seconds", 120); self.review_timeout = _worker_timeout(cfg, "review_timeout_seconds", 900); self.attached = False; self.spawned = False; self.review_round = 0; self.diff_truncated = False
     def spawn(self, lane_label, model, agent, prompt):
         prompt = trust_block().rstrip("\n") + "\n" + prompt
         lane_kind = "review" if lane_label.startswith("review") else "build"
@@ -780,17 +740,22 @@ class Executor:
         if lane_kind == "review":
             self.review_round += 1
             session_id = f"{self.session_id}_review{self.review_round}_{uuid.uuid4().hex[:8]}"
-        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex)}  # journaled BEFORE spawn
+        session_dir = self.state_dir / "sessions" / session_id  # D5: XDG root per spawn session (build ses_sabo_<tid>, review suffixed)
+        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex), "xdg_data_home": str(session_dir / "data"), "xdg_state_home": str(session_dir / "state"), "xdg_cache_home": str(session_dir / "cache")}  # journaled BEFORE spawn
         run_id = journal_start(self.conn, self.task["id"], lane_label, ev); self.spawned = True
-        rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt,  # D4: review timeout ONLY for review lane
-                                           self.review_timeout if lane_kind == "review" else self.run_timeout, lane_kind=lane_kind, tag=tag)
-        journal_end(self.conn, run_id, rc, {**ev, "stdout": out, "stderr": err, "run_tag": tag})
+        spawn_timeout = self.review_timeout if lane_kind == "review" else self.run_timeout  # D4: review timeout ONLY for review lane
+        rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt, spawn_timeout, lane_kind=lane_kind, tag=tag, session_dir=session_dir)
+        fb_ev = {}
+        if rc != 0 and session_id and not _STOP.is_set() and re.search(r"session[ _-]?not[ _-]?found|no such session", (out or "") + (err or ""), re.IGNORECASE):
+            fb_ev = {"session_fallback": True, "missing_session": session_id, "session_fallback_stderr": (err or "")[:500]}
+            rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, "", prompt, spawn_timeout, lane_kind=lane_kind, tag=tag, session_dir=session_dir)
+            err = (err or "") + f"\n[sabo] missing-session fallback: retried once without --session (was {session_id})\n"
+        journal_end(self.conn, run_id, rc, {**ev, **fb_ev, "stdout": out, "stderr": err, "run_tag": tag})
         if rc == 130 and _STOP.is_set():  # graceful stop: leave task active for F18 recovery
             raise InterruptedError("worker stopped by signal")
         return rc, out, err, run_id
     def run_verify(self, verify_cmd, pre_head):
-        if not verify_cmd:
-            return "none"
+        if not verify_cmd: return "none"
         turns = 0
         while True:
             run_id = journal_start(self.conn, self.task["id"], "verify",  # tag journaled BEFORE spawn
@@ -799,10 +764,8 @@ class Executor:
             res = run_cmd(["bash", "-c", verify_cmd], cwd=self.repo, timeout=self.verify_timeout, env=venv)
             journal_end(self.conn, run_id, res.returncode,
                         {"cmd": verify_cmd, "turn": turns, "run_tag": tag, "stdout": res.stdout, "stderr": res.stderr})
-            if res.returncode == 0:
-                return "pass"
-            if turns >= 2:
-                return "fail"
+            if res.returncode == 0: return "pass"
+            if turns >= 2: return "fail"
             c2_precheck(self.repo, self.branch, pre_head)
             tail = "\n".join((res.stdout + res.stderr).splitlines()[-100:])
             turns += 1
@@ -810,8 +773,7 @@ class Executor:
                       f"Fix the failures and stop. Original task context is earlier in this session.\n"
                       f"Verify failure tail (last 100 lines):\n{tail}")
             rc, _out, _err, _rid = self.spawn("build", self.cfg["lanes"].get("build", ""), "build", prompt)
-            if rc != 0:
-                return "fail"
+            if rc != 0: return "fail"
             c2_precheck(self.repo, self.branch, pre_head)
     def review_once(self, merge_base_sha, bound_head):
         head_before = bound_head  # bound to pushed head; never uncommitted/unpushed work
@@ -821,7 +783,7 @@ class Executor:
         trunc = ""
         if len(diff.encode(errors="replace")) > DIFF_CAP_BYTES:
             diff = diff.encode(errors="replace")[:DIFF_CAP_BYTES].decode(errors="replace")
-            trunc = "\n[diff truncated at 61440 bytes]\n"
+            trunc = "\n[diff truncated at 61440 bytes]\n"; self.diff_truncated = True
         prompt = (f"Review ticket {self.ticket} on branch {self.branch} at head {head_before}.\n"
                   f"Scope: {self.task['repo']}\nChanged files:\n{files}{trunc}\nDiff:\n{diff}\n"
                   "End with exactly one verdict line as the last non-empty line:\n"
@@ -831,35 +793,28 @@ class Executor:
         mutated = tree_digest(self.repo) != pre_digest
         last = next((l.rstrip("\r\n") for l in reversed(out.splitlines()) if l.strip()), "")
         verdict = "unverified"
-        if last == "SABO_RESULT status=approved":
-            verdict = "approved"
-        elif last == "SABO_RESULT status=rejected":
-            verdict = "rejected"
+        if last == "SABO_RESULT status=approved": verdict = "approved"
+        elif last == "SABO_RESULT status=rejected": verdict = "rejected"
         head_after = git_out(self.repo, "rev-parse", "HEAD")
-        if rc != 0 or head_after != head_before or mutated:
-            verdict = "unverified"
-        merge_evidence(self.conn, run_id, verdict=verdict, bound_head=head_before, integrity="mutated" if mutated else "ok")
+        if rc != 0 or head_after != head_before or mutated: verdict = "unverified"
+        merge_evidence(self.conn, run_id, verdict=verdict, bound_head=head_before, integrity="mutated" if mutated else "ok", diff_truncated=bool(trunc))
         findings = "\n".join(l for l in out.splitlines() if not l.strip().startswith("SABO_"))
         return verdict, findings[-4000:]
     def try_provider_fallback(self, rc, stderr, pre_head):
         model_fb = self.cfg["lanes"].get("build_fallback", "")
-        if not model_fb or rc == 0 or not provider_match(stderr):
-            return None
-        if git_out(self.repo, "rev-parse", "HEAD") != pre_head:
-            return None  # agent commits produced: business outcome, never fallback
+        if not model_fb or rc == 0 or not provider_match(stderr): return None
+        if git_out(self.repo, "rev-parse", "HEAD") != pre_head: return None  # agent commits produced: business outcome, never fallback
         stash_ref = ""
         if dirty_text(self.repo).strip():
             stash_args = ["stash", "push", "--include-untracked", "-m", f"sabo fallback ticket={self.ticket}"]
             if self.is_platform:
                 stash_args += ["--", ":!ATTENTION.md", ":!RISK-LOG.md"]
             res = git(self.repo, *stash_args)
-            if res.returncode != 0:
-                raise Fail(f"provider-fallback stash failed for {self.ticket}; partial work preserved dirty")
+            if res.returncode != 0: raise Fail(f"provider-fallback stash failed for {self.ticket}; partial work preserved dirty")
             stash_ref = git_out(self.repo, "rev-parse", f"stash@{{0}}")
             git(self.repo, "checkout", "-q", self.branch)
             res = git(self.repo, "stash", "apply", stash_ref)
-            if res.returncode != 0:
-                raise Fail(f"provider-fallback stash apply failed for {self.ticket}; stash {stash_ref} preserved")
+            if res.returncode != 0: raise Fail(f"provider-fallback stash apply failed for {self.ticket}; stash {stash_ref} preserved")
             git(self.repo, "stash", "drop", stash_ref)
         rc2, out2, err2, fb_run = self.spawn("build-fallback", model_fb, "build",
                                                    f"Provider-fallback retry for ticket {self.ticket} "
@@ -869,8 +824,7 @@ class Executor:
                                                    )
         merge_evidence(self.conn, fb_run, fallback_model=model_fb, stash=stash_ref or "none",
                        signature="provider-transport")
-        if rc2 != 0:
-            raise Fail(f"provider fallback failed rc={rc2} for {self.ticket}")
+        if rc2 != 0: raise Fail(f"provider fallback failed rc={rc2} for {self.ticket}")
         return rc2, out2, err2
     def finalize_cleanup(self):  # F04
         ev = {}
@@ -888,12 +842,10 @@ class Executor:
             restore = sb if sb and not sb.startswith("opencode/") else self.base_name
             took = self.attached or self.spawned or (  # checkout ever taken?
                 cur == self.branch and self.start_branch and self.start_branch != self.branch)
-            if took and effective_dirty(self.repo, self.is_platform).strip():
-                self._preserve_dirty(ev)
+            if took and effective_dirty(self.repo, self.is_platform).strip(): self._preserve_dirty(ev)
             cur = git_out(self.repo, "branch", "--show-current")
             dirty_now = effective_dirty(self.repo, self.is_platform).strip()
-            if took and restore and cur != restore and not dirty_now:
-                ev["checkout_rc"] = git(self.repo, "checkout", "-q", restore).returncode
+            if took and restore and cur != restore and not dirty_now: ev["checkout_rc"] = git(self.repo, "checkout", "-q", restore).returncode
             ev["branch_after"] = git_out(self.repo, "branch", "--show-current")
             ev["clean"] = not dirty_now
         except Exception as exc:  # cleanup must never mask the outcome
@@ -910,19 +862,25 @@ class Executor:
             try: _persist_journal_failure(self.conn, self.task["id"], run_id)
             except Exception: pass
         return ev
-    def _sweep_session_logs(self):
-        root = self.state_dir / "sessions" / self.session_id
-        if not root.is_dir():
+    def _sweep_session_logs(self):  # D5: text redacted in place; binary XDG db artifacts deleted (never leave raw); symlinks (auth.json) skipped
+        sess_root = self.state_dir / "sessions"
+        roots = [sess_root / self.session_id] + (sorted(sess_root.glob(self.session_id + "_review*")) if sess_root.is_dir() else [])
+        if not any(r.is_dir() for r in roots):
             return "no-session-dir"
         quarantined = 0
-        for p in sorted(root.rglob("*")):
-            if not (p.is_file() and p.suffix in (".txt", ".md", ".jsonl", ".log")): continue
-            try:
-                new = redact_text(p.read_text(encoding="utf-8", errors="replace"))
-            except Exception:  # fail-closed: never leave raw session text; delete it
-                p.unlink(missing_ok=True); quarantined += 1; continue
-            tmp = p.with_name(p.name + ".tmp")
-            tmp.write_text(new, encoding="utf-8"); tmp.replace(p)
+        for root in roots:
+            if not root.is_dir(): continue
+            for p in sorted(root.rglob("*")):
+                if not p.is_file() or p.is_symlink(): continue
+                if p.suffix == ".db" or p.name.endswith(("-wal", "-shm", "-journal")):
+                    p.unlink(missing_ok=True); quarantined += 1; continue
+                if p.suffix not in (".txt", ".md", ".jsonl", ".log", ".json"): continue
+                try:
+                    new = redact_text(p.read_text(encoding="utf-8", errors="replace"))
+                except Exception:  # fail-closed: never leave raw session text; delete it
+                    p.unlink(missing_ok=True); quarantined += 1; continue
+                tmp = p.with_name(p.name + ".tmp")
+                tmp.write_text(new, encoding="utf-8"); tmp.replace(p)
         return f"ok quarantined-deleted={quarantined}" if quarantined else "ok"
     def _preserve_dirty(self, ev):  # delegate: shared helper also used by recovery
         preserve_dirty(self.cfg, self.repo, self.state_dir, self.ticket, self.branch, self.is_platform, ev)
@@ -930,7 +888,7 @@ class Executor:
         tid = self.task["id"]  # already claimed queued->running by execute_task
         try:
             self.start_branch = git_out(self.repo, "branch", "--show-current")
-            session_dir = self.state_dir / "sessions" / self.session_id; session_dir.mkdir(parents=True, exist_ok=True); (session_dir / "session-created").touch(exist_ok=True)
+            session_dir = self.state_dir / "sessions" / self.session_id; session_dir.mkdir(parents=True, exist_ok=True); os.chmod(session_dir, 0o700); (session_dir / "session-created").touch(exist_ok=True)
             base_name, base_sha, pre_head, has_origin, merge_base_sha = attach_branch(
                 self.repo, self.branch, platform=self.is_platform, base_override=self.task.get("base_override") or "", net_timeout=self.net_timeout)
             self.base_name = base_name
@@ -964,8 +922,7 @@ class Executor:
                     verdict, findings = self.review_once(merge_base_sha, head)
                     rounds += 1
                     if verdict == "approved":
-                        review_state = "approved"
-                        break
+                        review_state = "approved"; break
                     if verdict == "unverified":
                         cas(self.conn, tid, {"reviewing"}, "failed", review="unverified")
                         self.finish_notify("failed")
@@ -978,8 +935,7 @@ class Executor:
                         "build", self.cfg["lanes"].get("build", ""), "build",
                         f"Review repair round {rounds} for ticket {self.ticket}. Address every finding below, "
                         f"then stop.\n\nFindings:\n{findings}\n\nOriginal task context is earlier in this session.")
-                    if rc_r != 0:
-                        raise Fail(f"review repair build failed rc={rc_r} for {self.ticket}")
+                    if rc_r != 0: raise Fail(f"review repair build failed rc={rc_r} for {self.ticket}")
                     c2_precheck(self.repo, self.branch, pre_head)
                     if self.run_verify(verify_cmd, pre_head) not in ("pass", "none"):  # D1 guard: none is pass-through
                         cas(self.conn, tid, {"reviewing"}, "failed", verify="fail")
@@ -1000,11 +956,9 @@ class Executor:
             gitleaks_range_scan(self.cfg, self.repo, self.branch)
             res = git(self.repo, "push", "origin", self.branch, timeout=self.net_timeout)
             if res.returncode == 124: raise Fail(f"push timed out after {self.net_timeout}s for {self.ticket}")
-            if res.returncode != 0:
-                raise Fail(f"push failed for {self.ticket}: {(res.stderr or '').strip()[:300]}")
+            if res.returncode != 0: raise Fail(f"push failed for {self.ticket}: {(res.stderr or '').strip()[:300]}")
             remote = remote_branch_sha(self.repo, self.branch, timeout=self.net_timeout)
-            if remote != head:
-                raise Fail(f"push guarantee violated: remote {remote or 'unknown'} != local {head}")
+            if remote != head: raise Fail(f"push guarantee violated: remote {remote or 'unknown'} != local {head}")
         cas(self.conn, self.task["id"], {"pushing"}, "pushing", pushed_sha=head)
         return head
     def create_pr(self, base_name, has_origin, head, review_state, verify_verdict="pass"):
@@ -1016,7 +970,7 @@ class Executor:
         gh = self.cfg["lanes"].get("gh_bin") or "gh"
         res = run_cmd([gh, "pr", "create", "--head", self.branch, "--base", base_name,
                        "--title", f"sabo({self.ticket}): {self.task['task'].splitlines()[0][:72]}",
-                       "--body", f"sabo task {self.ticket} verify={verify_verdict} review={review_state} pushed={head}"],
+                       "--body", f"sabo task {self.ticket} verify={verify_verdict} review={review_state} pushed={head}" + (" diff_truncated=true" if self.diff_truncated else "")],
                       cwd=self.repo, timeout=self.net_timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
         if res.returncode == 124: raise Fail(f"gh pr create timed out after {self.net_timeout}s for {self.ticket}")
         url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
@@ -1035,8 +989,7 @@ class Executor:
         return row["m"] if row and row["m"] else 0
     def finish_notify(self, state):
         row = self.conn.execute("SELECT * FROM tasks WHERE id = ?", (self.task["id"],)).fetchone()
-        if row:
-            notify(self.cfg, row, state)
+        if row: notify(self.cfg, row, state)
         print(f"task {self.task['id']} state={state} verify={row['verify'] if row else ''} "
               f"review={row['review'] if row else ''} pushed={row['pushed_sha'] if row else ''} "
               f"pr={row['pr_url'] if row else ''}", flush=True)
@@ -1059,8 +1012,7 @@ def execute_task(cfg, config_path, db_path, task_id):
     conn = connect(db_path)
     try:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        if not row or row["state"] != "queued":
-            return
+        if not row or row["state"] != "queued": return
         verify_cmd = base_override = ""
         for repo in cfg.get("repos", []):
             if repo.get("name") == row["repo"]:
@@ -1069,8 +1021,7 @@ def execute_task(cfg, config_path, db_path, task_id):
                 break
         task = dict(row)
         task["no_review"] = bool(row["no_review"]); task["verify_cmd"] = verify_cmd; task["base_override"] = base_override
-        if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid(), pid_start=pid_start_time(os.getpid())):
-            return
+        if not cas(conn, task_id, {"queued"}, "running", pid=os.getpid(), pid_start=pid_start_time(os.getpid())): return
         ex = None
         try:
             ex = Executor(cfg, config_path, conn, task)
@@ -1153,6 +1104,36 @@ def cmd_init(cfg, config_path, args):
     print("Next: set [lanes] models in sabo.toml, then `sabo add <repo>` / `sabo run <repo> \"<task>\"`; run `sabo doctor` if present.")
     return 0
 
+def _repo_block_lines(repo):
+    lines = ["[[repos]]\n", f"name = {toml_str(repo.get('name', ''))}\n", f"path = {toml_str(repo.get('path', ''))}\n", f"verify = {toml_str(repo.get('verify', ''))}\n"]
+    if repo.get("base"): lines.append(f"base = {toml_str(repo['base'])}\n")
+    return lines
+
+def rewrite_repos(path, repo):  # C12: replace/insert ONLY this [[repos]] block; all other lines byte-identical, blocks keep place before tables
+    lines = path.read_text(encoding="utf-8").splitlines(True) if path.exists() else []
+    blocks, i = [], 0
+    while i < len(lines):
+        if not re.match(r"\s*\[\[\s*repos\s*\]\]", lines[i]):
+            i += 1; continue
+        j, name = i + 1, ""
+        while j < len(lines) and not re.match(r"\s*\[", lines[j]):
+            m = re.match(r'\s*name\s*=\s*"((?:[^"\\]|\\.)*)"', lines[j]) or re.match(r"\s*name\s*=\s*'([^']*)'", lines[j])
+            if m and not name: name = m.group(1)
+            j += 1
+        blocks.append((i, j, name)); i = j
+    new = _repo_block_lines(repo)
+    target = next((b for b in blocks if b[2] == repo.get("name", "")), None)
+    if target:
+        s, e, _n = target; lines[s:e] = new + (["\n"] if e < len(lines) else [])
+    elif blocks:
+        e = blocks[-1][1]; sep = ["\n"] if e and lines[e - 1].strip() else []
+        lines[e:e] = sep + new + (["\n"] if e < len(lines) else [])
+    else:
+        idx = next((k for k, ln in enumerate(lines) if re.match(r"\s*\[", ln)), len(lines))
+        sep = ["\n"] if idx and lines[idx - 1].strip() else []
+        lines[idx:idx] = sep + new + (["\n"] if idx < len(lines) else [])
+    path.write_text("".join(lines), encoding="utf-8")
+
 def cmd_add(cfg, config_path, args):
     verify = None
     name_override = None
@@ -1191,10 +1172,7 @@ def cmd_add(cfg, config_path, args):
     if verify is None:
         verify = detect_verify(repo_path)
     kept_base = next((r.get("base", "") for r in cfg.get("repos", []) if r.get("name") == base_name), "")
-    repos = [r for r in cfg.get("repos", []) if r.get("name") != base_name]
-    repos.append({"name": base_name, "path": repo_path, "verify": verify or "", **({"base": kept_base} if kept_base else {})})
-    cfg["repos"] = repos
-    write_toml(config_path, cfg)
+    rewrite_repos(config_path, {"name": base_name, "path": repo_path, "verify": verify or "", **({"base": kept_base} if kept_base else {})})
     print(f"{base_name} {repo_path} verify={verify or ''}")
     return 0
 
@@ -1376,7 +1354,7 @@ def cmd_worker(cfg, config_path, args):
             if _STOP.is_set():
                 rc = 130
                 break
-            if time.monotonic() - last_gc >= 3600:  # hourly session GC (default on)
+            if time.monotonic() - last_gc >= 3600:  # hourly session GC (default on; >= daily, covers XDG dirs under sessions/ incl. review-suffixed)
                 try: gc_sessions(db_path.parent)
                 except Exception: pass
                 last_gc = time.monotonic()
