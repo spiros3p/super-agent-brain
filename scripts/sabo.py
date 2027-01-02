@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id I
   lane TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, rc INTEGER, evidence_json TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);"""
 class Fail(Exception): pass
-TIMEOUT_DEFAULTS = {"run_timeout_seconds": 3600, "verify_timeout_seconds": 900, "net_timeout_seconds": 120, "review_timeout_seconds": 900}
+TIMEOUT_DEFAULTS = {"poll_seconds": 5, "run_timeout_seconds": 3600, "verify_timeout_seconds": 900,
+                    "net_timeout_seconds": 120, "review_timeout_seconds": 900}
 STATE_MAX_DEFAULT = 16106127360
 def _nonneg_int(raw, key, default, unit=""):
     if raw in (None, ""): return default
@@ -102,6 +103,10 @@ def connect(db_path):
 def pid_start_time(pid):
     try: return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])  # field 22
     except Exception: return None
+def _pid_probe(pid):  # legacy alive probe: kill(pid,0); EPERM = live
+    try: os.kill(pid, 0); return True
+    except ProcessLookupError: return False
+    except OSError as exc: return isinstance(exc, PermissionError)
 def cas(conn, task_id, expected, new_state, **fields):
     allowed = {"verify", "review", "pushed_sha", "pr_url", "pid", "pid_start", "repo_path", "task"}
     sets = ["state = ?", "updated = ?"]
@@ -514,8 +519,9 @@ def attach_branch(repo, branch, platform=False, base_override="", net_timeout=12
     recorded = git_out(repo, "config", "--get", f"branch.{branch}.opencodeBase")
     override = (base_override or "").strip().removeprefix("refs/remotes/origin/").removeprefix("refs/heads/").removeprefix("origin/")
     if has_origin:
-        git(repo, "remote", "set-head", "origin", "--auto")
-        net_timeout = _timeout_seconds(net_timeout, "net_timeout_seconds", 120); res = None
+        net_timeout = _timeout_seconds(net_timeout, "net_timeout_seconds", 120)
+        res = git(repo, "remote", "set-head", "origin", "--auto", timeout=net_timeout)
+        if res.returncode == 124: raise Fail(f"set-head timed out after {net_timeout}s in {repo}")
         for delay in (0, 2, 4):  # C8: retry only the fetch (3 attempts, 2s/4s backoff), not whole attach; a timeout is terminal (C7)
             if delay: time.sleep(delay)
             res = git(repo, "fetch", "--prune", "origin", timeout=net_timeout)
@@ -629,10 +635,10 @@ def recover_interrupted(conn, cfg=None, config_path=None):
     for row in rows:
         pid, pstart, alive = row["pid"], row["pid_start"], False
         if pid and pid != os.getpid():
-            if pstart is not None: alive = pid_start_time(pid) == pstart
-            else:  # legacy pid-only rows keep old kill(pid, 0) behaviour
-                try: os.kill(pid, 0); alive = True
-                except (PermissionError, OSError) as exc: alive = isinstance(exc, PermissionError)
+            # hidepid/unreadable stat: conservative alive (legacy EPERM semantics)
+            if pstart is not None:
+                cur = pid_start_time(pid); alive = _pid_probe(pid) if cur is None else cur == pstart
+            else: alive = _pid_probe(pid)  # legacy pid-only rows keep old kill(pid, 0) behaviour
         if alive: continue
         open_runs = conn.execute("SELECT id, evidence_json FROM runs WHERE task_id = ? AND ended_at IS NULL", (row["id"],)).fetchall()
         for run in open_runs: kill_tagged_leftovers(json.loads(run["evidence_json"] or "{}").get("run_tag") or "")
@@ -1161,7 +1167,11 @@ def cmd_add(cfg, config_path, args):
     if is_url and not Path(target).exists():
         dest = config_dir / base_name
         if not dest.exists():
-            res = run_cmd(["git", "clone", target, str(dest)])
+            timeout = _worker_timeout(cfg, "net_timeout_seconds", 120)
+            res = run_cmd(["git", "clone", target, str(dest)], timeout=timeout)
+            if res.returncode == 124:
+                print(f"sabo add: clone timed out after {timeout}s", file=sys.stderr)
+                shutil.rmtree(dest, ignore_errors=True); return 1
             if res.returncode != 0:
                 print(f"sabo add: clone failed: {(res.stderr or '').strip()[:300]}", file=sys.stderr)
                 return 1

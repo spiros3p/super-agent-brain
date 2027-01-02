@@ -173,16 +173,21 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
 sub = args[2] if args[:1] == ["-C"] and len(args) > 2 else (args[0] if args else "")
+if sub == "remote" and len(args) > 3 and args[3] == "set-head":
+    sub = "set-head"
 mode = {}
 mf = here / "git-fake-mode.json"
 if mf.exists():
     mode = json.loads(mf.read_text())
-if sub in ("fetch", "ls-remote", "push"):
+if sub in ("fetch", "ls-remote", "push", "set-head", "clone"):
     cf = here / "git-fake-counts.json"
     counts = json.loads(cf.read_text()) if cf.exists() else {}
     counts[sub] = counts.get(sub, 0) + 1
     cf.write_text(json.dumps(counts))
     if mode.get("hang") == sub:
+        if sub == "clone" and len(args) > 2:
+            Path(args[2]).mkdir(parents=True, exist_ok=True)
+            (Path(args[2]) / "partial").write_text("partial")
         time.sleep(30)
     if sub == "fetch" and counts[sub] <= int(mode.get("fetch_fail_times", 0)):
         print("fake fetch failed", file=sys.stderr)
@@ -1716,6 +1721,28 @@ def test_reused_pid_recovered_legacy_pid_trusted(fx):
         sleeper.kill(); sleeper.wait(timeout=10)
 
 
+def test_recovery_pid_start_stat_unreadable_treated_alive(fx, monkeypatch):
+    """GLM fix: pid_start row whose /proc stat is unreadable (hidepid /
+    None) stays conservatively alive (legacy EPERM semantics), not recovered."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        tid = fx.enqueue("unreadable stat task", no_review=True)
+        conn = fx.db()
+        conn.execute("UPDATE tasks SET state='running', pid=?, pid_start=123 WHERE id=?", (sleeper.pid, tid))
+        conn.commit(); conn.close()
+        mod = load_sabo_module()
+        monkeypatch.setattr(mod, "pid_start_time", lambda _pid: None)  # stat unreadable shim
+        conn = mod.connect(fx.ws / ".sabo" / "state.db")
+        mod.recover_interrupted(conn)
+        conn.close()
+        assert fx.task_row(tid)["state"] == "running"
+        assert sleeper.poll() is None
+    finally:
+        sleeper.kill(); sleeper.wait(timeout=10)
+
+
 def test_live_worker_task_not_recovered_by_second_worker(fx):
     """R1(2): a task whose worker pid+starttime match stays active."""
     work, _bare = fx.make_repo(origin=True)
@@ -2079,6 +2106,45 @@ def test_hanging_fetch_fails_bounded_no_spawn(tmp_path, monkeypatch):
     assert fx.task_row(tid2)["state"] == "done"
 
 
+def test_hanging_set_head_fails_bounded_no_spawn(tmp_path, monkeypatch):
+    """GLM fix: hanging `git remote set-head origin --auto` is bounded by
+    net_timeout_seconds; task fails pre-spawn with a timed-out reason,
+    lock released after."""
+    fx = Fx(tmp_path, net_timeout=1)
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid = fx.enqueue("hanging set-head", no_review=True)
+    install_fake_git(fx, monkeypatch, {"hang": "set-head"})
+    t0 = time.monotonic(); fx.worker(); elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert fx.task_row(tid)["state"] == "failed"
+    assert fx.invocations() == []
+    assert fake_git_counts(fx).get("set-head") == 1
+    assert not fake_git_counts(fx).get("fetch")
+    err = error_text(fx, tid)
+    assert "set-head" in err and "timed out" in err
+    (fx.tmp / "fakegit" / "git-fake-mode.json").write_text("{}")  # lock released: next task runs
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after set-head hang", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
+def test_add_clone_hanging_times_out_bounded(tmp_path, monkeypatch):
+    """GLM fix: `sabo add` git clone bounded by net_timeout_seconds;
+    fail-clean timed-out message, no traceback."""
+    fx = Fx(tmp_path, net_timeout=1)
+    install_fake_git(fx, monkeypatch, {"hang": "clone"})
+    t0 = time.monotonic()
+    res = fx.sabo("add", "https://example.invalid/hang.git", expect=1)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1 + 15
+    assert "clone" in res.stderr and "timed out" in res.stderr
+    assert "Traceback" not in res.stderr
+    assert not (fx.ws / "hang").exists()  # partial clone dir cleaned for clean retry
+
+
 def test_hanging_ls_remote_fails_bounded(tmp_path, monkeypatch):
     """R2(2) C7: hanging ls-remote (remote_branch_sha) fails bounded
     with a timed-out reason instead of hanging under the lock."""
@@ -2226,7 +2292,7 @@ def test_sleeping_build_unaffected_by_review_timeout(tmp_path):
     assert builds and builds[-1]["ended"] - builds[-1]["started"] >= 3.9
 
 
-@pytest.mark.parametrize("key", ["net_timeout_seconds", "review_timeout_seconds", "verify_timeout_seconds"])
+@pytest.mark.parametrize("key", ["poll_seconds", "net_timeout_seconds", "review_timeout_seconds", "verify_timeout_seconds"])
 def test_bad_timeout_fails_clean_naming_key(fx, key):
     """R2(5): each [worker] timeout int is validated in load_config:
     worker exits rc=1 naming the key, no traceback/ValueError, task
@@ -2255,13 +2321,18 @@ def test_timeout_parsers_fail_clean_unit(tmp_path):
     naming the offending key (never a bare ValueError)."""
     mod = load_sabo_module()
     cfg = mod.load_config(tmp_path / "missing.toml")
+    assert cfg["worker"]["poll_seconds"] == 5
     assert cfg["worker"]["net_timeout_seconds"] == 120 and cfg["worker"]["review_timeout_seconds"] == 900
     assert cfg["worker"]["run_timeout_seconds"] == 3600 and cfg["worker"]["verify_timeout_seconds"] == 900
-    for key in ("net_timeout_seconds", "review_timeout_seconds", "run_timeout_seconds", "verify_timeout_seconds"):
+    for key in ("poll_seconds", "net_timeout_seconds", "review_timeout_seconds", "run_timeout_seconds", "verify_timeout_seconds"):
         p = tmp_path / f"{key}.toml"
         p.write_text(f'[worker]\n{key} = "bad"\n')
         with pytest.raises(mod.Fail, match=key):
             mod.load_config(p)
+        neg = tmp_path / f"{key}-neg.toml"
+        neg.write_text(f'[worker]\n{key} = -1\n')
+        with pytest.raises(mod.Fail, match=key):
+            mod.load_config(neg)
         bad = mod.load_config(tmp_path / "missing.toml"); bad["worker"][key] = "bad"
         with pytest.raises(mod.Fail, match=key):
             mod.write_toml(tmp_path / "out.toml", bad)

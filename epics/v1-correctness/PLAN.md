@@ -108,23 +108,27 @@ rewrite order. Behavior changes needing shipped-test updates
   timeout review-lane-only: `[worker] review_timeout_seconds`
   (default **900**) applied only to review-lane spawns; build
   keeps `run_timeout_seconds` (3600).
-- **D5 — XDG pin vars from v0.9 exec-spawn history +
-  missing-session spawn fallback + sweep extension coverage +
-  0700 per-ticket dirs.** Pin exactly the v0.9 set
-  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` per spawn
-  to per-ticket dirs under `<state>/sessions/<session>/`
-  (v0.9 exec-spawn pinning restored; global opencode session DB
-  no longer grows/shared; `XDG_CONFIG_HOME` is NOT pinned —
-  not in the v0.9 set). Wiring: per-session auth symlink
-  `$XDG_DATA_HOME/opencode/auth.json` -> real auth file (v0.9
-  MODEL_STATE pattern) and `OPENCODE_DISABLE_AUTOUPDATE=1` on
-  every spawn, else per-ticket XDG dirs break real auth.
-  Missing-session spawn fallback: session-not-found spawn failure
-  retries once without `--session`, fallback journaled, ticket
-  not failed for stale session id alone. Sweep extension
-  coverage: session sweep/redact covers `.txt`, `.md`, `.jsonl`,
-  `.log` plus XDG artifacts (`db`, `-wal`/`-shm`, `json`).
-  0700 per-ticket dirs: session + XDG dirs created `0700`.
+- **D5 — XDG session isolation (landed R4 + R5b).** Every opencode
+  spawn pins `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` to
+  per-ticket dirs under `<state>/sessions/<session>/` (0700 incl
+  per-session data dir); `OPENCODE_DISABLE_AUTOUPDATE=1` set on every
+  spawn. `XDG_DATA_HOME` stays ambient (R5b un-pin; live probe proved
+  pinning breaks opencode-go resolution). Wiring: per-session
+  `$data/opencode/auth.json` -> real auth file symlink
+  (`OPENCODE_AUTH_FILE` or ambient `XDG_DATA_HOME`/home auth).
+  `XDG_CONFIG_HOME` pinned to per-session `config` with
+  `<XDG_CONFIG_HOME>/opencode` symlink -> real shared config dir;
+  child writes under config/opencode reach real shared config
+  (accepted surface, see Residuals). Missing-session spawn fallback:
+  session-not-found spawn failure retries once without `--session`,
+  fallback journaled, ticket not failed for stale session id alone.
+  Sweep extension coverage: session sweep/redact covers `.txt`, `.md`,
+  `.jsonl`, `.log` plus XDG artifacts (`db`, `-wal`/`-shm`, `json`).
+  0700 per-ticket dirs: session + XDG dirs created `0700`. Hourly
+  session cleanup (not only worker start). State ceiling:
+  `[worker] state_max_bytes` default 15 GiB (`16106127360`), 7-day
+  reap + 80% soft cap + hard stop at >= 100%; ceiling scope = `.sabo`
+  tree only (see Residuals).
 - **D6 — dropped.** Excluded from epic scope. Do not implement.
 
 ## Steps R1–R5
@@ -203,11 +207,11 @@ review evidence/PR body), parity tests.
 - `sabo add` rewrites only `[[repos]]` blocks (C12): all other
   text byte-identical, blocks keep place before tables (§4 order
   lesson); Step 0 `base=` key survives rewrite.
-- Session isolation per D5: XDG pin vars from v0.9 exec-spawn
-  history on every spawn (build/review/repair/fallback),
+- Session isolation per D5 as amended by R5b (DATA stays ambient):
+  XDG pin set on every spawn (build/review/repair/fallback),
   per-ticket 0700 dirs; missing-session spawn fallback once
   without `--session` + evidence; sweep extension coverage
-  incl XDG artifacts; daily session cleanup (not only start).
+  incl XDG artifacts; hourly session cleanup (not only start).
 - `diff_truncated` set in review evidence + PR body when diff
   cut at 61,440 bytes (§2 recorded).
 Tests: add preserves comment + unknown `[owner]` table
@@ -217,7 +221,7 @@ missing-session stub → fallback spawn succeeds w/ evidence;
 sweep redacts/removes `.jsonl`/db-wal artifacts; truncated
 review sets `diff_truncated` in evidence + PR body.
 
-### R5 — Residuals, live validation & release (§7)
+### R5 — Residuals & release (§7)
 
 Scope: docs/evidence on epic branch, final PR. No new features.
 - Live harness smoke: DROPPED by owner (D6) — stub-proven only;
@@ -268,3 +272,17 @@ GLM review findings fixed or residuals explicitly accepted.
   scaffold-safe refusal covers real credential filenames without
   re-adding `secrets*`/`credential*` prefixes (v1 C3 regression);
   content scanners stay the backstop for other secret-shaped files.
+- **Ambient shared session DB growth.** `XDG_DATA_HOME` stays
+  ambient (R5b live-probe: pinning breaks opencode-go resolution);
+  real opencode's shared session DB under ambient data dir grows
+  outside `.sabo` session sweep/redaction and outside 15 GiB ceiling
+  scope. Accepted; binding it breaks provider resolution.
+- **State ceiling scope limit.** 15 GiB `state_max_bytes` measures
+  and governs only the `.sabo` tree (7-day reap, 80% soft cap reaps
+  oldest non-active sessions, >= 100% hard stop keeps tasks queued
+  with evidence; active/quarantine dirs never reaped). Repo checkouts
+  and ambient XDG data are outside scope. Accepted.
+- **CONFIG symlink surface.** Per-session `XDG_CONFIG_HOME/opencode`
+  is a symlink to the real shared config dir, so child writes under
+  that path reach real shared config despite 0700 session dir.
+  Accepted (required for real config).
