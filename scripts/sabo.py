@@ -74,8 +74,7 @@ def write_toml(path, cfg):
         lines.append(f"{key} = {toml_str(lanes.get(key, ''))}")
     worker = cfg.get("worker", {})
     lines += ["", "[worker]"]
-    for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds"):
-        lines.append(f"{key} = {int(worker.get(key, 0) or 0)}")
+    for key in ("poll_seconds", "run_timeout_seconds", "verify_timeout_seconds", "net_timeout_seconds"): lines.append(f"{key} = {int(worker.get(key, 0) or 0)}")
     lines.append(f"notify_url = {toml_str(worker.get('notify_url', ''))}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -83,8 +82,7 @@ def load_config(path):
     cfg = {"repos": [], "state_db": ".sabo/state.db", "workspace": "",
            "lanes": {"build": "", "review": "", "plan": "", "build_fallback": "",
                      "opencode_bin": "opencode", "gh_bin": "gh", "gitleaks_bin": "gitleaks"},
-           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120,
-                      "verify_timeout_seconds": 900, "notify_url": ""}}
+           "worker": {"poll_seconds": 5, "run_timeout_seconds": 3600, "net_timeout_seconds": 120, "verify_timeout_seconds": 900, "notify_url": ""}}
     if path.exists():
         with path.open("rb") as fh:
             raw = tomllib.load(fh)
@@ -112,12 +110,10 @@ def connect(db_path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=30); conn.row_factory = sqlite3.Row
     for pragma in ("journal_mode=WAL", "busy_timeout=30000"): conn.execute(f"PRAGMA {pragma}")
-    conn.executescript(SCHEMA)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    conn.executescript(SCHEMA); cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     for col, ddl in (("fail_streak", "INTEGER NOT NULL DEFAULT 0"), ("pid_start", "INTEGER")):
         if col not in cols: conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl}")
     conn.commit(); return conn
-
 def pid_start_time(pid):
     try: return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])  # field 22
     except Exception: return None
@@ -125,8 +121,7 @@ def pid_start_time(pid):
 def cas(conn, task_id, expected, new_state, **fields):
     allowed = {"verify", "review", "pushed_sha", "pr_url", "pid", "pid_start", "repo_path", "task"}
     sets = ["state = ?", "updated = ?"]
-    # interrupted: streak untouched (neither a failure nor a success -- documented choice)
-    if new_state == "failed": sets.append("fail_streak = COALESCE(fail_streak, 0) + 1")
+    if new_state == "failed": sets.append("fail_streak = COALESCE(fail_streak, 0) + 1")  # interrupted: streak untouched (documented choice)
     elif new_state in ("done", "unverified", "pushed_no_pr"): sets.append("fail_streak = 0")
     vals = [new_state, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
     for key, val in fields.items():
@@ -289,8 +284,7 @@ def kill_tagged_leftovers(tag):
         if Path(f"/proc/{pid}").exists():
             try:
                 os.kill(pid, 9)
-            except OSError:
-                pass
+            except OSError: pass
 
 def spawn_opencode(cfg, repo_path, model, agent, session_id, prompt, timeout, lane_kind="build", tag=None):
     argv = [cfg["lanes"]["opencode_bin"], "run", "--standalone"]
@@ -676,8 +670,7 @@ def recover_interrupted(conn, cfg=None, config_path=None):
                 try: os.kill(pid, 0); alive = True
                 except (PermissionError, OSError) as exc: alive = isinstance(exc, PermissionError)
         if alive: continue
-        open_runs = conn.execute("SELECT id, evidence_json FROM runs WHERE task_id = ? AND ended_at IS NULL",
-                                 (row["id"],)).fetchall()
+        open_runs = conn.execute("SELECT id, evidence_json FROM runs WHERE task_id = ? AND ended_at IS NULL", (row["id"],)).fetchall()
         for run in open_runs: kill_tagged_leftovers(json.loads(run["evidence_json"] or "{}").get("run_tag") or "")
         ev = {}
         if cfg is not None and config_path is not None:
@@ -688,14 +681,11 @@ def recover_interrupted(conn, cfg=None, config_path=None):
         if not cas(conn, row["id"], ACTIVE_STATES, "interrupted", pid=None, pid_start=None): continue
         for run in open_runs:
             run_ev = {**json.loads(run["evidence_json"] or "{}"), **ev, "interrupted": True}
-            conn.execute("UPDATE runs SET ended_at = ?, rc = -1, evidence_json = ? WHERE id = ?",
-                         (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), json.dumps(run_ev), run["id"]))
+            conn.execute("UPDATE runs SET ended_at = ?, rc = -1, evidence_json = ? WHERE id = ?", (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), json.dumps(run_ev), run["id"]))
         conn.commit()
-
 def gh_pr_list_url(cfg, repo, branch):
     raw = cfg["worker"].get("net_timeout_seconds"); timeout = int(raw) if raw not in (None, "") else 120
-    res = run_cmd([cfg["lanes"].get("gh_bin") or "gh", "pr", "list", "--head", branch,
-                   "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout)
+    res = run_cmd([cfg["lanes"].get("gh_bin") or "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--limit", "1"], cwd=repo, timeout=timeout)
     m = re.search(r"https?://[^\s\"',}\]]+", res.stdout or "") if res.returncode == 0 else None
     return m.group(0) if m else ""
 
@@ -721,8 +711,7 @@ class Executor:
         if lane_kind == "review":
             self.review_round += 1
             session_id = f"{self.session_id}_review{self.review_round}_{uuid.uuid4().hex[:8]}"
-        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent,
-              "run_tag": (tag := uuid.uuid4().hex)}  # journaled BEFORE spawn (SIGKILL orphan kill)
+        ev = {"prompt": prompt[:2000], "session_id": session_id, "model": model, "agent": agent, "run_tag": (tag := uuid.uuid4().hex)}  # journaled BEFORE spawn
         run_id = journal_start(self.conn, self.task["id"], lane_label, ev); self.spawned = True
         rc, out, err, tag = spawn_opencode(self.cfg, self.repo, model, agent, session_id, prompt,
                                            self.run_timeout, lane_kind=lane_kind, tag=tag)
@@ -1036,8 +1025,7 @@ class Executor:
             if found:  # PR already exists for this branch (e.g. retry of done): reuse it
                 cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=found)
                 self.finish_notify("done"); return
-            cas(self.conn, tid, {"pushing"}, "pushed_no_pr", pushed_sha=head,
-                pr_url=self.task.get("pr_url") or "")  # known URL never blanked, even on outage
+            cas(self.conn, tid, {"pushing"}, "pushed_no_pr", pushed_sha=head, pr_url=self.task.get("pr_url") or "")  # known URL never blanked
             merge_evidence(self.conn, self.last_run_id(), local_only=0, pushed_no_pr=1)
             self.finish_notify("pushed_no_pr"); return
         cas(self.conn, tid, {"pushing"}, "done", pushed_sha=head, pr_url=url)
@@ -1063,8 +1051,7 @@ def _fallback_fail(conn, task_id, reason):
     run_id = journal_start(conn, task_id, "build", {"error": reason, "setup": True})
     journal_end(conn, run_id, 1, {"error": reason, "setup": True})
     marks = ",".join("?" for _ in ACTIVE_STATES)
-    conn.execute(f"UPDATE tasks SET state = 'failed', fail_streak = COALESCE(fail_streak, 0) + 1, "
-                 f"updated = ? WHERE id = ? AND (state = 'queued' OR (state IN ({marks}) AND pid = ?))",
+    conn.execute(f"UPDATE tasks SET state = 'failed', fail_streak = COALESCE(fail_streak, 0) + 1, updated = ? WHERE id = ? AND (state = 'queued' OR (state IN ({marks}) AND pid = ?))",
                  (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), task_id, *ACTIVE_STATES, os.getpid()))
     conn.commit()
 
@@ -1330,8 +1317,7 @@ def cmd_log(cfg, config_path, args):
     return 0
 
 def cmd_retry(cfg, config_path, args):
-    if "--force" in args: args.pop(args.index("--force")); force = True  # only first token is the flag
-    else: force = False
+    force = "--force" in args; args.pop(args.index("--force")) if force else None
     if not args:
         print('usage: sabo retry <id> [--force] ["extra instruction"]', file=sys.stderr)
         return 2
