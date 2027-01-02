@@ -1648,9 +1648,10 @@ def test_fail_streak_gate_force_and_done_reset(fx):
     assert res.returncode != 0 and "--force" in res.stderr and "fail_streak" in res.stderr
     row = fx.task_row(tid)
     assert row["state"] == "failed" and row["fail_streak"] == 3
-    fx.sabo("retry", tid, "--force")
+    fx.sabo("retry", tid, "--force", "--force")  # first token = flag, second stays literal extra
     row = fx.task_row(tid)
     assert row["state"] == "queued" and row["fail_streak"] == 0  # --force clears
+    assert "[retry] --force" in row["task"]
     fx.plan([{"expect": "build", "rc": 1, "stderr": "boom"}])  # queued task runs as-is
     fx.worker()
     assert fx.task_row(tid)["state"] == "failed" and fx.task_row(tid)["fail_streak"] == 1
@@ -1747,6 +1748,28 @@ def test_pr_reuse_list_returns_url_keeps_pr_url(fx):
     assert git(bare, "show", f"opencode/{tid}:second.txt") == "two"
     lists = [g for g in fx.gh_invocations() if g["argv"][:2] == ["pr", "list"]]
     assert lists and "--head" in lists[0]["argv"] and f"opencode/{tid}" in lists[0]["argv"]
+
+
+def test_net_timeout_zero_passes_through(monkeypatch, tmp_path):
+    """R1 review finding 2: net_timeout_seconds=0 means unbounded (run_cmd
+    maps 0 -> None), not silently 120; missing/empty falls back to 120."""
+    mod = load_sabo_module()
+    seen = {}
+
+    def fake(argv, cwd=None, timeout=0, **_kw):
+        seen["timeout"] = timeout
+        return subprocess.CompletedProcess(argv, 0, '[{"url":"https://x.invalid/1"}]', "")
+
+    monkeypatch.setattr(mod, "run_cmd", fake)
+    cfg = mod.load_config(tmp_path / "missing.toml")  # defaults
+    assert mod.gh_pr_list_url(cfg, ".", "b") == "https://x.invalid/1"
+    assert seen["timeout"] == 120
+    cfg["worker"]["net_timeout_seconds"] = 0
+    mod.gh_pr_list_url(cfg, ".", "b")
+    assert seen["timeout"] == 0
+    cfg["worker"]["net_timeout_seconds"] = ""
+    mod.gh_pr_list_url(cfg, ".", "b")
+    assert seen["timeout"] == 120
 
 
 def test_pr_outage_keeps_prior_url(fx):
