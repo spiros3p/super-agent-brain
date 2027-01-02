@@ -6,7 +6,7 @@ States queued->running->verifying->pushing->reviewing->pushing->done; terminal f
 Local-only verify=pass ends done+local_only=1 (PF5), the only done-without-PR path; verify=none ends unverified (D1).
 """
 
-import errno, fcntl, hashlib, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, tomllib, urllib.request, uuid
+import errno, fcntl, hashlib, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, tomllib, urllib.request, uuid  # noqa: E401 (compact header, cap-driven)
 from pathlib import Path
 
 ACTIVE_STATES = ("running", "verifying", "reviewing", "pushing")
@@ -205,8 +205,8 @@ PLATFORM_EXEMPT = ("ATTENTION.md", "RISK-LOG.md")
 def effective_dirty(repo, platform=False):
     text = dirty_text(repo)
     if not platform: return text
-    return "".join(l for l in text.splitlines(keepends=True)
-                   if l[3:].strip() not in PLATFORM_EXEMPT)
+    return "".join(ln for ln in text.splitlines(keepends=True)
+                   if ln[3:].strip() not in PLATFORM_EXEMPT)
 def canonical_repo_key(repo_path):
     res = git(repo_path, "rev-parse", "--git-common-dir")
     if res.returncode == 0 and res.stdout.strip():
@@ -789,14 +789,14 @@ class Executor:
         pre_digest = tree_digest(self.repo)
         rc, out, _err, run_id = self.spawn("review", self.cfg["lanes"].get("review", ""), "plan", prompt)
         mutated = tree_digest(self.repo) != pre_digest
-        last = next((l.rstrip("\r\n") for l in reversed(out.splitlines()) if l.strip()), "")
+        last = next((ln.rstrip("\r\n") for ln in reversed(out.splitlines()) if ln.strip()), "")
         verdict = "unverified"
         if last == "SABO_RESULT status=approved": verdict = "approved"
         elif last == "SABO_RESULT status=rejected": verdict = "rejected"
         head_after = git_out(self.repo, "rev-parse", "HEAD")
         if rc != 0 or head_after != head_before or mutated: verdict = "unverified"
         merge_evidence(self.conn, run_id, verdict=verdict, bound_head=head_before, integrity="mutated" if mutated else "ok", diff_truncated=bool(trunc))
-        findings = "\n".join(l for l in out.splitlines() if not l.strip().startswith("SABO_"))
+        findings = "\n".join(ln for ln in out.splitlines() if not ln.strip().startswith("SABO_"))
         return verdict, findings[-4000:]
     def try_provider_fallback(self, rc, stderr, pre_head):
         model_fb = self.cfg["lanes"].get("build_fallback", "")
@@ -809,7 +809,7 @@ class Executor:
                 stash_args += ["--", ":!ATTENTION.md", ":!RISK-LOG.md"]
             res = git(self.repo, *stash_args)
             if res.returncode != 0: raise Fail(f"provider-fallback stash failed for {self.ticket}; partial work preserved dirty")
-            stash_ref = git_out(self.repo, "rev-parse", f"stash@{{0}}")
+            stash_ref = git_out(self.repo, "rev-parse", "stash@{0}")
             git(self.repo, "checkout", "-q", self.branch)
             res = git(self.repo, "stash", "apply", stash_ref)
             if res.returncode != 0: raise Fail(f"provider-fallback stash apply failed for {self.ticket}; stash {stash_ref} preserved")
@@ -971,7 +971,7 @@ class Executor:
                        "--body", f"sabo task {self.ticket} verify={verify_verdict} review={review_state} pushed={head}" + (" diff_truncated=true" if self.diff_truncated else "")],
                       cwd=self.repo, timeout=self.net_timeout, env=dict(os.environ))  # gh paths KEEP GH_TOKEN
         if res.returncode == 124: raise Fail(f"gh pr create timed out after {self.net_timeout}s for {self.ticket}")
-        url = next((l.strip() for l in (res.stdout or "").splitlines() if l.strip().startswith("http")), "")
+        url = next((ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip().startswith("http")), "")
         if res.returncode != 0 or not url:
             found = gh_pr_list_url(self.cfg, self.repo, self.branch)
             if found:  # PR already exists for this branch (e.g. retry of done): reuse it
