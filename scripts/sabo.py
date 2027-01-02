@@ -755,12 +755,10 @@ def preserve_dirty(cfg, repo, state_dir, ticket, branch, is_platform, ev):  # sh
         gitleaks_detect_scan(cfg, full_diff, "finalize dirty diff")
     except Fail as exc:  # remainder credential hit: as today, no patch, remainder left dirty
         git(repo, "reset", "-q"); ev["quarantine"] = f"scan-blocked: {exc}"; return
-    if junk_hit:
+    if junk_hit:  # patch evidence only; fall through to stash (never reset --hard/clean other work)
         patch_path = Path(state_dir) / "runs" / str(ticket) / "blocked.patch"; patch_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(patch_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, (full_diff or "").encode(errors="replace")); os.close(fd)
-        git(repo, "reset", "--hard", "-q", "HEAD")
-        clean_args = ["clean", "-fd", "-q"] + (["-e", "ATTENTION.md", "-e", "RISK-LOG.md"] if is_platform else []); git(repo, *clean_args)
-        ev["patch"], ev["junk_path"] = str(patch_path), junk_hit; return
+        ev["patch"], ev["junk_path"] = str(patch_path), junk_hit
     git(repo, "reset", "-q")
     if not [p for _xy, p in _dirty_entries(repo) if not (is_platform and p in PLATFORM_EXEMPT)]: return
     stash_args = ["stash", "push", "--include-untracked", "-m", f"sabo-runner-{ticket}"] + (["--"] + excl if excl else [])

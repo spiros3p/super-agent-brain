@@ -1029,6 +1029,32 @@ def test_scanner_secret_path_quarantine(fx):
     assert fx.task_row(tid2)["state"] == "done"
 
 
+def test_preserve_secret_junk_other_stashed(fx):
+    """R3 delta: secret-named + junk + other work together: secret goes to
+    quarantine, junk+other work is STASHED (not reset/cleaned away),
+    checkout clean on base, next task runs."""
+    work, _bare = fx.make_repo(origin=True)
+    fx.add_repo(work)
+    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "node_modules/junk.js": "x", "other.txt": "keepme\n"}}])
+    tid = fx.enqueue("secret junk other", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid)["state"] == "failed"
+    qfile = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine" / ".env"
+    assert qfile.read_text() == "k=v\n"
+    assert not (work / ".env").exists()
+    ev = fx.finalize_evidence(tid)
+    assert ev.get("patch") and Path(ev["patch"]).exists()
+    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    stash_show = git(work, "ls-tree", "-r", "--name-only", "stash@{0}^3")  # untracked-work commit
+    assert "node_modules/junk.js" in stash_show and "other.txt" in stash_show
+    assert git(work, "branch", "--show-current") == "main"
+    assert git(work, "status", "--porcelain") == ""
+    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    tid2 = fx.enqueue("after secret junk", no_review=True)
+    fx.worker()
+    assert fx.task_row(tid2)["state"] == "done"
+
+
 def test_env_template_allowed_e2e(fx):
     """R3/C11: .env.template allowed like .example/.sample end-to-end."""
     mod = load_sabo_module()
