@@ -1,9 +1,10 @@
 name: Offline test suite
 
 # GitHub-hosted runner (ubuntu-latest; self-hosted not available for this
-# repo). This workflow runs ONLY on pull requests targeting `main`
-# (branch -> main merges). Feature branches and PRs into epic/feature
-# branches are verified locally instead:
+# repo). This workflow runs on pull requests targeting `main` or any
+# `epic/**` branch, and on pushes to `epic/**` (so step PRs into epics
+# and epic-tip pushes are CI-verified). Direct pushes to plain feature
+# branches do not trigger it; those branches verify locally instead:
 #   shellcheck -S warning scripts/*.sh scripts/sabo scripts/tests/*.sh
 #   bash scripts/run-tests.sh
 # Edge case: if GitHub Actions is unavailable (run stays queued/failing
@@ -14,6 +15,10 @@ on:
   pull_request:
     branches:
       - main
+      - epic/**
+  push:
+    branches:
+      - epic/**
 
 permissions:
   contents: read
