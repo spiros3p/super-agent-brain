@@ -8,6 +8,7 @@ may write files, commit, choose rc/stderr, or (review steps) emit a
 SABO_RESULT verdict. Every invocation is logged to invocations.jsonl.
 """
 
+import errno
 import importlib.util
 import json
 import os
@@ -455,23 +456,31 @@ def test_verify_fail_repair_pass_same_session(fx):
 
 
 def test_verify_absent_unverified_not_done(fx):
-    work, _bare = fx.make_repo(origin=True)
+    """R3/D1 (C9): no verify cmd still delivers — committed, pushed,
+    reviewed, PR'd; terminal unverified verify=none, never done, no stash."""
+    work, bare = fx.make_repo(origin=True)
     fx.add_repo(work, verify=None)  # no package.json/Makefile -> detect empty
-    fx.plan([{"expect": "build", "files": {"hello.txt": "good"}}])
+    fx.plan([
+        {"expect": "build", "files": {"hello.txt": "good"}},
+        {"expect": "review", "verdict": "approved"},
+    ])
     tid = fx.enqueue("no verify repo")
     fx.worker()
     row = fx.task_row(tid)
-    assert row["state"] == "unverified"
-    assert "verify=none" in fx.status(tid)
-    assert row["pushed_sha"] == "" and row["pr_url"] == ""
-    # nothing committed: ticket branch sits at the base tip
-    assert git(work, "rev-parse", f"opencode/{tid}") == git(work, "rev-parse", "main")
-    # MUST 2: dirty work stashed, checkout restored clean on base...
+    assert row["state"] == "unverified" and row["state"] != "done"
+    assert row["verify"] == "none" and "verify=none" in fx.status(tid)
+    assert row["pushed_sha"] and row["pushed_sha"] != git(bare, "rev-parse", "main")
+    assert row["pushed_sha"] == git(bare, "rev-parse", f"refs/heads/opencode/{tid}")
+    assert row["pr_url"] == "https://example.invalid/pull/42"
+    assert git(bare, "show", f"opencode/{tid}:hello.txt") == "good"
+    gh_bodies = [" ".join(inv["argv"]) for inv in fx.gh_invocations()]
+    assert gh_bodies and all("verify=none" in b for b in gh_bodies)
+    assert all("verify=pass" not in b for b in gh_bodies)
     ev = fx.finalize_evidence(tid)
-    assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
+    assert not ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
     assert git(work, "branch", "--show-current") == "main"
     assert git(work, "status", "--porcelain") == ""
-    assert f"sabo-runner-{tid}" in git(work, "stash", "list")
+    assert f"sabo-runner-{tid}" not in git(work, "stash", "list")
     # ...so the NEXT task in the same repo runs unblocked
     fx.add_repo(work)  # now register a verify cmd for the follow-up task
     fx.plan([
@@ -947,15 +956,23 @@ def test_scanner_env_example_allowed_junk_patched(fx):
 
 
 def test_scanner_secret_path_quarantine(fx):
-    """SHOULD 5 + MUST 2 quarantine: a .env secret path is refused at
-    commit; cleanup scans, quarantines in place (no stash of secrets)."""
+    """R3/D2 (C10): a .env secret path is refused at commit; finalize moves
+    it FIRST to runs/<id>/quarantine/ (dir 0700, file 0600), scans+stashes
+    the remaining work, restores base clean; next task runs unblocked."""
     work, _bare = fx.make_repo(origin=True)
     fx.add_repo(work)
-    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "hello.txt": "good"}}])
+    fx.plan([{"expect": "build", "files": {".env": "k=v\n", "sub/.env": "k2=v2\n", "hello.txt": "good"}}])
     tid = fx.enqueue("secret path", no_review=True)
     fx.worker()
     row = fx.task_row(tid)
     assert row["state"] == "failed"
+    qdir = fx.ws / ".sabo" / "runs" / str(tid) / "quarantine"
+    qfile = qdir / ".env"
+    assert qfile.read_text() == "k=v\n"
+    assert (qdir / "sub" / ".env").read_text() == "k2=v2\n"
+    assert qdir.stat().st_mode & 0o777 == 0o700
+    assert qfile.stat().st_mode & 0o777 == 0o600
+    assert not (work / ".env").exists()
     ev = fx.finalize_evidence(tid)
     assert ev.get("quarantine") and sorted(ev.get("quarantined") or []) == [".env", "sub/.env"]
     assert ev.get("stash_ref") and ev.get("clean") is True and ev.get("branch_after") == "main"
