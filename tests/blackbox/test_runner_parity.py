@@ -1956,8 +1956,8 @@ def test_init_bad_timeout_clean_error(tmp_path, monkeypatch):
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "WORKSPACE_SLUG")}
     env["HOME"] = str(tmp_path / "home")
     sabo_py = Path(__file__).resolve().parents[2] / "scripts" / "sabo.py"
-    res = _sp.run([sys.executable, str(sabo_py), "--config", str(ws / "sabo.toml"), "init", "--dir", str(ws), "--force"],
-                  capture_output=True, text=True, env=env, cwd=str(ws))
+    res = _sp.run([sys.executable, str(sabo_py), "init", "--dir", str(ws), "--force"],
+                  capture_output=True, text=True, env=env, cwd=str(tmp_path))
     assert res.returncode == 1
     assert "net_timeout_seconds" in res.stderr and "Traceback" not in res.stderr
 
