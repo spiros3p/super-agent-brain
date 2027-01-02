@@ -1169,7 +1169,9 @@ def cmd_add(cfg, config_path, args):
         if not dest.exists():
             timeout = _worker_timeout(cfg, "net_timeout_seconds", 120)
             res = run_cmd(["git", "clone", target, str(dest)], timeout=timeout)
-            if res.returncode == 124: print(f"sabo add: clone timed out after {timeout}s", file=sys.stderr); return 1
+            if res.returncode == 124:
+                print(f"sabo add: clone timed out after {timeout}s", file=sys.stderr)
+                shutil.rmtree(dest, ignore_errors=True); return 1
             if res.returncode != 0:
                 print(f"sabo add: clone failed: {(res.stderr or '').strip()[:300]}", file=sys.stderr)
                 return 1

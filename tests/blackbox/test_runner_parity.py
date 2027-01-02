@@ -185,6 +185,9 @@ if sub in ("fetch", "ls-remote", "push", "set-head", "clone"):
     counts[sub] = counts.get(sub, 0) + 1
     cf.write_text(json.dumps(counts))
     if mode.get("hang") == sub:
+        if sub == "clone" and len(args) > 2:
+            Path(args[2]).mkdir(parents=True, exist_ok=True)
+            (Path(args[2]) / "partial").write_text("partial")
         time.sleep(30)
     if sub == "fetch" and counts[sub] <= int(mode.get("fetch_fail_times", 0)):
         print("fake fetch failed", file=sys.stderr)
@@ -2139,6 +2142,7 @@ def test_add_clone_hanging_times_out_bounded(tmp_path, monkeypatch):
     assert elapsed < 1 + 15
     assert "clone" in res.stderr and "timed out" in res.stderr
     assert "Traceback" not in res.stderr
+    assert not (fx.ws / "hang").exists()  # partial clone dir cleaned for clean retry
 
 
 def test_hanging_ls_remote_fails_bounded(tmp_path, monkeypatch):

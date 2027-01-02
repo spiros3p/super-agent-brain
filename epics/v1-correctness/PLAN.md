@@ -207,8 +207,8 @@ review evidence/PR body), parity tests.
 - `sabo add` rewrites only `[[repos]]` blocks (C12): all other
   text byte-identical, blocks keep place before tables (§4 order
   lesson); Step 0 `base=` key survives rewrite.
-- Session isolation per D5: XDG pin vars from v0.9 exec-spawn
-  history on every spawn (build/review/repair/fallback),
+- Session isolation per D5 as amended by R5b (DATA stays ambient):
+  XDG pin set on every spawn (build/review/repair/fallback),
   per-ticket 0700 dirs; missing-session spawn fallback once
   without `--session` + evidence; sweep extension coverage
   incl XDG artifacts; hourly session cleanup (not only start).
