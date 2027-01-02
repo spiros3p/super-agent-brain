@@ -1,5 +1,5 @@
 {
   "agent": "plan",
-  "model": "opencode-go/glm-5.3-flash",
+  "model": "opencode-go/mimo-v2.6-flash",
   "variant": "high"
 }

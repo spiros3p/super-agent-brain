@@ -29,7 +29,7 @@
 | Designer | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/z-ai/glm-5.3-flash` high | queue |
 | Tester | opencode `build` | `opencode-go/muse-ember-1.1` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | Architect | opencode `build` | `opencode-go/kimi-k3.2-flash` max | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
-| Review | opencode `plan` | `opencode-go/glm-5.3-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
+| Review | opencode `plan` | `opencode-go/mimo-v2.6-flash` high | `nvidia/minimaxai/minimax-m3.1-flash` thinking | queue |
 | SEO / business | opencode `build` | `opencode-go/deepseek-v4.1-flash` high | `nvidia/moonshotai/kimi-k3.1-pro` high | queue |
 <!-- END GENERATED ROUTING TABLE -->
 
@@ -62,8 +62,8 @@ Per-slug verification (distinct slugs in routing table above, Default + Fallback
 | Model slug | Status |
 |---|---|
 | `opencode-go/deepseek-v4.1-flash` | verified |
-| `opencode-go/glm-5.3-flash` | unverified |
 | `opencode-go/kimi-k3.2-flash` | unverified |
+| `opencode-go/mimo-v2.6-flash` | unverified |
 | `opencode-go/muse-ember-1.1` | unverified |
 | `nvidia/minimaxai/minimax-m3.1-flash` | unverified |
 | `nvidia/moonshotai/kimi-k3.1-pro` | unverified |
