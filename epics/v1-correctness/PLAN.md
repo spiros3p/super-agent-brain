@@ -219,11 +219,10 @@ review sets `diff_truncated` in evidence + PR body.
 
 ### R5 — Residuals, live validation & release (§7)
 
-Scope: docs/evidence on epic branch, any small `sabo.py` fixes
-from live smoke, final PR. No new features.
-- Live harness smoke once on real host: real `opencode`/`gh`/
-  network confirm `gh pr list --head` reuse + hung
-  process-group kill (stub-only until then, §7).
+Scope: docs/evidence on epic branch, final PR. No new features.
+- Live harness smoke: DROPPED by owner (D6) — stub-proven only;
+  see Residuals accepted below. (Original R5 scope line kept
+  here only as history of the drop.)
 - Interrupted rebuild-from-scratch: accepted/documented —
   partial work kept in stash, retry rebuilds; efficiency
   deferred, not a correctness defect (§7).
