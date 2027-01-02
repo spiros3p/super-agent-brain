@@ -1076,6 +1076,20 @@ def test_env_template_allowed_e2e(fx):
     assert not (fx.ws / ".sabo" / "runs" / str(tid) / "quarantine").exists()
 
 
+def test_secret_name_refusal_r5_scaffold_safe():
+    """R5: refuse .envrc/.netrc/*.p12/*.pfx/id_ed25519*; templates and
+    id_rsa.pub carve-outs stay; no secrets*/credential* prefix regression."""
+    mod = load_sabo_module()
+    for refused in (".envrc", "sub/.envrc", ".netrc", "home/.netrc", "cert.p12", "sub/cert.p12",
+                    "cert.pfx", "sub/cert.pfx", "id_ed25519", "deploy/id_ed25519.pub",
+                    ".env", ".env.local", ".env.production", "x.pem", "x.key", "id_rsa", "id_rsa.bak"):
+        assert mod.secret_name_match(refused), refused
+    for allowed in (".env.template", ".env.example", ".env.sample", "sub/.env.template",
+                    "sub/.env.example", "sub/.env.sample", "id_rsa.pub",
+                    "secrets.json", "secrets/config.ts", "credentials.md", "credentials/README.md"):
+        assert not mod.secret_name_match(allowed), allowed
+
+
 def test_quarantine_exdev_fallback_keeps_content_mode_removes_source(tmp_path, monkeypatch):
     """R3/D2: EXDEV on the same-fs rename falls back to copy+verify+shred:
     content kept, quarantined file 0600, source removed."""
